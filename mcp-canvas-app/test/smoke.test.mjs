@@ -4577,6 +4577,8 @@ async function main() {
       assert.ok(homeHtml.includes("window.__XH_APP_TOKEN__"), "GET / 不是经资源通道拿到的完整界面（缺宿主凭证注入）");
       assert.ok(homeHtml.includes("<!doctype html>"), "GET / 返回的不是完整 HTML 文档");
       assert.equal(/<iframe/i.test(homeHtml), false, "独立模式页面出现内嵌框架");
+      const appToken39 = (homeHtml.match(/window\.__XH_APP_TOKEN__\s*=\s*"([^"]+)"/) || [])[1] || "";
+      assert.ok(appToken39.length >= 32, "GET / 注入的宿主凭证缺失或过短");
 
       const healthRes = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(10000) });
       const health = await healthRes.json();
@@ -4586,7 +4588,7 @@ async function main() {
       const toolPost = async (name, args, statusExpect = 200) => {
         const res = await fetch(`${baseUrl}/api/tool`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-xh-app-token": appToken39 },
           body: JSON.stringify({ name, arguments: args || {} }),
           signal: AbortSignal.timeout(30000),
         });
@@ -4655,7 +4657,7 @@ async function main() {
 
       const aiRes = await fetch(`${baseUrl}/api/ai`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-xh-app-token": appToken39 },
         body: JSON.stringify({
           nodeId: "st-note",
           nodeTitle: "第二张卡",
@@ -4673,7 +4675,11 @@ async function main() {
       assert.ok(aiData.nodeTextChars > 0, "问 AI 没有从磁盘画布取到节点正文");
       ok("POST /api/ai 按 nodeId 从真实画布取正文并返回结构化答复");
 
-      const closeRes = await fetch(`${baseUrl}/api/shutdown`, { method: "POST", signal: AbortSignal.timeout(10000) });
+      const closeRes = await fetch(`${baseUrl}/api/shutdown`, {
+        method: "POST",
+        headers: { "x-xh-app-token": appToken39 },
+        signal: AbortSignal.timeout(10000),
+      });
       assert.equal(closeRes.status, 200, "优雅关闭接口没有响应");
       const exitInfo = await Promise.race([
         exitPromise,
@@ -6304,7 +6310,7 @@ async function main() {
         assert.ok(String(stateLiveRes.content[0].text).includes("实时视图"), "MCP canvas_state 文本没带实时视图行");
         const toolLiveRes = await fetch(`${inst1.url}api/tool`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-xh-app-token": inst1.appToken },
           body: JSON.stringify({ name: "canvas_state", arguments: { canvasPath: rel } }),
         });
         const toolLive = await toolLiveRes.json();
@@ -6402,6 +6408,401 @@ async function main() {
         if (inst1) await inst1.close().catch(() => {});
         if (inst2) await inst2.close().catch(() => {});
         await fs.rm(v02Root, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    console.log("45.5) T01（Issue #33）：本机接口鉴权与身份校验");
+    {
+      const { pathToFileURL } = await import("node:url");
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+      const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+      const t01Src = await fs.readFile(STANDALONE, "utf8");
+      assert.ok(t01Src.includes("function isSameOrigin(req)") && t01Src.includes("function cookieOf(req, name)"), "standalone-server.mjs 缺同源或 Cookie 读取 helper");
+      assert.ok(t01Src.includes("HttpOnly; SameSite=Strict; Path=/"), "standalone-server.mjs 缺界面会话 Cookie 属性");
+      assert.equal(t01Src.includes("if (appToken && !args.appToken) args.appToken = appToken"), false, "旧的未鉴权自动补凭证逻辑仍残留");
+      const bridgeSrc01 = await fs.readFile(path.join(HERE, "..", "src", "mcp", "bridge.js"), "utf8");
+      assert.ok(bridgeSrc01.includes('headers["x-xh-app-token"] = uiToken'), "bridge.js 独立模式请求未附界面会话凭证头");
+
+      const t01Root = await fs.mkdtemp(path.join(os.tmpdir(), "xh-t01-"));
+      const outsideDir01 = await fs.mkdtemp(path.join(os.tmpdir(), "xh-t01-outside-"));
+      const rel01 = "T01/01-鉴权.canvas";
+      const canvasAbs01 = path.join(t01Root, "T01", "01-鉴权.canvas");
+      const metaAbs01 = `${canvasAbs01}.meta.json`;
+      let inst01 = null;
+      let mcp01 = null;
+      let tr01 = null;
+      try {
+        await fs.mkdir(path.join(t01Root, "T01"), { recursive: true });
+        const nodes01 = [
+          { id: "t01-problem", type: "text", x: 40, y: 40, width: 320, height: 140, text: "### 问题卡\n\n先证明本机接口要凭证" },
+          { id: "t01-human", type: "text", x: 400, y: 40, width: 320, height: 140, text: "### 人类判断卡\n\n原文不可被机器人直接覆盖" },
+          { id: "t01-locked", type: "text", x: 760, y: 40, width: 320, height: 140, text: "### 锁定卡\n\n锁住后机器人不得解锁" },
+        ];
+        await fs.writeFile(canvasAbs01, JSON.stringify({ nodes: nodes01, edges: [] }, null, 2), "utf8");
+        await fs.writeFile(metaAbs01, JSON.stringify({
+          version: 2,
+          permissionMode: "confirm",
+          nodesMeta: {
+            "t01-problem": { role: "problem" },
+            "t01-human": { role: "claim" },
+            "t01-locked": { role: "claim", locked: true },
+          },
+          edgesMeta: {},
+          proposals: [],
+          pendingOps: [],
+          annotations: [],
+        }, null, 2), "utf8");
+        const vaultFile01 = "T01/凭证.txt";
+        const vaultContent01 = "T01-VAULT-ONLY-CONTENT";
+        await fs.writeFile(path.join(t01Root, vaultFile01), vaultContent01, "utf8");
+        const outsideSecret01 = path.join(outsideDir01, "secret.txt");
+        const outsideContent01 = "T01-OUTSIDE-ONLY-SECRET";
+        await fs.writeFile(outsideSecret01, outsideContent01, "utf8");
+        let junctionReady01 = false;
+        try {
+          await fs.symlink(outsideDir01, path.join(t01Root, "越界链"), "junction");
+          junctionReady01 = true;
+        } catch (err) {
+          console.log(`  · 当前权限无法创建联结点，跳过 T01 真实联结点步骤：${err && err.message}`);
+        }
+
+        inst01 = await startStandaloneServer({
+          root: t01Root,
+          port: 0,
+          host: "127.0.0.1",
+          logPath: path.join(t01Root, "t01-watch.jsonl"),
+          quiet: true,
+          env: { ...process.env, XH_AI_BASE_URL: "", XH_AI_MODEL: "", XH_AI_API_KEY: "" },
+        });
+        const token01 = inst01.appToken;
+        assert.ok(typeof token01 === "string" && token01.length >= 32, "T01 独立服务缺少有效宿主凭证");
+        const base01 = `http://127.0.0.1:${inst01.port}`;
+        const apiTool01 = `${base01}/api/tool`;
+        const apiAi01 = `${base01}/api/ai`;
+        const apiUiState01 = `${base01}/api/ui-state`;
+        const apiShutdown01 = `${base01}/api/shutdown`;
+
+        // GET / 与 /index.html 下发 HttpOnly; SameSite=Strict; Path=/ 会话 Cookie。
+        const home01 = await fetch(`${base01}/`, { signal: AbortSignal.timeout(20000) });
+        assert.equal(home01.status, 200, "T01 GET / 未返回 200");
+        const setCookie01 = String(home01.headers.get("set-cookie") || "");
+        assert.ok(/^xh_session=[^;]+;/.test(setCookie01), `GET / 未下发 xh_session Cookie：${setCookie01}`);
+        assert.ok(setCookie01.includes("HttpOnly") && setCookie01.includes("SameSite=Strict") && setCookie01.includes("Path=/"), "会话 Cookie 属性不完整");
+        const cookiePair01 = setCookie01.split(";")[0];
+        assert.equal(cookiePair01.includes(token01), false, "会话 Cookie 不应直接放宿主 appToken");
+        const homeHtml01 = await home01.text();
+        assert.ok(homeHtml01.includes(token01), "GET / 页面缺宿主凭证注入");
+        const index01 = await fetch(`${base01}/index.html`, { signal: AbortSignal.timeout(20000) });
+        assert.equal(index01.status, 200, "T01 GET /index.html 未返回 200");
+        assert.ok(String(index01.headers.get("set-cookie") || "").includes("xh_session="), "GET /index.html 未下发会话 Cookie");
+        await index01.text();
+
+        const readCanvas01 = async () => JSON.parse(await fs.readFile(canvasAbs01, "utf8"));
+        const readMeta01 = async () => JSON.parse(await fs.readFile(metaAbs01, "utf8"));
+
+        // /api/tool：缺凭证 401（自报 human 也不行），不写盘、响应零令牌泄露。
+        const unauthTool01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "apply_layout_ops",
+            arguments: { canvasPath: rel01, actor: "human", ops: [{ op: "addCard", id: "t01-unauth", role: "material", text: "### 未认证写入" }] },
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(unauthTool01.status, 401, "无凭证 POST /api/tool 应 401");
+        const unauthToolText01 = await unauthTool01.text();
+        assert.ok(unauthToolText01.includes("缺少界面会话凭证") && unauthToolText01.includes("/mcp"), "无凭证 /api/tool 错误文案不清楚");
+        assert.equal(unauthToolText01.includes(token01), false, "401 响应泄露了宿主 appToken");
+        assert.equal((await readCanvas01()).nodes.some((node) => node.id === "t01-unauth"), false, "未认证请求竟然改写了画布");
+
+        // 无头但请求体自带真 appToken 也必须 401：只认界面会话请求头，绝不自动补位。
+        const bodyTokenOnly01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "app_list_canvases", arguments: { appToken: token01 } }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(bodyTokenOnly01.status, 401, "仅请求体带 appToken、缺 x-xh-app-token 头应 401");
+        assert.equal((await bodyTokenOnly01.text()).includes(token01), false, "仅体带凭证的 401 泄露了 appToken");
+
+        // 错误请求头凭证 → 401；不回显假凭证。
+        const wrongTokenValue01 = "t01-wrong-header-token";
+        const wrongHeader01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": wrongTokenValue01 },
+          body: JSON.stringify({ name: "app_list_canvases", arguments: {} }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(wrongHeader01.status, 401, "错误 x-xh-app-token 调 /api/tool 应 401");
+        const wrongHeaderText01 = await wrongHeader01.text();
+        assert.equal(wrongHeaderText01.includes(token01), false, "错误凭证 401 泄露了宿主 appToken");
+        assert.equal(wrongHeaderText01.includes(wrongTokenValue01), false, "401 响应回显了请求里的假凭证");
+
+        // 合法请求头 + 请求体夹带错误 appToken → 401，且不写盘。
+        const wrongBodyToken01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": token01 },
+          body: JSON.stringify({
+            name: "apply_layout_ops",
+            arguments: { canvasPath: rel01, actor: "human", appToken: "t01-fake-body-token", ops: [{ op: "addCard", id: "t01-bad-body", role: "material", text: "### 假凭证写入" }] },
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(wrongBodyToken01.status, 401, "合法头 + 错误体 appToken 应 401");
+        assert.equal((await wrongBodyToken01.text()).includes(token01), false, "体凭证错误 401 泄露了 appToken");
+        assert.equal((await readCanvas01()).nodes.some((node) => node.id === "t01-bad-body"), false, "体凭证错误请求竟然写入了画布");
+
+        // 跨源 Origin 即使带合法凭证也一律 403。
+        const crossOrigin01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": token01, origin: "https://evil.example" },
+          body: JSON.stringify({
+            name: "apply_layout_ops",
+            arguments: { canvasPath: rel01, actor: "human", ops: [{ op: "addCard", id: "t01-cross-origin", role: "material", text: "### 跨源写入" }] },
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(crossOrigin01.status, 403, "跨源 Origin 带合法凭证调 /api/tool 应 403");
+        const crossOriginText01 = await crossOrigin01.text();
+        assert.equal(crossOriginText01.includes(token01), false, "跨源 403 泄露了 appToken");
+        assert.equal((await readCanvas01()).nodes.some((node) => node.id === "t01-cross-origin"), false, "跨源请求竟然写入了画布");
+
+        // 合法回环同源 Origin + 合法请求头 → 200（真实页面路径；不靠替未认证请求补凭证）。
+        const sameOriginTool01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-xh-app-token": token01,
+            origin: `http://127.0.0.1:${inst01.port}`,
+          },
+          body: JSON.stringify({
+            name: "apply_layout_ops",
+            arguments: { canvasPath: rel01, actor: "human", ops: [{ op: "addCard", id: "t01-ui-card", role: "material", text: "### 真实界面写入\n\n有效界面会话" }] },
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
+        assert.equal(sameOriginTool01.status, 200, "同源 + 合法凭证 /api/tool 应 200");
+        const sameOriginData01 = await sameOriginTool01.json();
+        assert.equal(sameOriginData01.isError, false, `合法界面写入失败：${sameOriginData01.text}`);
+        assert.equal(sameOriginData01.structuredContent.saved, true, "合法界面写入没有真实落盘");
+        assert.equal(JSON.stringify(sameOriginData01).includes(token01), false, "/api/tool 响应泄露了宿主 appToken");
+        assert.ok((await readCanvas01()).nodes.some((node) => node.id === "t01-ui-card"), "合法界面写入的卡不在磁盘上");
+        const localhostOriginTool01 = await fetch(apiTool01, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-xh-app-token": token01,
+            origin: `http://localhost:${inst01.port}`,
+          },
+          body: JSON.stringify({ name: "app_list_canvases", arguments: {} }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(localhostOriginTool01.status, 200, "localhost 同源 + 合法凭证 /api/tool 应 200");
+        await localhostOriginTool01.text();
+
+        // /api/ai：无凭证 401、错误凭证 401、跨源 403、合法凭证 200。
+        const aiBody01 = { nodeId: "t01-ui-card", nodeTitle: "真实界面写入", question: "下一步怎么做？", canvasPath: rel01 };
+        const aiNoAuth01 = await fetch(apiAi01, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(aiBody01),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(aiNoAuth01.status, 401, "无凭证 POST /api/ai 应 401");
+        assert.equal((await aiNoAuth01.text()).includes(token01), false, "/api/ai 401 泄露了 appToken");
+        const aiWrong01 = await fetch(apiAi01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": wrongTokenValue01 },
+          body: JSON.stringify(aiBody01),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(aiWrong01.status, 401, "错误凭证 POST /api/ai 应 401");
+        await aiWrong01.text();
+        const aiCross01 = await fetch(apiAi01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": token01, origin: "https://evil.example" },
+          body: JSON.stringify(aiBody01),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(aiCross01.status, 403, "跨源带合法凭证 POST /api/ai 应 403");
+        await aiCross01.text();
+        const aiOk01 = await fetch(apiAi01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": token01 },
+          body: JSON.stringify(aiBody01),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(aiOk01.status, 200, "合法凭证 POST /api/ai 应 200");
+        const aiData01 = await aiOk01.json();
+        assert.equal(aiData01.nodeId, "t01-ui-card", "合法 /api/ai 回执缺 nodeId");
+        assert.ok(String(aiData01.answer || "").length > 10, "合法 /api/ai 没有返回可读回答");
+        assert.equal(JSON.stringify(aiData01).includes(token01), false, "/api/ai 响应泄露了 appToken");
+
+        // /vault/*：无凭证 401；GET / Cookie 200；请求头凭证 200；跨源 403；联结点越界 403。
+        const vaultUrl01 = `${base01}/vault/${encodeURIComponent(vaultFile01)}`;
+        const vaultNoAuth01 = await fetch(vaultUrl01, { signal: AbortSignal.timeout(20000) });
+        assert.equal(vaultNoAuth01.status, 401, "无凭证 GET /vault/* 应 401");
+        const vaultNoAuthText01 = await vaultNoAuth01.text();
+        assert.equal(vaultNoAuthText01.includes(vaultContent01), false, "未认证 /vault 响应泄露了文件正文");
+        assert.equal(vaultNoAuthText01.includes(token01), false, "未认证 /vault 401 泄露了 appToken");
+        const vaultBadCookie01 = await fetch(vaultUrl01, {
+          headers: { cookie: "xh_session=t01-wrong-cookie" },
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(vaultBadCookie01.status, 401, "错误 Cookie 访问 /vault/* 应 401");
+        await vaultBadCookie01.text();
+        const vaultCookie01 = await fetch(vaultUrl01, {
+          headers: { cookie: cookiePair01 },
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(vaultCookie01.status, 200, "GET / 下发的会话 Cookie 访问 /vault/* 应 200");
+        assert.equal(await vaultCookie01.text(), vaultContent01, "Cookie 访问 /vault/* 正文不对");
+        const vaultHeader01 = await fetch(vaultUrl01, {
+          headers: { "x-xh-app-token": token01 },
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(vaultHeader01.status, 200, "x-xh-app-token 访问 /vault/* 应 200");
+        assert.equal(await vaultHeader01.text(), vaultContent01, "请求头访问 /vault/* 正文不对");
+        const vaultCross01 = await fetch(vaultUrl01, {
+          headers: { cookie: cookiePair01, origin: "https://evil.example" },
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(vaultCross01.status, 403, "跨源带合法 Cookie 访问 /vault/* 应 403");
+        assert.equal((await vaultCross01.text()).includes(vaultContent01), false, "跨源 /vault 响应泄露了文件正文");
+        const escapeRel01 = path.relative(t01Root, outsideSecret01).split(path.sep).join("/");
+        const vaultEscape01 = await fetch(`${base01}/vault/${encodeURIComponent(escapeRel01)}`, {
+          headers: { "x-xh-app-token": token01 },
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(vaultEscape01.status, 403, "../ 越界访问 /vault/* 应 403");
+        assert.equal((await vaultEscape01.text()).includes(outsideContent01), false, "../ 越界响应泄露了工作区外正文");
+        if (junctionReady01) {
+          const vaultJunction01 = await fetch(`${base01}/vault/${encodeURIComponent("越界链")}/secret.txt`, {
+            headers: { cookie: cookiePair01 },
+            signal: AbortSignal.timeout(20000),
+          });
+          assert.equal(vaultJunction01.status, 403, "经联结点越界访问 /vault/* 应 403");
+          assert.equal((await vaultJunction01.text()).includes(outsideContent01), false, "联结点越界响应泄露了工作区外正文");
+        }
+
+        // /api/ui-state 与 /api/health：跨源 403；无凭证 401；健康摘要不泄露令牌。
+        const uiCrossPost01 = await fetch(apiUiState01, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": token01, origin: "https://evil.example" },
+          body: JSON.stringify({ canvasPath: rel01, viewport: { zoom: 1, x: 0, y: 0, w: 800, h: 600 }, selection: [] }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(uiCrossPost01.status, 403, "跨源 POST /api/ui-state 应 403");
+        await uiCrossPost01.text();
+        const uiNoAuth01 = await fetch(`${apiUiState01}?canvasPath=${encodeURIComponent(rel01)}`, { signal: AbortSignal.timeout(20000) });
+        assert.equal(uiNoAuth01.status, 401, "无凭证 GET /api/ui-state 应 401");
+        assert.equal((await uiNoAuth01.text()).includes(token01), false, "/api/ui-state 401 泄露了 appToken");
+        const healthCross01 = await fetch(`${base01}/api/health`, { headers: { origin: "https://evil.example" }, signal: AbortSignal.timeout(10000) });
+        assert.equal(healthCross01.status, 403, "跨源 GET /api/health 应 403");
+        await healthCross01.text();
+        const healthOk01 = await fetch(`${base01}/api/health`, { signal: AbortSignal.timeout(10000) });
+        assert.equal(healthOk01.status, 200, "合法 GET /api/health 应 200");
+        const healthJson01 = await healthOk01.json();
+        assert.equal(healthJson01.ok, true, "健康检查未通过");
+        assert.equal(JSON.stringify(healthJson01).includes(token01), false, "/api/health 泄露了 appToken");
+
+        // /api/shutdown：无凭证/错误凭证 401 且服务仍存活（合法关闭由第 39 节子进程用例覆盖）。
+        const shutdownNoAuth01 = await fetch(apiShutdown01, { method: "POST", signal: AbortSignal.timeout(10000) });
+        assert.equal(shutdownNoAuth01.status, 401, "无凭证 POST /api/shutdown 应 401");
+        assert.equal((await shutdownNoAuth01.text()).includes(token01), false, "/api/shutdown 401 泄露了 appToken");
+        const shutdownWrong01 = await fetch(apiShutdown01, {
+          method: "POST",
+          headers: { "x-xh-app-token": wrongTokenValue01 },
+          signal: AbortSignal.timeout(10000),
+        });
+        assert.equal(shutdownWrong01.status, 401, "错误凭证 POST /api/shutdown 应 401");
+        await shutdownWrong01.text();
+        const healthStill01 = await fetch(`${base01}/api/health`, { signal: AbortSignal.timeout(10000) });
+        assert.equal(healthStill01.status, 200, "未认证关闭请求不应让服务退出");
+        await healthStill01.text();
+
+        // /mcp Bearer 通道：自报 human + 夹带假 appToken 不能直写人类卡、自批提案、解锁、改问题卡。
+        mcp01 = new Client({ name: "t01-mcp-client", version: "1.0.0" }, { capabilities: {} });
+        tr01 = new StreamableHTTPClientTransport(new URL(inst01.mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${inst01.mcpToken}` } },
+        });
+        await mcp01.connect(tr01);
+        const fakeToken01 = "t01-fake-mcp-token";
+        const mcpHumanDirect01 = await mcp01.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel01,
+            actor: "human",
+            appToken: fakeToken01,
+            ops: [{ op: "updateCard", nodeId: "t01-human", text: "### 人类判断卡\n\n机器人假凭证直接覆盖" }],
+          },
+        });
+        assert.equal(mcpHumanDirect01.isError, undefined, `机器人改人类卡应只走提案而非报错：${JSON.stringify(mcpHumanDirect01)}`);
+        const metaAfterHuman01 = await readMeta01();
+        assert.equal((await readCanvas01()).nodes.find((node) => node.id === "t01-human").text.includes("机器人假凭证直接覆盖"), false, "自报 human + 假凭证竟直接改写了人类卡");
+        const proposal01 = (metaAfterHuman01.proposals || []).find((item) => item.targetNodeId === "t01-human");
+        assert.ok(proposal01, "机器人改人类卡没有生成待审提案");
+        assert.equal(proposal01.origin.kind, "ai", "自报 human + 假凭证的提案来源被记成了人类");
+        const mcpAccept01 = await mcp01.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel01,
+            actor: "human",
+            appToken: fakeToken01,
+            ops: [{ op: "resolveProposal", proposalId: proposal01.id, decision: "accept" }],
+          },
+        });
+        assert.equal(mcpAccept01.isError, true, "自报 human + 假凭证竟自批了提案");
+        assert.ok(String(mcpAccept01.content[0].text).includes("不得自批"), "自批提案拦截提示不清楚");
+        assert.ok((await readMeta01()).proposals.some((item) => item.id === proposal01.id), "自批被拒后提案却消失了");
+        assert.equal((await readCanvas01()).nodes.find((node) => node.id === "t01-human").text.includes("机器人假凭证直接覆盖"), false, "自批被拒后人类卡仍被改写");
+
+        const mcpUnlock01 = await mcp01.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel01,
+            actor: "human",
+            appToken: fakeToken01,
+            ops: [{ op: "unlock", nodeId: "t01-locked" }],
+          },
+        });
+        assert.equal(mcpUnlock01.isError, true, "自报 human + 假凭证竟解锁了锁定卡");
+        assert.ok(String(mcpUnlock01.content[0].text).includes("解锁只能由人"), "解锁拦截提示不清楚");
+        assert.equal((await readMeta01()).nodesMeta["t01-locked"].locked, true, "锁定卡被 /mcp 解锁了");
+
+        const mcpProblem01 = await mcp01.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel01,
+            actor: "human",
+            appToken: fakeToken01,
+            ops: [{ op: "updateCard", nodeId: "t01-problem", text: "### 问题卡\n\n机器人假凭证改写问题卡" }],
+          },
+        });
+        assert.equal(mcpProblem01.isError, true, "自报 human + 假凭证竟改写了问题卡");
+        assert.ok(String(mcpProblem01.content[0].text).includes("问题卡"), "问题卡拦截提示不清楚");
+        assert.equal((await readCanvas01()).nodes.find((node) => node.id === "t01-problem").text.includes("机器人假凭证改写问题卡"), false, "问题卡被 /mcp 改写了");
+
+        const mcpPerm01 = await mcp01.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel01,
+            actor: "human",
+            appToken: token01,
+            ops: [{ op: "setPermission", mode: "auto" }],
+          },
+        });
+        assert.equal(mcpPerm01.isError, true, "/mcp 夹带真 appToken 竟切换了权限档");
+        assert.equal((await readMeta01()).permissionMode, "confirm", "/mcp 改写了权限档");
+
+        ok("T01 本机接口鉴权：无/错凭证 401、跨源 403、Cookie 与请求头访问 vault 200、联结点越界 403；/mcp 自报 human + 假 appToken 不能直写人类卡/自批提案/解锁/改问题卡");
+      } finally {
+        if (mcp01) await mcp01.close().catch(() => {});
+        if (tr01) await tr01.close().catch(() => {});
+        if (inst01) await inst01.close().catch(() => {});
+        await fs.rm(t01Root, { recursive: true, force: true }).catch(() => {});
+        await fs.rm(outsideDir01, { recursive: true, force: true }).catch(() => {});
       }
     }
 
@@ -8563,7 +8964,7 @@ async function main() {
         const aiAsk50 = async (question) => {
           const res = await fetch(`${inst50.url}api/ai`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", "x-xh-app-token": inst50.appToken },
             body: JSON.stringify({ nodeId: "h50-problem", nodeTitle: "要不要先做最小验证？", question, canvasPath: h50Rel }),
             signal: AbortSignal.timeout(20000),
           });
@@ -11096,7 +11497,7 @@ async function main() {
         });
         const res55 = await fetch(`${inst55.url}api/ai`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-xh-app-token": inst55.appToken },
           body: JSON.stringify({ nodeId: "n55", nodeTitle: "为什么导入总失败？", question: "帮我总结写卡", canvasPath: rel55 }),
           signal: AbortSignal.timeout(20000),
         });

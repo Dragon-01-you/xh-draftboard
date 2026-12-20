@@ -152,10 +152,14 @@ export function createBridge() {
       if (token) payload.appToken = token;
     }
     if (bridge.httpMode) {
-      // 独立浏览器模式：同一份入参换个传输层，服务端校验与冲突守卫原样生效。
+      // 独立浏览器模式：同一份入参换个传输层，服务端校验与冲突守卫原样生效；
+      // 界面会话凭证放请求头，未携带时本地桥直接 401，绝不无凭证放行。
+      const uiToken = bridge.endpoints.appToken || hostToken();
+      const headers = { "content-type": "application/json" };
+      if (uiToken) headers["x-xh-app-token"] = uiToken;
       const res = await fetch(bridge.endpoints.toolEndpoint, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ name, arguments: payload }),
       });
       const data = await res.json().catch(() => ({}));
@@ -359,9 +363,12 @@ export function createBridge() {
      */
     async askAi(payload) {
       if (!bridge.httpMode || !bridge.endpoints.aiEndpoint) return null;
+      const uiToken = bridge.endpoints.appToken || hostToken();
+      const headers = { "content-type": "application/json" };
+      if (uiToken) headers["x-xh-app-token"] = uiToken;
       const res = await fetch(bridge.endpoints.aiEndpoint, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify(payload || {}),
       });
       const data = await res.json().catch(() => ({}));
