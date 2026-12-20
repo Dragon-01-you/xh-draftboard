@@ -22,7 +22,7 @@
 An infinite thinking canvas stored in a plain local folder, usable both alongside any MCP-capable AI agent (Antigravity, Claude Code, Cursor, …) and directly in a browser via `npm run standalone`.
 
 - **Open files**: standard JSON Canvas 1.0 `.canvas` files (Obsidian opens them natively). Locks, proposals, freehand annotations, and folder state live in a sibling `.canvas.meta.json`.
-- **Bounded AI writes**: `server.mjs` is the single writer (stdio + loopback `127.0.0.1:8787/mcp` with Bearer token, stripping external `appToken`) — two permission modes (`auto` / `confirm`), node & `problem` card protection, pre-write diff approval, per-file mutex locking, `mtimeMs` conflict refusal, and `fs.realpath` symlink/junction boundary checks.
+- **Bounded AI writes**: `server.mjs` is the single writer (stdio + loopback `127.0.0.1:8787/mcp` with Bearer token, stripping external `appToken`) — two permission modes (`auto` / `confirm`), node & `problem` card protection, pre-write diff approval, per-file mutex locking, `mtimeMs` conflict guard (external channels reject the whole batch without writing any copy; the UI offers three choices), and `fs.realpath` symlink/junction boundary checks.
 - **Teaching method lives in cards**: `DEFAULT-AGENT-PLAYBOOK.md` is a thin harness; `skills/*.card.md` are replaceable knowledge cards with a `trigger` and `"## 我的理解"` (personal understanding). Swap cards, not code.
 
 ### Questions it answers
@@ -33,7 +33,7 @@ An infinite thinking canvas stored in a plain local folder, usable both alongsid
 | 2 | Where is my data, and am I locked in? | Plain `.canvas` files in a local folder — open them in Obsidian any time; copying the folder copies everything |
 | 3 | Do I have to change code to change the teaching method? | No. Edit `skills/*.card.md` knowledge cards |
 | 4 | Does it only work inside Antigravity? | No. Any MCP host can connect, and `npm run standalone` launches a full read/write local browser workbench |
-| 5 | What if the AI messes up or writes concurrently? | Pre-write approval + 30-step snapshot undo + per-file mutex + conflict refusal saving `.conflict-*.canvas` |
+| 5 | What if the AI messes up or writes concurrently? | Pre-write approval + 30-step snapshot undo + per-file mutex + stale `mtimeMs` writes from external channels are rejected as a whole batch with no copy; the UI offers three choices (Keep disk version / Save my copy / Cancel) and never overwrites the main canvas |
 
 ## What's implemented (Spec v2.0)
 
@@ -67,7 +67,7 @@ Real screenshots from `test-vault/05-工程思维写作.canvas` and the mixed te
 ### Three steps
 
 ```bash
-# 1. Install dependencies and run all 177 smoke assertions
+# 1. Install dependencies and run all 179 smoke assertions
 cd mcp-canvas-app
 npm ci
 npm test
@@ -78,7 +78,7 @@ npm run standalone
 # 2B. Or run the local stdio MCP server for an AI host
 node server.mjs --root ../test-vault
 
-# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1260.5 KiB / gzip 355.6 KiB, zero external links)
+# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1263.2 KiB / gzip 356.5 KiB, zero external links)
 npm run build
 ```
 
@@ -115,6 +115,12 @@ flowchart LR
 | Thin harness | Pre-session check, keyword matching, ambiguity routing, model boundaries | `DEFAULT-AGENT-PLAYBOOK.md` |
 | Replaceable cards | Each card has a `trigger` and "problem / understanding / how / boundary" | `test-vault/skills/*.card.md` |
 
+### Conflict policy (`mtimeMs`)
+
+- **External MCP / bot channels** (`apply_layout_ops`, `patch_canvas_nodes`, `patch_canvas_edges`, `apply_six_zone_template`): a stale `expectedMtimeMs` rejects the whole batch with `isError: true` and asks the caller to re-run `canvas_state` for the latest `mtimeMs`; neither the main canvas nor any `.conflict-*.canvas` copy is written, and no file is created.
+- **UI channel (`app_save_canvas`)**: the main canvas is never overwritten; the default conflict probe writes nothing and does not silently switch the current canvas. The conflict prompt offers three choices: **Keep disk version** reloads the latest disk content and keeps the main canvas path; **Save my copy** explicitly saves the current page state to a millisecond-stamped `.conflict-*.canvas` while the current canvas still points to the main canvas (no auto-switch); **Cancel** dismisses the prompt and keeps the editor content and main canvas path unchanged.
+- **Entry and canvas lists**: `app_list_workspace_overview` and `app_list_canvases` (plus the front-end entry, library and file-switcher filters) exclude `*.conflict-*.canvas` and `*.conflict.canvas` copies by default.
+
 ## Tech stack
 
 | Tech | Purpose |
@@ -124,8 +130,8 @@ flowchart LR
 | `standalone-server.mjs` | Local HTTP bridge reusing `server.mjs` single-writer safety |
 | React 18 + `@xyflow/react` | Infinite canvas, nodes, edges, semantic zoom, multi-select |
 | `SailingTocEngine` (zero external deps) | Native Euler-spring physics + SVG ship/route guide |
-| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1260.5 KiB / gzip 355.6 KiB) |
-| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 177 assertions running in temp directories |
+| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1263.2 KiB / gzip 356.5 KiB) |
+| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 179 assertions running in temp directories |
 
 ## Comparison
 
@@ -141,7 +147,7 @@ flowchart LR
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (177 assertions, isolated in temporary directories).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (179 assertions, isolated in temporary directories).
 
 ## Docs
 

@@ -8,6 +8,8 @@
  * 所以筛选一变，只要旧卡不在新列表里，立即收敛到第一张可见卡。
  */
 
+import { isConflictCopyPath } from "../core/conflict-policy.js";
+
 export const SCOPE_ORDER = ["all", "sealed", "draft"];
 
 function pad2(value) {
@@ -39,6 +41,8 @@ export function mergeSpecimens(items) {
   const byStem = new Map();
   for (const item of list) {
     if (!item || !item.path) continue;
+    // 冲突副本不进标本库：同一张卡只留正身，副本只在磁盘留档。
+    if (isConflictCopyPath(item.path) || isConflictCopyPath(item.pairedCanvasPath || "")) continue;
     const stem = stemOf(item.path);
     const box = byStem.get(stem) || { stem, cards: [], canvases: [] };
     if (item.kind === "card") box.cards.push(item);
