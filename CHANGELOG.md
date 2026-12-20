@@ -2,6 +2,27 @@
 
 记录本仓库主要可验证的工程改动；所有条目的断言数与构建体积均来自本地实际运行结果。
 
+## [Unreleased / v1 Core + V14] - 2026-12-20
+
+本批完成 Spec `#15` 核心主链 8 票（`#16` V01 / `#25` V10 / `#17` V02 / `#18` V03 / `#19` V04 / `#20` V05 / `#21` V06 / `#26` V11）及弹性目标 `#29`（V14 调色圆球）+ 最小挂载层 `#28` 底部上下文胶囊。
+
+### 新增
+- **回环 Streamable HTTP MCP（`standalone-server.mjs`，`#17` V02）**：默认监听 `127.0.0.1:8787/mcp`（Bearer 令牌保护，保留 stdio 通道），全部调用经唯一 `server.mjs` 单写者代理并强制剥除外部 `appToken`；新增 `/api/ui-state` 同步实时 `viewport` / `selection` 至 `canvas_state`（含重启持久化）；`HARD_BUDGET` 改为软告警 `alerts`。
+- **Agent 写入可靠化（`src/core/ops-schema.js`、`server.mjs`，`#18` V03）**：21 个 `apply_layout_ops` 严格 `z.discriminatedUnion` 校验与字段级报错；支持 `at: "viewport-center"` 与 `near: "<nodeId>"` + `placement`（AABB 避让、8px 栅格）；新增只读 `search_canvas`（`canvas` / `folder` / `viewport` 三范围）与受权限保护的 `extension_read` / `extension_write`。
+- **动效与交互反馈基线（`src/core/motion-follow.js`、`src/ui/motion.js`，`#25` V10）**：统一 V10 动效令牌、`30ms` 临界阻尼 rAF 跟随原语、全局 `prefers-reduced-motion` 与 JS 相机时长适配、`hover` 媒体查询包裹、`.toast` 同边进出节奏。
+- **空间文件夹与临时文件摞分离（`src/core/folder-spatial.js`、`src/ui/FileStackNode.jsx`，`#19` V04 / `#20` V05）**：Folder 悬停微开、顶部圆钮 `ff-fan` 向上扇形掰卡预览（不进入）、点本体进 `ff-stage-inside` 四槽位磁吸画布（`54px` 吸附、误差 `<= 2px`、槽位互换、`480×800` 自动 2 列排布）、拖放幽灵缩小吸入与 4 类非法成员拒绝；Stack 为多文件临时一摞（点击只选中不进入）；支持 `⌘/Ctrl+D` 新建空文件夹与就地改名、分组框 ↔ 文件夹双向可逆、`Eject All` / 清空 / 删除确认与撤销三分离。
+- **长文笔记原地单一编辑面（`src/core/inline-note.js`、`src/ui/CardNode.jsx`，`#21` V06）**：文本/长文卡双击原地编辑（无预览/源码切换、无「完成」按钮、无遮罩），`onBlur` / 点外 / `Esc` 自动保存收起，含 IME 守卫、空文本不覆盖原标题、锁卡禁改与一步撤销。
+- **可选 Harness 扩展壳（`src/core/harness-shell.js`、`src/ui/HarnessShell.jsx`，`#26` V11）**：仅由 `extensions["problem-harness"]` 驱动（核心不硬编码 `0–6` 阶段）；未加载或清空时零 DOM 残留；加载后渲染阶段轨道（`transform: scaleX`）、可关闭关卡卡与橙色「未澄清」印章，`/api/ai` 未澄清时强制先复述 + 追问 1–3 个问题。
+- **文件夹 18 色调色圆球与最小底部胶囊（`src/core/color-wheel.js`、`src/ui/ColorWheel.jsx`、`src/ui/ContextCapsule.jsx`、`src/ui/FolderColorAdapter.js`，`#29` V14 / 最小 `#28`）**：双圈 18 色纸感底纸淡墨洗（无 `＋` 按钮），外盘固定不动，悬停磁吸、单击落色 + `420ms` 墨晕、按住拖出 `34px` 哑光原子球与液态颈、对比度亮 `12.65–18.17:1` / 暗 `8.02–11.01:1`、一次调色一步撤销（`#7D9276 → #5F7488`）。
+
+### 变更与收口
+- **词汇、角色与权限收口（`#16` V01，`docs/v1-glossary-and-roles.md`）**：问题卡单名 `problem`（读入迁移旧 `anchor`）；`ROLES` 收敛为 5 个（`problem` / `material` / `claim` / `decision` / `action`）；`stack` 剥离为 `container: "folder"`；权限收敛为两档 `auto` / `confirm`；`reconcileMeta` 保留顶层未知 `extensions` 纯对象命名空间。
+
+### 验证
+- `mcp-canvas-app/test/smoke.test.mjs`：**142 组断言全部通过**（`0` 失败）。
+- `mcp-canvas-app/dist/app.html`：单文件零外链、零纯白，原始 **1107.9 KiB（1,134,523 字节）** / gzip **315.6 KiB（323,145 字节）**。
+- 真机双视口浏览器端到端巡检（`#16`、`#19`、`#20` 窄屏 2 列、`#29` 调色圆球与撤销）：**0 Console Error / 0 Pageerror**。
+
 ## [Unreleased / Spec v2.0] - 2026-12-19
 
 ### 新增

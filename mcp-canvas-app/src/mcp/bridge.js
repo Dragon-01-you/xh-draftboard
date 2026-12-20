@@ -22,6 +22,7 @@ const TOKEN_TOOLS = new Set([
   "app_open_vault_folder",
   "app_open_vault_file",
   "apply_layout_ops",
+  "extension_write",
 ]);
 
 /** 读宿主注入的一次性凭证（只有从宿主资源加载时才存在）。 */
@@ -42,6 +43,8 @@ function standaloneEndpoints() {
   return {
     toolEndpoint: String(cfg.toolEndpoint),
     aiEndpoint: cfg.aiEndpoint ? String(cfg.aiEndpoint) : "",
+    uiStateEndpoint: cfg.uiStateEndpoint ? String(cfg.uiStateEndpoint) : "",
+    appToken: typeof cfg.appToken === "string" ? cfg.appToken : "",
   };
 }
 
@@ -200,9 +203,28 @@ export function createBridge() {
     async importAsset(payload) {
       return callTool("app_import_asset", payload);
     },
-    /** 只读状态摘要：锚点、待定前沿、受阻数、抽屉、待审提案、剩余预算与告警。 */
+    /** 只读状态摘要：问题卡（problems）、前沿、受阻数、判断卡、折叠分组、待审提案、软预算与告警，另带实时视口（viewport）与选中节点（selection）。 */
     async canvasState(canvasPath) {
       return callTool("canvas_state", canvasPath ? { canvasPath } : {});
+    },
+    /**
+     * 独立浏览器模式专用：把当前视口与选中节点上报给本地桥（/api/ui-state），
+     * 供 /mcp 的 canvas_state 实时合并；非独立模式或离线时静默跳过，不发任何请求。
+     */
+    async reportUiState(payload) {
+      if (!bridge.httpMode || !bridge.endpoints || !bridge.endpoints.uiStateEndpoint) return null;
+      const body = { ...(payload || {}) };
+      if (!body.appToken && bridge.endpoints.appToken) body.appToken = bridge.endpoints.appToken;
+      const headers = { "content-type": "application/json" };
+      if (body.appToken) headers["x-xh-app-token"] = body.appToken;
+      const res = await fetch(bridge.endpoints.uiStateEndpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        keepalive: true,
+      });
+      if (!res.ok) throw new Error(`上报视图状态失败（HTTP ${res.status}）`);
+      return res.json().catch(() => ({ ok: true }));
     },
     /** 语义批处理写盘：服务端一次校验、一次写盘、返回 diff 与最新 mtime。 */
     async applyLayoutOps(payload) {
@@ -215,7 +237,7 @@ export function createBridge() {
     async listWorkspaceOverview() {
       return callTool("app_list_workspace_overview", {});
     },
-    /** 第 1 页玄关：建一只主题匣，落单锚点起手画布与同目录三件。 */
+    /** 第 1 页玄关：建一只主题匣，落单问题卡起手画布与同目录三件。 */
     async createFolderTopic(name) {
       return callTool("app_create_folder_topic", { name });
     },

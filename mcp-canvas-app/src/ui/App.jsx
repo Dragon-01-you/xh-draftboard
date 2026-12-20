@@ -11,15 +11,26 @@ import {
 import { analyzeCanvas } from "../core/detective.js";
 import { buildAnchorSeed, snap8 } from "../core/layout.js";
 import {
+  DEFAULT_FOLDER_TITLE,
   buildKnowledgeCardMarkdown,
   createEmptyMeta,
+  isStackEntry,
   newId,
+  normalizePermissionMode,
+  normalizeViewport,
   planAddToStack,
+  planClearFolder,
+  planCreateFolder,
+  planDeleteFolder,
+  planEjectAll,
   planPackGroupToFolder,
   planRemoveFromStack,
+  planRenameStack,
   planStack,
+  planUnpackFolderToGroup,
   planUnstack,
   pruneStackMeta,
+  reconcileMeta,
   stackTitleOf,
 } from "../core/canvas-store.js";
 import {
@@ -28,6 +39,7 @@ import {
   applyStackMeta,
   collectStackView,
   computeAncestorSpotlight,
+  detectFileStacks,
   estimateHeight,
   remapStackEdges,
   nodeTitleOf,
@@ -40,14 +52,24 @@ import {
   toFlowNodes,
   zoomTierOf,
 } from "./canvas-model.js";
+import { classifyFolderDropError } from "../core/folder-spatial.js";
+import { INLINE_EMPTY_NOTICE } from "../core/inline-note.js";
 import { CanvasCtx } from "./api.js";
 import { applyTheme, readTheme } from "./theme.js";
 import { CardNode, ColorDots } from "./CardNode.jsx";
 import { MediaNode } from "./MediaNode.jsx";
 import { BlueprintNode } from "./BlueprintNode.jsx";
 import { FrameNode } from "./FrameNode.jsx";
+import { FileStackNode } from "./FileStackNode.jsx";
 import { PillEdge } from "./PillEdge.jsx";
 import { StackNode } from "./StackNode.jsx";
+import { ContextCapsule } from "./ContextCapsule.jsx";
+import {
+  canColorSelection,
+  normalizeFolderColor,
+  planFolderColorCommit,
+  previewFolderColor,
+} from "./FolderColorAdapter.js";
 import { StackSheet } from "./StackSheet.jsx";
 import { SheetModal } from "./SheetModal.jsx";
 import { TopLeft, TopRight } from "./Chrome.jsx";
@@ -61,8 +83,23 @@ import { copyOf } from "./home-copy.js";
 import { addDemoFolder } from "./home-demo.js";
 import { HomePage } from "./HomePage.jsx";
 import { LibraryPage } from "./LibraryPage.jsx";
+import { motionDuration } from "./motion.js";
+import {
+  HARNESS_KEY,
+  confirmHarnessGate,
+  readHarnessExtension,
+  skipHarnessGate,
+  switchHarnessMode,
+} from "../core/harness-shell.js";
 
-const NODE_TYPES = { card: CardNode, media: MediaNode, blueprint: BlueprintNode, frame: FrameNode, stack: StackNode };
+const NODE_TYPES = {
+  card: CardNode,
+  media: MediaNode,
+  blueprint: BlueprintNode,
+  frame: FrameNode,
+  stack: StackNode,
+  fileStack: FileStackNode,
+};
 const EDGE_TYPES = { pill: PillEdge };
 const SAVE_DEBOUNCE_MS = 700;
 /** 窄栏阈值：宿主右栏 480px 与常见窄窗统一按 560px 收窄。 */
@@ -311,7 +348,7 @@ function Shell({ bridge }) {
         status: "draft",
         sealed: false,
         pairedCanvasPath: `${title}/${title}.canvas`,
-        draftSummary: "刚起的单锚点画布：先写清谁卡住、卡在什么现象。",
+        draftSummary: "刚起的单问题卡画布：先写清谁卡住、卡在什么现象。",
       }],
     };
     addDemoFolder(folder);
@@ -382,6 +419,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const [tool, setTool] = useState("select");
   const [zoomPct, setZoomPct] = useState(100);
   const [toast, setToast] = useState("");
+  const [toastLeaving, setToastLeaving] = useState(false);
+  const [toastSeq, setToastSeq] = useState(0);
   const [conflictPath, setConflictPath] = useState("");
   const [showFiles, setShowFiles] = useState(false);
   const [canvases, setCanvases] = useState([]);
@@ -410,14 +449,29 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   // 牌堆摊开与居中纸面都只是视野态：不换路由，也不重排背后画布。
   const [expandedStackId, setExpandedStackId] = useState("");
   const [sheetId, setSheetId] = useState("");
+  // V05：新建后的就地改名焦点、刚建出的入场动效标记、删除文件夹确认弹窗（三动作里的删除绝不静默执行）。
+  const [renamingStackId, setRenamingStackId] = useState("");
+  const [createdStackId, setCreatedStackId] = useState("");
+  const [confirmDeleteStack, setConfirmDeleteStack] = useState(null);
   // 搜索命中文件夹内部成员时，浮纸面滚动到对应那张并加一道柔和橙框。
   const [highlightedMemberId, setHighlightedMemberId] = useState("");
   // 自由画笔：工具态在 key 前缀之外单列，颜色三选一；视口同步给 SVG 叠加层。
   const [penColor, setPenColor] = useState("#BC5215");
   const [penViewport, setPenViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const [penDraft, setPenDraft] = useState(null);
-  // 拖动卡片时指针悬停的文件夹：用于落点高亮与松手收纳。
+  // 拖动卡片时指针悬停的文件夹：合法落点 / 非法原因分开记，互斥，松手或拖离即清。
   const [dropStackId, setDropStackId] = useState("");
+  const [dropInvalid, setDropInvalid] = useState(null);
+  // 被拖幽灵的标签：位置用 ref 直接写 transform，1:1 跟手无缓动延迟。
+  const [dragGhost, setDragGhost] = useState(null);
+  const ghostRef = useRef(null);
+  // 合法松手吸入：文件夹表面墨晕与缩小落向中心的幽灵动画（纯视觉，数据已在松手瞬间落好）。
+  const [inhale, setInhale] = useState(null);
+  const [inhaleGhost, setInhaleGhost] = useState(null);
+  // V14：文件夹调色圆盘开关、预览态（只改渲染不写盘不入撤销）、短暂橙色确认角标（约 1.6s 自动消失）。
+  const [colorWheelOpen, setColorWheelOpen] = useState(false);
+  const [folderColorPreview, setFolderColorPreview] = useState(null);
+  const [colorConfirm, setColorConfirm] = useState(null);
 
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
@@ -428,6 +482,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const savingRef = useRef(false);
   const saveTimer = useRef(null);
   const toastTimer = useRef(null);
+  const toastExitTimer = useRef(null);
   const zoomRef = useRef(100);
   const viewportRef = useRef({ x: 0, y: 0, zoom: 1 });
   const viewportSaveTimer = useRef(null);
@@ -445,11 +500,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const searchIndexRef = useRef(0);
   // 正在整组拖动的分组：起拖时记下框内成员，拖动期间跟着一起挪。
   const groupDragRef = useRef(null);
+  // 最近一次碰过的文件夹：F2 在焦点不在文件夹本体时也能顺着它进入就地改名。
+  const lastStackIdRef = useRef("");
+  const expandedStackIdRef = useRef("");
+  const saveStateRef = useRef("synced");
   // 手绘笔画进行中的草稿与橡皮按压状态：用 ref 给指针事件实时读写。
   const penDraftRef = useRef(null);
   const erasingRef = useRef(false);
   const penOverlayRef = useRef(null);
   const penColorRef = useRef(penColor);
+  // 独立模式上报实时视口/选中态的防抖定时器（非独立模式不启用）。
+  const uiStateTimer = useRef(null);
+  const colorConfirmTimer = useRef(null);
+  const colorOpenIntentRef = useRef("");
 
   nodesRef.current = nodes;
   edgesRef.current = edges;
@@ -460,6 +523,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   penColorRef.current = penColor;
   searchQueryRef.current = searchQuery;
   searchIndexRef.current = searchIndex;
+  expandedStackIdRef.current = expandedStackId;
+  saveStateRef.current = saveState;
 
   // 宿主右侧 480px 窄栏：缩放下限与全览留白都跟着屏幕走。
   useEffect(() => {
@@ -504,10 +569,33 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     requestFit(160);
   }, [narrow]);
 
+  function clearToastExitTimer() {
+    clearTimeout(toastExitTimer.current);
+    toastExitTimer.current = null;
+  }
+
+  function finishToast() {
+    clearToastExitTimer();
+    setToast("");
+    setToastLeaving(false);
+  }
+
+  /** 吐司到点后退场：animationend 负责收尾，这里的定时器只做后台标签页兜底。 */
+  function beginToastExit() {
+    clearToastExitTimer();
+    setToastLeaving(true);
+    toastExitTimer.current = setTimeout(finishToast, 220);
+  }
+
   function notify(message) {
-    setToast(String(message || ""));
+    const text = String(message || "");
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 2800);
+    clearToastExitTimer();
+    setToast(text);
+    setToastLeaving(false);
+    setToastSeq((seq) => seq + 1);
+    // 2800ms 是提示停留时长，不是动效等待；退场由 animationend 与上面的兜底定时器收口。
+    if (text) toastTimer.current = setTimeout(beginToastExit, 2800);
   }
 
   /**
@@ -546,6 +634,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
             ? prev
             : nextViewport
         ));
+        scheduleUiStateReport();
       }
     }
   }
@@ -563,10 +652,53 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     });
   }
 
+  /** 当前视口五元组（缩放、平移、画布容器宽高）：与 canvas_state.viewport 同形。 */
+  function viewportStateNow() {
+    const vp = viewportRef.current || {};
+    const wrap = flowWrapRef.current;
+    return {
+      zoom: Math.min(2, Math.max(0.12, Number(vp.zoom) || 1)),
+      x: Number.isFinite(vp.x) ? vp.x : 0,
+      y: Number.isFinite(vp.y) ? vp.y : 0,
+      w: wrap && Number.isFinite(wrap.clientWidth) ? Math.round(wrap.clientWidth) : 0,
+      h: wrap && Number.isFinite(wrap.clientHeight) ? Math.round(wrap.clientHeight) : 0,
+    };
+  }
+
+  /** 独立模式：把当前视口与选中节点上报给本地桥；非独立模式或离线时静默跳过。 */
+  function reportUiStateNow() {
+    if (modeRef.current !== "live") return;
+    const canvasPath = docRef.current.canvasPath;
+    if (!canvasPath || typeof bridge.reportUiState !== "function") return;
+    const selection = nodesRef.current
+      .filter((node) => node && node.selected && node.id)
+      .map((node) => node.id);
+    bridge.reportUiState({ canvasPath, viewport: viewportStateNow(), selection }).catch(() => {});
+  }
+
+  /** 视口或选中态变了以后轻量防抖上报，不阻塞交互、不影响离线只读。 */
+  function scheduleUiStateReport(delay = 280) {
+    if (modeRef.current !== "live") return;
+    clearTimeout(uiStateTimer.current);
+    uiStateTimer.current = setTimeout(reportUiStateNow, delay);
+  }
+
   /** 把当前视口记到本地存储：仅真实画布、仅在实时模式，演示与夹具一律不记。 */
   function saveViewportNow() {
     if (modeRef.current !== "live") return;
     writeSavedViewport(docRef.current.canvasPath, viewportRef.current);
+    reportUiStateNow();
+  }
+
+  /** 相机过渡落定后回读真实缩放：React Flow 取景方法返回 Promise 时等它收口，不靠 setTimeout 硬等。 */
+  function settleCamera(result) {
+    const finish = () => {
+      syncZoomFromFlow();
+      syncZoomAfterPaint();
+    };
+    if (result && typeof result.then === "function") result.then(finish, finish);
+    else finish();
+    return result;
   }
 
   function snapshot() {
@@ -611,16 +743,22 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     if (modeRef.current !== "live") return;
     const doc = docRef.current;
     if (!doc.canvasPath) return;
+    // 并发存盘串行等待间隔（互斥轮询，不是动效等待）。
     while (savingRef.current) {
       await new Promise((resolve) => setTimeout(resolve, 80));
     }
     savingRef.current = true;
     setSaveState("saving");
     try {
+      const metaPayload = {
+        ...metaRef.current,
+        viewport: viewportStateNow(),
+        selection: nodesRef.current.filter((node) => node && node.selected && node.id).map((node) => node.id),
+      };
       const result = await bridge.saveCanvas({
         canvasPath: doc.canvasPath,
         canvas: toCanvas(nodesRef.current, edgesRef.current),
-        meta: metaRef.current,
+        meta: metaPayload,
         expectedMtimeMs: doc.mtimeMs,
       });
       if (result && result.conflict) {
@@ -644,6 +782,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   function scheduleSave(delay = SAVE_DEBOUNCE_MS) {
     if (modeRef.current !== "live") return;
+    // 存盘防抖（不是动效等待）：保留，连续编辑只落最后一次。
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
       saveNow();
@@ -657,16 +796,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   }
 
   function applyLocal(canvasObj, metaObj, canvasPath) {
-    setMeta(metaObj);
-    setNodes(toFlowNodes(canvasObj, metaObj));
-    setEdges(toFlowEdges(canvasObj, metaObj));
+    // 本地夹具与独立预览也走同一套读入迁移：旧角色、旧权限名、extensions 在这里收口。
+    const cleanMeta = reconcileMeta(canvasObj, metaObj);
+    metaRef.current = cleanMeta;
+    setMeta(cleanMeta);
+    setNodes(toFlowNodes(canvasObj, cleanMeta));
+    setEdges(toFlowEdges(canvasObj, cleanMeta));
     docRef.current = { canvasPath, mtimeMs: 0 };
     setDocInfo(docRef.current);
     setPairedCard(null);
     setConflictPath("");
   }
 
-  /** 独立预览里从玄关点进来的画布：单锚点起手，纯本地演示态，不写盘。 */
+  /** 独立预览里从玄关点进来的画布：单张问题卡起手，纯本地演示态，不写盘。 */
   function openStandaloneCanvas(canvasPath, titleText) {
     const path = canvasPath || `${titleText || "演示画布"}.canvas`;
     const seed = buildAnchorSeed(titleText || baseName(path), []);
@@ -680,8 +822,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   function requestFit(delay = 90) {
     // 窄栏给更小的留白：宁可整张图缩小，也不让两侧节点被裁在屏幕外。
     const padding = window.innerWidth <= NARROW_MAX ? 0.18 : 0.3;
+    // 等节点挂载后一次性取景（布局调度，不是动画硬等）；取景本身是瞬时态。
     setTimeout(() => {
-      fitRef.current?.fitView({ padding, duration: 0, maxZoom: 1 });
+      fitRef.current?.fitView({ padding, duration: motionDuration(0), maxZoom: 1 });
       syncZoomFromFlow();
       syncZoomAfterPaint();
     }, delay);
@@ -691,46 +834,45 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   function restoreViewport(viewport, delay = 90) {
     if (!viewport) return;
     viewportRef.current = { x: viewport.x, y: viewport.y, zoom: viewport.zoom };
+    // 等画布挂载后还原视口（布局调度，不是动画硬等）。
     setTimeout(() => {
       const inst = fitRef.current;
       if (!inst) return;
-      inst.setViewport(viewport, { duration: 0 });
+      inst.setViewport(viewport, { duration: motionDuration(0) });
       syncZoomFromFlow();
       syncZoomAfterPaint();
     }, delay);
   }
 
-  /** 全览：动画结束后同样回读一次真实缩放，顶栏百分比与标题档位不失真。 */
+  /** 全览：过渡由取景 Promise 收口，落定后再回读真实缩放，顶栏百分比与标题档位不失真。 */
   function fitAll() {
-    fitRef.current?.fitView({ padding: narrow ? 0.18 : 0.3, duration: 300 });
-    setTimeout(() => {
-      syncZoomFromFlow();
-      syncZoomAfterPaint();
-    }, 330);
+    const result = fitRef.current?.fitView({ padding: narrow ? 0.18 : 0.3, duration: motionDuration(260) });
+    settleCamera(result);
   }
 
   function resetZoom() {
-    fitRef.current?.zoomTo(1, { duration: 220 });
-    setTimeout(() => {
-      syncZoomFromFlow();
-      syncZoomAfterPaint();
-    }, 260);
+    const result = fitRef.current?.zoomTo(1, { duration: motionDuration(220) });
+    settleCamera(result);
   }
 
   /**
-   * 单锚点起手：不居中摆一块孤岛，而是把锚点卡落到左上可读位，右边留白等卡片长出来。
-   * 旧病是首帧整块 fitView 缩到 29%–42%，这里改成按锚点卡反推平移与缩放：
-   * 桌面端恒为 100%，窄栏让锚点卡宽度吃掉大半屏，最小也保 78%。
+   * 单张问题卡起手：不居中摆一块孤岛，而是把问题卡落到左上可读位，右边留白等卡片长出来。
+   * 旧病是首帧整块 fitView 缩到 29%–42%，这里改成按问题卡反推平移与缩放：
+   * 桌面端恒为 100%，窄栏让问题卡宽度吃掉大半屏，最小也保 78%。
    */
   function requestHome(delay = 200) {
+    // 等问题卡挂载后落位（布局调度，不是动画硬等）；相机一步到位。
     setTimeout(() => {
       const inst = fitRef.current;
       if (!inst) return;
       const cards = nodesRef.current.filter((node) => node.type !== "frame" && !node.hidden);
-      const anchor = cards.find((node) => (metaRef.current.nodesMeta[node.id] || {}).role === "anchor") || cards[0];
+      const anchor = cards.find((node) => {
+        const entry = (metaRef.current.nodesMeta || {})[node.id] || {};
+        return entry.role === "problem" || node.data?.role === "problem";
+      }) || cards[0];
       if (!anchor) {
         const homeViewport = { x: 0, y: 0, zoom: 1 };
-        inst.setViewport(homeViewport, { duration: 0 });
+        inst.setViewport(homeViewport, { duration: motionDuration(0) });
         viewportRef.current = { ...homeViewport };
         syncZoomFromFlow();
         syncZoomAfterPaint();
@@ -749,7 +891,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         y: Math.round(top - anchor.position.y * zoom),
         zoom,
       };
-      inst.setViewport(homeViewport, { duration: 0 });
+      inst.setViewport(homeViewport, { duration: motionDuration(0) });
       viewportRef.current = { ...homeViewport };
       syncZoomFromFlow();
       syncZoomAfterPaint();
@@ -768,12 +910,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     let canvasObj = rawCanvas;
     let seeded = false;
     if (!Array.isArray(canvasObj.nodes) || canvasObj.nodes.length === 0) {
-      // 起手铁律：空白画布只出 1 张偏左问题锚点卡，绝不默认铺六分区。
+      // 起手铁律：空白画布只出 1 张偏左问题卡（problem），绝不默认铺六分区。
       const seed = buildAnchorSeed();
       canvasObj = { nodes: seed.nodes, edges: [] };
       nextMeta = seed.meta;
       seeded = true;
     }
+    // 读入统一迁移：旧角色、旧权限档与 extensions 都在这层收口，后续渲染只认规范字段。
+    nextMeta = reconcileMeta(canvasObj, nextMeta);
 
     const nextDoc = {
       canvasPath: (result && result.canvasPath) || docRef.current.canvasPath,
@@ -814,15 +958,17 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     }
     setExpandedStackId("");
     setSheetId("");
-    // 重开同一张真实画布优先还原上次视口并同步 --scale；没有记忆或新建起手才走取景兜底。
+    // 重开同一张真实画布优先还原上次视口并同步 --scale；没有本地记忆时回读 .meta.json 里持久化的视口，再兜底取景。
     const savedViewport = !seeded && options.restoreViewport !== false
-      ? readSavedViewport(nextDoc.canvasPath)
+      ? (readSavedViewport(nextDoc.canvasPath) || normalizeViewport(nextMeta.viewport))
       : null;
     if (savedViewport) restoreViewport(savedViewport, 90);
     else requestFit();
+    scheduleUiStateReport(420);
     if (seeded) {
-      // 单锚点起手要落盘：这是新建画布的唯一默认内容。
+      // 单张问题卡起手要落盘：这是新建画布的唯一默认内容。
       requestHome(120);
+      // 让新建画布的本地状态先提交再落盘（调度，不是动效等待）。
       setTimeout(() => saveNow(), 60);
     }
   }
@@ -835,14 +981,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   function selectNode(nodeId) {
     setNodes((prev) => prev.map((node) => ({ ...node, selected: node.id === nodeId })));
-    fitRef.current?.fitView({ nodes: [{ id: nodeId }], duration: 340, padding: 1.6, maxZoom: 1.15 });
+    settleCamera(fitRef.current?.fitView({ nodes: [{ id: nodeId }], duration: motionDuration(260), padding: 1.6, maxZoom: 1.15 }));
   }
 
   function focusNodes(ids) {
     const list = (ids || []).filter(Boolean).map((id) => ({ id }));
     setNodes((prev) => prev.map((node) => ({ ...node, selected: list.some((item) => item.id === node.id) })));
     if (list.length) {
-      fitRef.current?.fitView({ nodes: list, duration: 360, padding: 1.2, maxZoom: 1.1 });
+      settleCamera(fitRef.current?.fitView({ nodes: list, duration: motionDuration(260), padding: 1.2, maxZoom: 1.1 }));
     }
   }
 
@@ -887,9 +1033,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   }
 
   async function setPermission(target) {
-    if (metaRef.current.permissionMode === target) return;
+    const nextMode = normalizePermissionMode(target);
+    if (nextMode !== target) {
+      notify("权限只剩两档：自动 / 需确认");
+      return;
+    }
+    if (normalizePermissionMode(metaRef.current.permissionMode) === nextMode) return;
     pushHistory();
-    setMeta((prev) => ({ ...prev, permissionMode: target }));
+    setMeta((prev) => ({ ...prev, permissionMode: nextMode }));
     if (modeRef.current !== "live") {
       notify(`权限切到「${PERMISSION_LABEL[target]}」（独立预览不写盘）`);
       return;
@@ -899,7 +1050,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         canvasPath: docRef.current.canvasPath,
         expectedMtimeMs: docRef.current.mtimeMs,
         actor: "human",
-        ops: [{ op: "setPermission", mode: target }],
+        ops: [{ op: "setPermission", mode: nextMode }],
       });
       if (result && result.saved) {
         docRef.current = {
@@ -917,6 +1068,17 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   }
 
   function updateText(nodeId, text) {
+    const node = nodesRef.current.find((item) => item.id === nodeId);
+    if (!node) return;
+    const beforeText = String(node.data?.text ?? "");
+    const nextText = String(text ?? "");
+    // 数据层兜底：正文清空或只剩空白时绝不静默覆盖，保留原文本并给轻提示。
+    if (!nextText.trim() && beforeText.trim()) {
+      notify(INLINE_EMPTY_NOTICE);
+      return;
+    }
+    // 字没变就不动撤销栈：一次完整编辑只压一步历史，未改动不压多余帧。
+    if (nextText === beforeText) return;
     pushHistory();
     // 上游一改，直接下游立刻亮角标：不等人自己想起来「上面那行字变过」。
     const downstream = edgesRef.current
@@ -1126,12 +1288,79 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     markDirty();
   }
 
+  // —— V14：文件夹 18 色调色。只改文件夹代表节点，一次调色只压一步撤销 ——
+
+  /** 预览态：只改渲染层，不写盘、不入撤销栈；null 表示回到已提交色。 */
+  function handleFolderColorPreview(folderIds, next) {
+    const ids = Array.isArray(folderIds) ? folderIds.filter(Boolean) : [];
+    if (next === null || next === undefined) {
+      setFolderColorPreview(null);
+      return;
+    }
+    const value = normalizeFolderColor(next);
+    if (value === null || !ids.length) return;
+    setFolderColorPreview({ ids, hex: value, seq: Date.now() });
+  }
+
+  /** 提交一次调色（单击或整次拖拽松手）：写入文件夹官方 color + 同步 meta.color，只压一步撤销。 */
+  function commitFolderColor(folderIds, color) {
+    const ids = Array.isArray(folderIds) ? folderIds.filter(Boolean) : [];
+    const value = normalizeFolderColor(color);
+    if (!ids.length || value === null) return { ok: false };
+    const plan = planFolderColorCommit(nodesRef.current, metaRef.current, ids, value);
+    if (!plan.ok) return { ok: false };
+    if (!plan.changed) {
+      setFolderColorPreview(null);
+      return { ok: true, changed: false, color: plan.color };
+    }
+    pushHistory();
+    setNodes(plan.nodes);
+    setMeta(plan.meta);
+    setFolderColorPreview(null);
+    markDirty();
+    if (colorConfirmTimer.current) clearTimeout(colorConfirmTimer.current);
+    const seq = Date.now();
+    setColorConfirm({ ids: plan.folderIds, seq });
+    colorConfirmTimer.current = setTimeout(() => {
+      colorConfirmTimer.current = null;
+      setColorConfirm((current) => (current && current.seq === seq ? null : current));
+    }, 1600);
+    notify(value ? `文件夹已调色：${plan.label}` : "文件夹已恢复默认纸色");
+    return { ok: true, changed: true, color: value };
+  }
+
+  /** 右键菜单「调色」：若当前只选中了这只文件夹就直接开；否则先切到仅选它，再打开。 */
+  function openColorWheelForFolder(folderId) {
+    const node = nodesRef.current.find((item) => item.id === folderId);
+    if (!node || node.type !== "stack") return;
+    const picked = nodesRef.current.filter((item) => item.selected && item.type !== "frame").map((item) => item.id);
+    setFolderColorPreview(null);
+    setCtxMenu(null);
+    if (picked.length === 1 && picked[0] === folderId) {
+      setColorWheelOpen(true);
+      return;
+    }
+    colorOpenIntentRef.current = folderId;
+    setNodes((prev) => prev.map((item) => ({ ...item, selected: item.id === folderId })));
+    setColorWheelOpen(true);
+  }
+
   function deleteNodes(nodeIds) {
     const ids = (nodeIds || []).filter(Boolean);
-    const targets = ids.filter((id) => !isLockedId(id));
+    // 文件夹不能走静默连根删：转交「删除文件夹」确认弹窗，成员回画布且一步可撤销。
+    const folderIds = ids.filter((id) => isStackEntry(metaRef.current, id));
+    if (folderIds.length) {
+      requestDeleteFolder(folderIds[0]);
+      if (folderIds.length > 1) notify("一次只确认删除一个文件夹：先处理这个，再删下一个");
+      return;
+    }
+    const lockedIds = ids.filter((id) => isLockedId(id));
+    const problemIds = ids.filter((id) => !isLockedId(id) && isProblemId(id));
+    const targets = ids.filter((id) => !isLockedId(id) && !isProblemId(id));
     const skipped = ids.length - targets.length;
     if (!targets.length) {
-      notify(skipped ? `选中的 ${skipped} 张都已锁定：先解锁再删` : "没有可删的卡");
+      if (problemIds.length) notify("问题卡是画布起点：受保护，不能删除");
+      else notify(skipped ? `选中的 ${skipped} 张都已锁定：先解锁再删` : "没有可删的卡");
       return;
     }
     const targetSet = new Set(targets);
@@ -1155,7 +1384,15 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       };
     });
     markDirty();
-    notify(skipped ? `已删 ${targets.length} 张，跳过 ${skipped} 张锁卡` : `已删 ${targets.length} 张卡`);
+    if (skipped) {
+      const kept = [
+        lockedIds.length ? `${lockedIds.length} 张锁卡` : "",
+        problemIds.length ? `${problemIds.length} 张问题卡` : "",
+      ].filter(Boolean).join("与");
+      notify(`已删 ${targets.length} 张，跳过 ${kept || `${skipped} 张受保护卡`}`);
+    } else {
+      notify(`已删 ${targets.length} 张卡`);
+    }
   }
 
   function deleteNode(nodeId) {
@@ -1240,16 +1477,16 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     const ids = [...new Set((Array.isArray(rawIds) ? rawIds : []).filter(Boolean))];
     const picked = ids
       .map((id) => nodesRef.current.find((node) => node.id === id))
-      .filter((node) => node && node.type !== "frame" && node.type !== "stack");
+      .filter((node) => node && node.type !== "frame" && node.type !== "stack" && node.type !== "fileStack");
     const locked = picked.filter((node) => isLockedId(node.id));
     if (locked.length) {
       notify(`选中有 ${locked.length} 张已锁定：先解锁再收成文件夹`);
       return { ok: false, reason: "locked" };
     }
-    // 问题卡是画布起点锚点：受保护，不可误进普通文件夹。
+    // 问题卡（problem）是画布起点：受保护，不可误进普通文件夹。
     const guarded = picked.filter((node) => isProblemId(node.id));
     if (guarded.length) {
-      notify("问题卡是画布锚点：受保护，不可误进普通文件夹");
+      notify("问题卡（problem）是画布起点：受保护，不可误进普通文件夹");
       return { ok: false, reason: "problem" };
     }
     if (picked.length < 2) {
@@ -1326,7 +1563,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       return { ok: false, reason: "locked" };
     }
     if (isProblemId(nodeId)) {
-      notify("问题卡是画布锚点：受保护，不可误进普通文件夹");
+      notify("问题卡（problem）是画布起点：受保护，不可误进普通文件夹");
       return { ok: false, reason: "problem" };
     }
     let nextMeta;
@@ -1428,7 +1665,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   async function unstack(stackId) {
     const entry = (metaRef.current.nodesMeta || {})[stackId];
-    if (!entry || entry.role !== "stack") return;
+    if (!isStackEntry(metaRef.current, stackId)) return;
     if (stackLocked(stackId)) {
       notify("这个文件夹里有锁定的卡：先解锁再拆散");
       return;
@@ -1457,7 +1694,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   function setStackLayout(stackId, layout) {
     const entry = (metaRef.current.nodesMeta || {})[stackId];
-    if (!entry || entry.role !== "stack") return;
+    if (!entry || !isStackEntry(metaRef.current, stackId)) return;
     const next = layout === "list" ? "list" : "grid";
     setMeta({
       ...metaRef.current,
@@ -1467,8 +1704,57 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     notify(next === "grid" ? "摊开时按网格铺" : "摊开时按单列排");
   }
 
+  /**
+   * 文件夹内部吸附画布交换槽位后，把新顺序写回每个成员的 stackOrder。
+   * 只改元数据并触发防抖保存，刷新后顺序不丢；成员原生坐标与宽高一个字不动。
+   */
+  function setStackOrder(stackId, orderIds) {
+    const metaNow = metaRef.current;
+    if (!isStackEntry(metaNow, stackId)) return;
+    const ids = Array.isArray(orderIds) ? orderIds : [];
+    if (!ids.some(Boolean)) return;
+    pushHistory();
+    const nodesMeta = { ...(metaNow.nodesMeta || {}) };
+    // 槽位数组可含 null 空位：成员按真实槽位下标写 stackOrder，空位不影响其它成员位置。
+    ids.forEach((id, index) => {
+      if (!id || !nodesMeta[id]) return;
+      nodesMeta[id] = { ...nodesMeta[id], stackOrder: index };
+    });
+    setMeta({ ...metaNow, nodesMeta });
+    markDirty();
+  }
+
+  function clearInhale(stackId) {
+    setInhale((prev) => (prev && (!stackId || prev.id === stackId) ? null : prev));
+  }
+
+  /** 合法松手吸入的视觉：幽灵朝文件夹中心缩小旋转淡出，文件夹表面同时走一道暖橙墨晕。 */
+  function playInhale(stackId, fromX, fromY, label) {
+    let toX = fromX;
+    let toY = fromY;
+    if (typeof document !== "undefined") {
+      const folders = document.querySelectorAll(".react-flow__node-stack");
+      for (const el of folders) {
+        if (String(el.getAttribute("data-id") || "") !== stackId) continue;
+        const rect = el.getBoundingClientRect();
+        toX = rect.left + rect.width / 2;
+        toY = rect.top + rect.height / 2;
+        break;
+      }
+    }
+    const seq = Date.now();
+    setInhale({ id: stackId, seq });
+    setInhaleGhost({ id: stackId, seq, fromX, fromY, toX, toY, label });
+    // 兜底收尾：减动效下动画被关掉时也要把吸入态清干净；真机动画约 420ms 结束，这里稍晚一点。
+    window.setTimeout(() => {
+      setInhale((prev) => (prev && prev.seq === seq ? null : prev));
+      setInhaleGhost((prev) => (prev && prev.seq === seq ? null : prev));
+    }, motionDuration(420) + 80);
+  }
+
   function expandStack(stackId) {
     if (!stackId) return;
+    lastStackIdRef.current = stackId;
     setExpandedStackId((prev) => (prev === stackId ? "" : stackId));
     setHighlightedMemberId("");
   }
@@ -1541,7 +1827,329 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     return { ok: true, stackId: plan.stackId };
   }
 
-  /** 指针下方的文件夹节点：拖动中的卡可能盖住指针，先命中元素再按矩形兜底。 */
+  // —— 持久容器 · V05：新建 / 就地改名 / 分组可逆 / 三动作分离（全部走同一撤销栈） ——
+
+  /** 把计划里算好的归位坐标原样套回节点：误差 0px（要求 <= 1px），只动位置与宽高，不碰正文与连线。 */
+  function applyMemberHomes(members) {
+    if (!Array.isArray(members) || !members.length) return;
+    const homeById = new Map(members.map((item) => [item.id, item]));
+    setNodes((prev) => prev.map((node) => {
+      const home = homeById.get(node.id);
+      if (!home) return node;
+      return {
+        ...node,
+        position: { x: home.x, y: home.y },
+        style: { ...node.style, width: home.width, height: home.height },
+        width: home.width,
+        height: home.height,
+      };
+    }));
+  }
+
+  /** 新建空文件夹：0 成员也能长期存在；落点默认视野中心，建完立刻聚焦标题就地改名。 */
+  function addFolder(flowPos) {
+    if (saveStateRef.current === "conflict") {
+      notify("还有一次写盘冲突没处理：先重新载入再新建文件夹");
+      return { ok: false, reason: "conflict" };
+    }
+    const pos = flowPos || (projectRef.current
+      ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 160, y: window.innerHeight / 2 - 100 })
+      : { x: 120, y: 120 });
+    const folderId = newId();
+    let plan;
+    try {
+      plan = planCreateFolder(toCanvas(nodesRef.current, edgesRef.current), metaRef.current, {
+        folderId,
+        x: snap8(pos.x),
+        y: snap8(pos.y),
+        width: 320,
+        height: 200,
+      });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false, reason: "plan" };
+    }
+    pushHistory();
+    const node = plan.node;
+    const rep = {
+      id: node.id,
+      type: "stack",
+      position: { x: node.x, y: node.y },
+      style: { width: node.width, height: node.height },
+      width: node.width,
+      height: node.height,
+      selected: false,
+      data: {
+        stackTitle: plan.title,
+        memberIds: [],
+        memberTitles: [],
+        collapsed: true,
+        fanLayout: "grid",
+        locked: false,
+        color: "",
+      },
+    };
+    setNodes((prev) => [
+      ...prev.map((item) => (item.selected ? { ...item, selected: false } : item)),
+      rep,
+    ]);
+    setMeta({ ...metaRef.current, nodesMeta: plan.nodesMeta });
+    setCreatedStackId(folderId);
+    setRenamingStackId(folderId);
+    lastStackIdRef.current = folderId;
+    markDirty();
+    // 入场动效只跑一轮：减动效下 motionDuration 返回 0，也立刻清掉标记。
+    window.setTimeout(() => {
+      setCreatedStackId((prev) => (prev === folderId ? "" : prev));
+    }, motionDuration(260) + 80);
+    notify("已新建空文件夹：直接写名字，回车或失焦确认；拖卡进去就会收起来");
+    return { ok: true, stackId: folderId };
+  }
+
+  /** 进入就地改名：锁定的文件夹先不动，焦点环走 var(--accent) 单点暖橙。 */
+  function beginRenameStack(stackId) {
+    if (!stackId || !isStackEntry(metaRef.current, stackId)) return false;
+    const entry = (metaRef.current.nodesMeta || {})[stackId] || {};
+    if (entry.locked === true) {
+      notify("这个文件夹已锁定：先解锁再改名");
+      return false;
+    }
+    lastStackIdRef.current = stackId;
+    setRenamingStackId(stackId);
+    return true;
+  }
+
+  function cancelRenameStack() {
+    setRenamingStackId("");
+  }
+
+  /** 就地改名确认：空名自动回退「新建文件夹」；只写 meta.stackTitle，绝不往 .canvas 注入私有键。 */
+  function renameStack(stackId, rawTitle) {
+    setRenamingStackId((prev) => (prev === stackId ? "" : prev));
+    if (!stackId || !isStackEntry(metaRef.current, stackId)) return { ok: false };
+    let plan;
+    try {
+      plan = planRenameStack(metaRef.current, { stackId, title: rawTitle });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false };
+    }
+    const entry = (metaRef.current.nodesMeta || {})[stackId] || {};
+    const oldTitle = stackTitleOf(entry.stackTitle) || "未命名文件夹";
+    const fallbacked = !stackTitleOf(rawTitle);
+    if (plan.title === oldTitle) {
+      if (fallbacked) notify(`文件夹名不能为空：已回退「${DEFAULT_FOLDER_TITLE}」`);
+      return { ok: true, title: plan.title, changed: false };
+    }
+    pushHistory();
+    setNodes((prev) => prev.map((node) => (
+      node.id === stackId ? { ...node, data: { ...node.data, stackTitle: plan.title } } : node
+    )));
+    setMeta({
+      ...metaRef.current,
+      nodesMeta: { ...metaRef.current.nodesMeta, [stackId]: { ...entry, stackTitle: plan.title } },
+    });
+    markDirty();
+    notify(fallbacked ? `文件夹名不能为空：已回退「${DEFAULT_FOLDER_TITLE}」` : `已改名为「${plan.title}」`);
+    return { ok: true, title: plan.title, changed: true };
+  }
+
+  /** 动作一 · Eject All（全部弹出回原位）：成员回 originPos（误差 <= 1px），文件夹留作显式空夹；一步可撤销。 */
+  function ejectAllFromStack(stackId) {
+    if (!isStackEntry(metaRef.current, stackId)) {
+      notify("这个文件夹已经不在了");
+      return { ok: false, reason: "missing" };
+    }
+    if (stackLocked(stackId)) {
+      notify("这个文件夹里有锁定的卡：先解锁再全部弹出");
+      return { ok: false, reason: "locked" };
+    }
+    let plan;
+    try {
+      plan = planEjectAll(toCanvas(nodesRef.current, edgesRef.current), metaRef.current, { stackId });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false, reason: "plan" };
+    }
+    if (!plan.memberIds.length) {
+      notify("这个文件夹已经是空的：没有成员可全部弹出");
+      return { ok: false, reason: "empty" };
+    }
+    pushHistory();
+    applyMemberHomes(plan.members);
+    setMeta({
+      ...metaRef.current,
+      nodesMeta: plan.nodesMeta,
+      annotations: Array.isArray(plan.annotations) ? plan.annotations : metaRef.current.annotations,
+    });
+    setExpandedStackId("");
+    setHighlightedMemberId("");
+    markDirty();
+    notify(`Eject All：${plan.memberIds.length} 项已回到原坐标（误差 ≤ 1px），文件夹留作空夹 · 可撤销`);
+    return { ok: true, memberIds: plan.memberIds };
+  }
+
+  /** 动作二 · 清空文件夹：只移除成员归属关系，成员留在各自当前画布坐标；空夹保留、计数归 0；一步可撤销。 */
+  function clearFolder(stackId) {
+    if (!isStackEntry(metaRef.current, stackId)) {
+      notify("这个文件夹已经不在了");
+      return { ok: false, reason: "missing" };
+    }
+    if (stackLocked(stackId)) {
+      notify("这个文件夹里有锁定的卡：先解锁再清空");
+      return { ok: false, reason: "locked" };
+    }
+    let plan;
+    try {
+      plan = planClearFolder(toCanvas(nodesRef.current, edgesRef.current), metaRef.current, { stackId });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false, reason: "plan" };
+    }
+    if (!plan.memberIds.length) {
+      notify("这个文件夹已经是空的：计数本来就是 0");
+      return { ok: false, reason: "empty" };
+    }
+    pushHistory();
+    setMeta({
+      ...metaRef.current,
+      nodesMeta: plan.nodesMeta,
+      annotations: Array.isArray(plan.annotations) ? plan.annotations : metaRef.current.annotations,
+    });
+    setExpandedStackId("");
+    setHighlightedMemberId("");
+    markDirty();
+    notify(`已清空文件夹：${plan.memberIds.length} 项回到画布，空夹保留（计数 0）· 可撤销`);
+    return { ok: true, memberIds: plan.memberIds };
+  }
+
+  /** 动作三 · 删除文件夹第一步：先弹确认（绝不静默删除），锁定直接拦下。 */
+  function requestDeleteFolder(stackId) {
+    if (!stackId || !isStackEntry(metaRef.current, stackId)) return false;
+    if (stackLocked(stackId)) {
+      notify("这个文件夹里有锁定的卡：先解锁再删除");
+      return false;
+    }
+    const entry = (metaRef.current.nodesMeta || {})[stackId] || {};
+    const memberIds = Array.isArray(entry.memberIds)
+      ? entry.memberIds.filter((id) => nodesRef.current.some((node) => node.id === id))
+      : [];
+    setConfirmDeleteStack({
+      stackId,
+      title: stackTitleOf(entry.stackTitle) || "未命名文件夹",
+      count: memberIds.length,
+    });
+    return true;
+  }
+
+  function cancelDeleteFolder() {
+    setConfirmDeleteStack(null);
+  }
+
+  /** 动作三 · 删除文件夹第二步（确认后）：仅移除文件夹本身，成员按 originPos 回画布；pushHistory 可一步撤销。 */
+  function deleteFolderConfirmed() {
+    const target = confirmDeleteStack;
+    setConfirmDeleteStack(null);
+    if (!target || !target.stackId) return { ok: false, reason: "cancelled" };
+    const stackId = target.stackId;
+    if (!isStackEntry(metaRef.current, stackId)) {
+      notify("这个文件夹已经不在了");
+      return { ok: false, reason: "missing" };
+    }
+    if (stackLocked(stackId)) {
+      notify("这个文件夹里有锁定的卡：先解锁再删除");
+      return { ok: false, reason: "locked" };
+    }
+    let plan;
+    try {
+      plan = planDeleteFolder(toCanvas(nodesRef.current, edgesRef.current), metaRef.current, { stackId });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false, reason: "plan" };
+    }
+    pushHistory();
+    const removed = new Set(plan.removedNodeIds || [stackId]);
+    const removedEdgeIds = [];
+    for (const edge of edgesRef.current) {
+      if (removed.has(edge.source) || removed.has(edge.target)) removedEdgeIds.push(edge.id);
+    }
+    applyMemberHomes(plan.members);
+    setNodes((prev) => prev.filter((node) => !removed.has(node.id)));
+    setEdges((prev) => prev.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)));
+    const edgesMeta = { ...(metaRef.current.edgesMeta || {}) };
+    for (const edgeId of removedEdgeIds) delete edgesMeta[edgeId];
+    setMeta({
+      ...metaRef.current,
+      nodesMeta: plan.nodesMeta,
+      edgesMeta,
+      annotations: Array.isArray(plan.annotations) ? plan.annotations : metaRef.current.annotations,
+    });
+    setExpandedStackId((prev) => (prev === stackId ? "" : prev));
+    setHighlightedMemberId("");
+    setRenamingStackId((prev) => (prev === stackId ? "" : prev));
+    markDirty();
+    notify(plan.memberIds.length
+      ? `已删除文件夹「${plan.title}」：${plan.memberIds.length} 项成员回到画布，按 Ctrl/⌘+Z 或点撤销可整体还原`
+      : `已删除空文件夹「${plan.title}」：按 Ctrl/⌘+Z 或点撤销可整体还原`);
+    return { ok: true, stackId, memberIds: plan.memberIds };
+  }
+
+  /** 分组 ↔ 文件夹双向可逆：还原成原分组框（id / 标题 / 坐标 / 尺寸 / 颜色），成员原生坐标与数量不变。 */
+  function unpackFolderToGroup(stackId) {
+    if (!isStackEntry(metaRef.current, stackId)) {
+      notify("这个文件夹已经不在了");
+      return { ok: false, reason: "missing" };
+    }
+    if (stackLocked(stackId)) {
+      notify("这个文件夹里有锁定的卡：先解锁再还原分组");
+      return { ok: false, reason: "locked" };
+    }
+    let plan;
+    try {
+      plan = planUnpackFolderToGroup(toCanvas(nodesRef.current, edgesRef.current), metaRef.current, { stackId });
+    } catch (err) {
+      notify(err && err.message ? err.message : String(err));
+      return { ok: false, reason: "plan" };
+    }
+    pushHistory();
+    const removed = new Set(plan.removedNodeIds || [stackId]);
+    const removedEdgeIds = [];
+    for (const edge of edgesRef.current) {
+      if (removed.has(edge.source) || removed.has(edge.target)) removedEdgeIds.push(edge.id);
+    }
+    const group = plan.group;
+    const groupFlow = {
+      id: group.id,
+      type: "frame",
+      position: { x: group.x, y: group.y },
+      style: { width: group.width, height: group.height },
+      width: group.width,
+      height: group.height,
+      draggable: true,
+      selectable: true,
+      zIndex: 0,
+      data: { label: group.label || "分组", color: group.color || "" },
+    };
+    applyMemberHomes(plan.members);
+    setNodes((prev) => [...prev.filter((node) => !removed.has(node.id)), groupFlow]);
+    setEdges((prev) => prev.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)));
+    const edgesMeta = { ...(metaRef.current.edgesMeta || {}) };
+    for (const edgeId of removedEdgeIds) delete edgesMeta[edgeId];
+    setMeta({
+      ...metaRef.current,
+      nodesMeta: plan.nodesMeta,
+      edgesMeta,
+      annotations: Array.isArray(plan.annotations) ? plan.annotations : metaRef.current.annotations,
+    });
+    setExpandedStackId((prev) => (prev === stackId ? "" : prev));
+    setHighlightedMemberId("");
+    setRenamingStackId((prev) => (prev === stackId ? "" : prev));
+    markDirty();
+    notify(`已还原为分组「${group.label || "分组"}」：${plan.memberIds.length} 项成员原坐标与数量不变 · 可撤销`);
+    return { ok: true, groupId: plan.groupId };
+  }
+
+  /** 指针下方的文件夹节点（热区外扩 8px）：拖动中的卡可能盖住指针，先命中元素再按矩形兜底。 */
   function stackIdUnderPointer(clientX, clientY, draggedId) {
     if (typeof document === "undefined" || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return "";
     const hit = document.elementFromPoint(clientX, clientY)?.closest?.(".react-flow__node-stack");
@@ -1554,9 +2162,33 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       const id = String(el.getAttribute("data-id") || "");
       if (!id || id === draggedId) continue;
       const rect = el.getBoundingClientRect();
-      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) return id;
+      if (clientX >= rect.left - 8 && clientX <= rect.right + 8
+        && clientY >= rect.top - 8 && clientY <= rect.bottom + 8) return id;
     }
     return "";
+  }
+
+  function clearDropTargets() {
+    setDropStackId((prev) => (prev ? "" : prev));
+    setDropInvalid((prev) => (prev ? null : prev));
+  }
+
+  /** 指针下的可收文件夹 + 统一非法判定：返回 { stackId, entry, error }，热区外 / 已摊开返回 null。 */
+  function folderDropAt(clientX, clientY, nodeId) {
+    const hit = stackIdUnderPointer(clientX, clientY, nodeId);
+    if (!hit) return null;
+    const entry = (metaRef.current.nodesMeta || {})[hit];
+    if (!entry || !isStackEntry(metaRef.current, hit) || entry.collapsed === false) return null;
+    if (Array.isArray(entry.memberIds) && entry.memberIds.includes(nodeId)) return null;
+    const reason = classifyFolderDropError({ nodes: nodesRef.current }, metaRef.current, { folderId: hit, nodeId });
+    return { stackId: hit, entry, error: reason || "" };
+  }
+
+  /** 被拖幽灵 1:1 跟手：直接写 transform，无过渡、无缓动延迟。 */
+  function moveDragGhost(clientX, clientY) {
+    const el = ghostRef.current;
+    if (!el) return;
+    el.style.transform = `translate3d(${clientX}px, ${clientY}px, 0) translate(-50%, -50%)`;
   }
 
   function openSheet(nodeId) {
@@ -1577,55 +2209,87 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   }
 
   /**
-   * 分组拖动：起拖时先认下框里有哪些卡，整组一起挪。
-   * 只改坐标，不动归属与尺寸，也不写 foldedGroupId 之类的关联字段。
+   * 分组与临时文件摞的整组拖动：起拖时先认下随行成员，拖动期间跟着一起挪。
+   * 只改坐标，不动归属与尺寸，也不写 foldedGroupId / folderId 之类的关联字段。
    */
   function handleNodeDragStart(event, node) {
-    if (!node || node.type !== "frame") {
+    if (!node || !node.id) {
       groupDragRef.current = null;
       return;
     }
-    const box = { position: node.position, ...sizeOf(node) };
-    // 锁卡不跟着走：锁卡的坐标一变，整张画布保存会被服务端按下不落盘。
-    const childIds = nodesRef.current
-      .filter((item) => (
-        item.type !== "frame"
-        && item.id !== node.id
-        && !isLockedId(item.id)
-        && centerInsideBox(item, box)
-      ))
-      .map((item) => item.id);
-    groupDragRef.current = { id: node.id, childIds: new Set(childIds) };
+    if (node.type === "frame") {
+      const box = { position: node.position, ...sizeOf(node) };
+      // 锁卡不跟着走：锁卡的坐标一变，整张画布保存会被服务端按下不落盘。
+      const childIds = nodesRef.current
+        .filter((item) => (
+          item.type !== "frame"
+          && item.id !== node.id
+          && !isLockedId(item.id)
+          && centerInsideBox(item, box)
+        ))
+        .map((item) => item.id);
+      groupDragRef.current = { id: node.id, childIds: new Set(childIds) };
+    } else if (node.type === "fileStack") {
+      // 临时文件摞整摞一起走：封面是代表，其余成员跟着同一位移；不写任何文件夹字段。
+      const hiddenByFolder = collectStackView(metaRef.current).hiddenIds;
+      const visible = nodesRef.current.filter((item) => !item.hidden && !hiddenByFolder.has(item.id));
+      const filed = detectFileStacks(visible).find((item) => item.coverId === node.id);
+      const childIds = (filed ? filed.memberIds : []).filter((id) => id !== node.id && !isLockedId(id));
+      groupDragRef.current = { id: node.id, childIds: new Set(childIds) };
+    } else {
+      groupDragRef.current = null;
+    }
+    const title = node.type === "stack"
+      ? String(node.data?.stackTitle || "文件夹")
+      : (nodeTitleOf(node, (metaRef.current.nodesMeta || {})[node.id]) || "卡片");
+    setDragGhost({ id: node.id, label: title });
+    if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+      moveDragGhost(event.clientX, event.clientY);
+    }
   }
 
-  /** 拖卡过程实时探指针下方的文件夹：只做高亮，不改任何数据。 */
+  /** 拖卡过程实时探指针下方的文件夹：合法给 dropOver、非法给 dropInvalid + 中文原因，只改视觉不改数据。 */
   function handleNodeDrag(event, node) {
-    if (!node || !node.id || node.type === "stack" || node.type === "frame"
-      || isProblemId(node.id) || isLockedId(node.id)) {
-      setDropStackId((prev) => (prev ? "" : prev));
-      return;
-    }
+    if (!node || !node.id) return;
     const cx = event && Number.isFinite(event.clientX) ? event.clientX : NaN;
     const cy = event && Number.isFinite(event.clientY) ? event.clientY : NaN;
-    const hit = stackIdUnderPointer(cx, cy, node.id);
-    let next = "";
-    if (hit) {
-      const entry = (metaRef.current.nodesMeta || {})[hit];
-      if (entry && entry.role === "stack" && entry.collapsed !== false
-        && !(Array.isArray(entry.memberIds) && entry.memberIds.includes(node.id))) {
-        next = hit;
-      }
+    if (Number.isFinite(cx) && Number.isFinite(cy)) moveDragGhost(cx, cy);
+    // 临时文件摞是整摞文件，不参与单卡落点判定。
+    if (node.type === "fileStack") {
+      clearDropTargets();
+      return;
     }
-    setDropStackId((prev) => (prev === next ? prev : next));
+    const hit = folderDropAt(cx, cy, node.id);
+    if (!hit) {
+      clearDropTargets();
+      return;
+    }
+    if (hit.error) {
+      setDropStackId((prev) => (prev ? "" : prev));
+      setDropInvalid((prev) => (
+        prev && prev.id === hit.stackId && prev.reason === hit.error ? prev : { id: hit.stackId, reason: hit.error }
+      ));
+      return;
+    }
+    if (stackLocked(hit.stackId)) {
+      setDropStackId((prev) => (prev ? "" : prev));
+      setDropInvalid((prev) => (prev ? null : prev));
+      return;
+    }
+    setDropInvalid((prev) => (prev ? null : prev));
+    setDropStackId((prev) => (prev === hit.stackId ? prev : hit.stackId));
   }
 
-  /** 拖放叠入：松手位置落在收起态文件夹（外扩 8px 热区）里才认，问题卡与锁卡绝不误收。 */
+  /** 拖放叠入：合法落点才触发「幽灵与目标交融」吸入；4 类非法对象松手不改任何数据。 */
   function handleNodeDragStop(event, node) {
     const group = groupDragRef.current;
     groupDragRef.current = null;
-    setDropStackId("");
-    if (node && node.type === "frame" && group && group.id === node.id) {
-      // 整组拖完：分组与随行成员都记 humanEdited，坐标随防抖写盘。
+    clearDropTargets();
+    setDragGhost((prev) => (prev ? null : prev));
+    const cx = event && Number.isFinite(event.clientX) ? event.clientX : NaN;
+    const cy = event && Number.isFinite(event.clientY) ? event.clientY : NaN;
+    if (node && (node.type === "frame" || node.type === "fileStack") && group && group.id === node.id) {
+      // 整组 / 整摞拖完：代表与随行成员都记 humanEdited，坐标随防抖写盘。
       setMeta((prev) => {
         const nodesMeta = { ...prev.nodesMeta };
         for (const id of [node.id, ...group.childIds]) {
@@ -1635,15 +2299,17 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       });
       markDirty();
     }
-    if (!node || !node.id || node.type === "stack" || node.type === "frame") return;
-    if (isProblemId(node.id)) return;
-    const stackId = stackIdUnderPointer(event.clientX, event.clientY, node.id);
-    if (!stackId || stackId === node.id) return;
-    const entry = (metaRef.current.nodesMeta || {})[stackId];
-    if (!entry || entry.role !== "stack" || entry.collapsed === false) return;
-    if (isLockedId(node.id) || stackLocked(stackId)) return;
-    if (entry.memberIds && entry.memberIds.includes(node.id)) return;
-    addToStack(node.id, stackId);
+    if (!node || !node.id || node.type === "stack" || node.type === "frame" || node.type === "fileStack") return;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+    const hit = folderDropAt(cx, cy, node.id);
+    if (!hit || hit.error || stackLocked(hit.stackId)) return;
+    const label = nodeTitleOf(node, (metaRef.current.nodesMeta || {})[node.id]) || "卡片";
+    // 数据先落：addToStack 内部 pushHistory 把这次吸入记入撤销栈（一步可撤回成员与原生坐标）。
+    Promise.resolve(addToStack(node.id, hit.stackId, { silentNotify: true })).then((out) => {
+      if (!out || !out.ok) return;
+      notify("已吸入 · 幽灵与目标交融");
+      playInhale(hit.stackId, cx, cy, label);
+    });
   }
 
 
@@ -1706,7 +2372,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     }
   }
 
-  function addCard(flowPos, role = "card", options = {}) {
+  function addCard(flowPos, role = "claim", options = {}) {
     const id = newId();
     const pos = flowPos || { x: 120, y: 120 };
     const width = role === "problem" ? 380 : 320;
@@ -1783,7 +2449,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           height: isPdfKind ? 240 : 260,
           data: {
             file: imported.filePath,
-            role: "frameless-media",
+            role: "material",
+            display: "frameless-media",
             caption: imported.filePath.split("/").pop(),
             bytes: imported.bytes,
             locked: false,
@@ -1796,7 +2463,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           ...metaRef.current,
           nodesMeta: {
             ...metaRef.current.nodesMeta,
-            [id]: { role: "frameless-media", archiveTier: "open" },
+            [id]: { role: "material", display: "frameless-media", archiveTier: "open" },
           },
         };
         nodesRef.current = nextNodes;
@@ -2074,20 +2741,20 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         position: { x, y },
         style: { width: 380, height: 240 },
         selected: true,
-        data: { text: `### ${heading}\n\n${answer}${footer}`, role: "draft", locked: false, proposal: null },
+        data: { text: `### ${heading}\n\n${answer}${footer}`, role: "claim", locked: false, proposal: null },
       },
     ]);
     setMeta((prev) => ({
       ...prev,
       nodesMeta: {
         ...prev.nodesMeta,
-        [id]: { role: "draft", archiveTier: "open", locked: false, origin: { kind: "ai", ref: sourceId }, humanEdited: true },
+        [id]: { role: "claim", archiveTier: "open", locked: false, origin: { kind: "ai", ref: sourceId }, humanEdited: true },
       },
     }));
     markDirty();
+    // 等新卡挂载后一次性取景（布局调度，不是动画硬等）；过渡落定由取景 Promise 回读。
     setTimeout(() => {
-      fitRef.current?.fitView({ nodes: [{ id: sourceId }, { id }], duration: 360, padding: 1.4, maxZoom: 1 });
-      syncZoomFromFlow();
+      settleCamera(fitRef.current?.fitView({ nodes: [{ id: sourceId }, { id }], duration: motionDuration(260), padding: 1.4, maxZoom: 1 }));
     }, 80);
     notify(`回答已落成右侧草稿卡（${modelLabel}${modeRef.current === "live" ? "，已写盘" : "，独立预览不写盘"}）`);
   }
@@ -2241,7 +2908,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         ops: [{
           op: "addCard",
           id: newId(),
-          role: "anchor",
+          role: "problem",
           x: 80,
           y: 80,
           width: 380,
@@ -2258,7 +2925,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     }
   }
 
-  /** 第 2 页用标本卡开画布：联机就落一张真画布，独立预览只起一张本地单锚点。 */
+  /** 第 2 页用标本卡开画布：联机就落一张真画布，独立预览只起一张本地问题卡。 */
   async function createSpecimenCanvas(payload = {}) {
     const name = String(payload.name || payload.title || "").replace(/\.canvas$/i, "").trim();
     if (!name) return;
@@ -2335,8 +3002,25 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     );
     const blocked = list.filter(isBlockedRemove);
     if (blocked.length) notify("已锁定卡片不能删除：先解锁");
-    const safeChanges = blocked.length ? list.filter((change) => !isBlockedRemove(change)) : list;
+    let safeChanges = blocked.length ? list.filter((change) => !isBlockedRemove(change)) : list;
     if (!safeChanges.length) return;
+    // 问题卡受保护：键盘 Delete / Backspace 同样不误删画布起点。
+    const problemRemoves = safeChanges.filter((change) => (
+      change && change.type === "remove" && isProblemId(change.id)
+    ));
+    if (problemRemoves.length) notify("问题卡是画布起点：受保护，不能删除");
+    if (problemRemoves.length) {
+      safeChanges = safeChanges.filter((change) => !problemRemoves.includes(change));
+      if (!safeChanges.length) return;
+    }
+    // 文件夹不能静默连根删：键盘 Delete 转入确认弹窗，确认后一步可撤销。
+    const folderRemoves = safeChanges.filter((change) => (
+      change && change.type === "remove" && isStackEntry(metaRef.current, change.id)
+    ));
+    if (folderRemoves.length) {
+      requestDeleteFolder(folderRemoves[0].id);
+      return;
+    }
     const group = groupDragRef.current;
     setNodes((prev) => {
       const next = applyNodeChanges(safeChanges, prev);
@@ -2434,6 +3118,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       data: clone(node.data || {}),
       meta: {
         role: (metaMap[node.id] || {}).role,
+        display: (metaMap[node.id] || {}).display,
         title: (metaMap[node.id] || {}).title,
         color: node.data?.color || "",
         heightLocked: (metaMap[node.id] || {}).heightLocked === true,
@@ -2474,10 +3159,12 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     const created = items.map((item) => {
       const slot = freeSlotFor(item.x + dx, item.y + dy, item.width, item.height, placed);
       placed.push({ x: slot.x, y: slot.y });
-      const role = item.meta.role || "card";
+      const role = item.meta.role || "claim";
+      const display = item.meta.display || "";
       const data = {
         ...item.data,
         role,
+        ...(display ? { display } : {}),
         locked: false,
         proposal: null,
         stale: false,
@@ -2491,6 +3178,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         style: { width: item.width, height: item.height },
         data,
         role,
+        display,
         heightLocked: data.heightLocked,
       };
     });
@@ -2505,6 +3193,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       const nodesMeta = { ...prev.nodesMeta };
       for (const item of created) {
         nodesMeta[item.id] = { role: item.role, archiveTier: "open", heightLocked: item.heightLocked };
+        if (item.display) nodesMeta[item.id].display = item.display;
         // 标题跟着一起复制：粘出来的卡不该把标题丢回正文首行。
         if (item.meta.title) nodesMeta[item.id].title = item.meta.title;
       }
@@ -2596,7 +3285,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       if (!searchHayOf(node).includes(q)) continue;
       const entry = nodesMeta[node.id] || {};
       const ownerEntry = entry.stackId ? nodesMeta[entry.stackId] : null;
-      const folded = Boolean(entry.stackId && ownerEntry && ownerEntry.role === "stack" && ownerEntry.collapsed !== false);
+      const folded = Boolean(entry.stackId && ownerEntry
+        && (isStackEntry({ nodesMeta }, entry.stackId) || ownerEntry.container === "folder" || ownerEntry.role === "stack")
+        && ownerEntry.collapsed !== false);
       items.push({
         nodeId: node.id,
         stackId: folded ? entry.stackId : "",
@@ -2623,7 +3314,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     const ownerId = (typeof hit === "object" && hit && hit.stackId) || entry.stackId || "";
     const ownerEntry = ownerId ? nodesMeta[ownerId] : null;
     const ownerNode = ownerId ? nodesRef.current.find((item) => item.id === ownerId) : null;
-    if (ownerId && ownerEntry && ownerEntry.role === "stack" && ownerNode) {
+    if (ownerId && ownerEntry && (isStackEntry({ nodesMeta }, ownerId) || ownerEntry.container === "folder" || ownerEntry.role === "stack") && ownerNode) {
       // 命中折叠文件夹内部成员：先展开文件夹并高亮该卡，再把背景画布居中到文件夹代表。
       setExpandedStackId(ownerId);
       setHighlightedMemberId(nodeId);
@@ -2631,10 +3322,10 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       if (inst) {
         const ownerSize = sizeOf(ownerNode);
         const ownerZoom = Math.max(0.6, Math.min(1, typeof inst.getZoom === "function" ? inst.getZoom() : 1));
-        inst.setCenter(ownerNode.position.x + ownerSize.w / 2, ownerNode.position.y + ownerSize.h / 2, {
+        settleCamera(inst.setCenter(ownerNode.position.x + ownerSize.w / 2, ownerNode.position.y + ownerSize.h / 2, {
           zoom: ownerZoom,
-          duration: 320,
-        });
+          duration: motionDuration(220),
+        }));
       }
       return;
     }
@@ -2645,7 +3336,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setHighlightedMemberId("");
     setNodes((prev) => prev.map((item) => ({ ...item, selected: item.id === nodeId })));
     if (inst) {
-      inst.setCenter(node.position.x + size.w / 2, node.position.y + size.h / 2, { zoom, duration: 320 });
+      settleCamera(inst.setCenter(node.position.x + size.w / 2, node.position.y + size.h / 2, { zoom, duration: motionDuration(220) }));
     }
   }
 
@@ -2663,6 +3354,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setSearchOpen(true);
     searchIndexRef.current = 0;
     setSearchIndex(0);
+    // 等搜索框挂载后聚焦并全选（焦点调度，不是动效等待）。
     setTimeout(() => {
       const input = searchInputRef.current;
       if (input) {
@@ -2683,6 +3375,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           ? prev
           : nextViewport
       ));
+      // 视口存盘防抖（不是动效硬等）：保留 260ms，避免拖动期间反复写 localStorage。
       clearTimeout(viewportSaveTimer.current);
       viewportSaveTimer.current = setTimeout(saveViewportNow, 260);
     }
@@ -2844,17 +3537,25 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   function onNodeContextMenu(event, node) {
     event.preventDefault();
+    openNodeMenuAt(node, event.clientX, event.clientY);
+  }
+
+  /** 统一节点右键菜单（画布右键与胶囊「更多」共用同一份结构）。 */
+  function openNodeMenuAt(node, x, y) {
     const picked = nodesRef.current.filter((item) => item.selected && item.type !== "frame");
     const multi = node.selected && picked.length >= 2;
+    const entry = (metaRef.current.nodesMeta || {})[node.id] || {};
+    if (node.type === "stack") lastStackIdRef.current = node.id;
     setCtxMenu({
       mode: multi ? "multi" : "card",
-      x: event.clientX,
-      y: event.clientY,
+      x,
+      y,
       nodeId: node.id,
       kind: node.type,
       frontier: node.data && node.data.frontierStatus === "frontier",
-      locked: Boolean(node.data && node.data.locked),
+      locked: Boolean((entry && entry.locked === true) || (node.data && node.data.locked)),
       count: picked.length,
+      canUnpackGroup: node.type === "stack" && entry.packedFromGroup === true && Boolean(entry.originGroup),
     });
   }
 
@@ -2877,7 +3578,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       ? projectRef.current.screenToFlowPosition({ x: event.clientX, y: event.clientY })
       : { x: 120, y: 120 };
     // 空白处双击：在光标流坐标原地生成新卡并直接聚焦标题输入，视野一分不动。
-    addCard(pos, "card", { autoFocus: "title" });
+    addCard(pos, "claim", { autoFocus: "title" });
   }
 
   // —— 启动与宿主消息 ——
@@ -2907,7 +3608,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           mountFixture();
           return;
         }
-        // 玄关已经先点开一张（或正在打开）时，别用演示锚点把它顶掉。
+        // 玄关已经先点开一张（或正在打开）时，别用演示问题卡把它顶掉。
         if (docRef.current && docRef.current.canvasPath) {
           setMode("standalone");
           setSaveState("standalone");
@@ -2918,10 +3619,11 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         setMode("standalone");
         setSaveState("standalone");
         requestHome();
-        if (params.has("demo")) notify("演示模式：单锚点起手，独立预览不写盘");
+        if (params.has("demo")) notify("演示模式：单张问题卡起手，独立预览不写盘");
         else notify("独立预览模式：未连接宿主，可看可改但不写盘");
         return;
       }
+      // 宿主桥首轮消息宽限（连接调度，不是动效等待）。
       setTimeout(async () => {
         if (bootLoadedRef.current) return;
         try {
@@ -2940,6 +3642,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       cancelled = true;
       clearTimeout(saveTimer.current);
       clearTimeout(toastTimer.current);
+      clearTimeout(toastExitTimer.current);
       clearTimeout(viewportSaveTimer.current);
       saveViewportNow();
     };
@@ -2960,6 +3663,22 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         event.preventDefault();
         spaceToolRef.current = toolRef.current;
         setTool("pan");
+        return;
+      }
+
+      // F2：重命名当前选中的文件夹（焦点不在输入框时）。没有选中就顺着最近碰过的文件夹。
+      if (key === "f2") {
+        if (typing) return;
+        const selectedStack = nodesRef.current.find((node) => node.selected && node.type === "stack");
+        const candidate = selectedStack ? selectedStack.id : (lastStackIdRef.current || "");
+        const stillThere = candidate && nodesRef.current.some((node) => node.id === candidate && node.type === "stack");
+        if (stillThere) {
+          event.preventDefault();
+          beginRenameStack(candidate);
+        } else if (expandedStackIdRef.current && isStackEntry(metaRef.current, expandedStackIdRef.current)) {
+          event.preventDefault();
+          beginRenameStack(expandedStackIdRef.current);
+        }
         return;
       }
 
@@ -2984,9 +3703,11 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         copySelection();
         return;
       }
-      if (key === "d" && !typing) {
+      // Ctrl/⌘+D：新建文件夹（阻止浏览器加书签的默认动作）；输入框 / 可编辑区里让位给输入本身。
+      if (key === "d") {
+        if (typing || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        duplicateSelection();
+        addFolder();
         return;
       }
       if (key === "v" && !typing) {
@@ -3011,6 +3732,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     };
     const onEsc = (event) => {
       if (event.key !== "Escape") return;
+      if (event.defaultPrevented) return;
       if (isTypingTarget(event.target)) return;
       // 画笔 / 荧光笔 / 橡皮先退回选择工具：Esc 只退一层，不连视野一起打乱。
       if (toolRef.current === "pen" || toolRef.current === "highlighter" || toolRef.current === "eraser") {
@@ -3041,7 +3763,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         : null;
       const hitId = hitEl ? String(hitEl.getAttribute("data-id") || "") : "";
       const hitEntry = hitId ? (metaRef.current.nodesMeta || {})[hitId] : null;
-      const targetStackId = hitEntry && hitEntry.role === "stack" && hitEntry.collapsed !== false ? hitId : "";
+      const targetStackId = hitEntry && isStackEntry(metaRef.current, hitId) && hitEntry.collapsed !== false ? hitId : "";
       importMediaFiles(files, pos, targetStackId ? { stackId: targetStackId } : {});
     };
     const onPaste = (event) => {
@@ -3104,6 +3826,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, [ctxMenu]);
+
+  // 删除文件夹确认弹窗：Esc 取消（捕获阶段只收这一层，不连底下的画布状态一起清掉）。
+  useEffect(() => {
+    if (!confirmDeleteStack) return undefined;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setConfirmDeleteStack(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [confirmDeleteStack]);
 
   // 工具离开画笔 / 荧光笔时，丢掉画到一半的草稿与橡皮按压状态。
   useEffect(() => {
@@ -3172,7 +3907,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           y: 600,
           width: 320,
           height: 150,
-          text: "早先试过的废路：先上云端同步\n\n- 光是配账号就花了一晚\n- 半折只记在侧车，卡仍摆在台面上",
+          text: "早先试过的废路：先上云端同步\n\n- 光是配账号就花了一晚\n- 折叠只记在侧车，卡仍摆在台面上",
         },
       ],
       edges: [
@@ -3184,9 +3919,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     };
     const metaObj = createEmptyMeta();
     metaObj.nodesMeta = {
-      [anchorId]: { role: "anchor", locked: false, archiveTier: "open" },
+      [anchorId]: { role: "problem", locked: false, archiveTier: "open" },
       [groupId]: { archiveTier: "open" },
-      [mediaId]: { role: "frameless-media", archiveTier: "half", foldedGroupId: groupId },
+      [mediaId]: { role: "material", display: "frameless-media", archiveTier: "half", foldedGroupId: groupId },
       [frontierId]: {
         role: "decision",
         frontierStatus: "frontier",
@@ -3205,8 +3940,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         dependsOn: [frontierId],
         archiveTier: "open",
       },
-      [foldedId]: { role: "draft", archiveTier: "half" },
-      [blueprintId]: { role: "frameless-media", archiveTier: "open" },
+      [foldedId]: { role: "claim", archiveTier: "half" },
+      [blueprintId]: { role: "material", display: "frameless-media", archiveTier: "open" },
     };
     metaObj.edgesMeta = {
       "fix-e1": { route: "ortho" },
@@ -3218,7 +3953,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setMode("standalone");
     setSaveState("standalone");
     requestFit();
-    notify("自检夹具：前沿分支 / 受阻卡 / 半折记录 / 可拖动分组都已挂上（独立预览）");
+    notify("自检夹具：前沿分支 / 受阻卡 / 折叠分组 / 可拖动分组都已挂上（独立预览）");
   }
 
   // 玄关与书匣只通过这一只接口叫画布干活：加载、独立演示起手、按标本卡开画布、提示。
@@ -3228,6 +3963,75 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   });
 
   const api = useRef(null);
+  // —— 可选 Harness 壳（V11）：人类通道写 extensions["problem-harness"]，真实落盘一律走 V03 extension_write ——
+  async function persistHarnessExtension(nextExt, note) {
+    if (!nextExt) return;
+    const prevMeta = metaRef.current;
+    if (modeRef.current !== "live") {
+      const nextMeta = {
+        ...prevMeta,
+        extensions: { ...(prevMeta.extensions || {}), [HARNESS_KEY]: nextExt },
+      };
+      metaRef.current = nextMeta;
+      setMeta(nextMeta);
+      if (note) notify(`${note}（独立预览不写盘）`);
+      return;
+    }
+    try {
+      // 先把画布与其他元数据同步到磁盘，拿到最新 mtime，再只改这一个扩展键。
+      await saveNow();
+      const result = await bridge.callTool("extension_write", {
+        canvasPath: docRef.current.canvasPath,
+        key: HARNESS_KEY,
+        patch: nextExt,
+        merge: "replace",
+        expectedMtimeMs: docRef.current.mtimeMs,
+      });
+      if (!result || !result.saved) throw new Error("扩展写入未确认保存");
+      const savedExt = result.data && typeof result.data === "object" ? result.data : nextExt;
+      const nextMeta = {
+        ...metaRef.current,
+        extensions: { ...(metaRef.current.extensions || {}), [HARNESS_KEY]: savedExt },
+      };
+      metaRef.current = nextMeta;
+      setMeta(nextMeta);
+      if (Number.isFinite(Number(result.mtimeMs)) && Number(result.mtimeMs) > 0) {
+        docRef.current = { ...docRef.current, mtimeMs: Number(result.mtimeMs) };
+        setDocInfo(docRef.current);
+      }
+      setSaveState("synced");
+      if (note) notify(note);
+    } catch (err) {
+      notify(`关卡状态落盘失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  function harnessConfirmGate(gateId, answerText) {
+    const ext = readHarnessExtension(metaRef.current);
+    if (!ext) return;
+    const next = confirmHarnessGate(ext, gateId, answerText);
+    if (!next) return;
+    const gate = (ext.gates || []).find((item) => item.id === gateId);
+    persistHarnessExtension(next, `已确认过关${gate ? `：${gate.label}` : ""}`);
+  }
+
+  function harnessSkipGate(gateId, reason) {
+    const ext = readHarnessExtension(metaRef.current);
+    if (!ext) return;
+    const next = skipHarnessGate(ext, gateId, reason);
+    if (!next) return;
+    persistHarnessExtension(next, "已跳过此关（保留未澄清痕迹）");
+  }
+
+  function harnessSetMode(nextMode) {
+    const ext = readHarnessExtension(metaRef.current);
+    if (!ext || ext.mode === nextMode) return;
+    const next = switchHarnessMode(ext, nextMode);
+    if (!next) return;
+    const labels = { light: "轻量", standard: "标准", deep: "深度" };
+    persistHarnessExtension(next, `关卡模式：${labels[nextMode] || nextMode}`);
+  }
+
   if (!api.current) api.current = {};
   // 每次渲染换上新回调：节点组件里点开的「摊开」「纸面」「移出牌堆」永远拿到最新盘面。
   Object.assign(api.current, {
@@ -3257,6 +4061,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     expandStack,
     collapseStack,
     setStackLayout,
+    setStackOrder,
+    clearInhale,
     openSheet,
     closeSheet,
     fitNodeHeight,
@@ -3265,8 +4071,23 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     unstack,
     stackSelection,
     packGroupToFolder,
+    // V05 持久容器：新建空夹、就地改名、三动作分离与分组可逆（全部走同一撤销栈）。
+    addFolder,
+    beginRenameStack,
+    cancelRenameStack,
+    renameStack,
+    ejectAllFromStack,
+    clearFolder,
+    unpackFolderToGroup,
+    requestDeleteFolder,
+    cancelDeleteFolder,
+    deleteFolderConfirmed,
     screenToFlowPoint,
     saveSheetText,
+    // V11 可选 Harness 壳：确认 / 跳过 / 模式切换都是人类点击后经 extension_write 落盘。
+    harnessConfirmGate,
+    harnessSkipGate,
+    harnessSetMode,
   });
 
   const spotlight = useMemo(() => {
@@ -3280,6 +4101,34 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     [nodes],
   );
   const singleSelected = selectedCards.length <= 1;
+  // 选中集合一变就轻量上报给独立模式本地桥（非独立模式静默跳过）。
+  const selectedIdKey = useMemo(
+    () => nodes.filter((node) => node && node.selected && node.id).map((node) => node.id).join("\u0001"),
+    [nodes],
+  );
+  useEffect(() => {
+    scheduleUiStateReport(320);
+  }, [selectedIdKey]);
+
+  // V14：调色入口只在「选中对象全部为文件夹」时开放；选中集合一换就收起色轮并清预览。
+  const colorEligible = useMemo(() => canColorSelection(selectedCards), [selectedCards]);
+  const selectedFolderIds = useMemo(
+    () => selectedCards.filter((node) => node.type === "stack").map((node) => node.id),
+    [selectedCards],
+  );
+  const selectedFolderKey = selectedFolderIds.join("\u0001");
+  useEffect(() => {
+    if (colorOpenIntentRef.current && colorEligible && selectedFolderKey === colorOpenIntentRef.current) {
+      colorOpenIntentRef.current = "";
+      return;
+    }
+    colorOpenIntentRef.current = "";
+    setColorWheelOpen(false);
+    setFolderColorPreview(null);
+  }, [selectedFolderKey, colorEligible]);
+  useEffect(() => () => {
+    if (colorConfirmTimer.current) clearTimeout(colorConfirmTimer.current);
+  }, []);
 
   // 摊开一叠时整盘退淡：只留空间上下文，不切页面；叠内的成员卡交给浮纸面逐张读。
   const stackView = useMemo(
@@ -3294,6 +4143,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     return members;
   }, [stackView, meta, expandedStackId]);
 
+  const harnessExt = useMemo(() => readHarnessExtension(meta), [meta]);
+
+  // V14：调色预览只改视图层渲染（不碰 nodes 真源、不入撤销栈、不触发落盘）。
+  const previewedNodes = useMemo(
+    () => (folderColorPreview ? previewFolderColor(nodes, folderColorPreview.ids, folderColorPreview.hex) : nodes),
+    [nodes, folderColorPreview],
+  );
+
   // 聚光灯与牌堆只改视图层：成员与原连线保留在底表，渲染态按叠收放实时映射。
   const viewNodes = useMemo(() => {
     const nodesMeta = meta.nodesMeta || {};
@@ -3302,8 +4159,41 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       nodeTitleOf(node, nodesMeta[node.id]),
     ]));
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
-    const mapped = nodes.map((node) => {
+    // 临时文件摞（Stack）是只读视图层：几份 PDF / 文件位置重叠自然成一摞，不写 folderId 与任何 meta。
+    const folderHidden = collectStackView(meta).hiddenIds;
+    const fileStacks = detectFileStacks(nodes.filter((node) => !node.hidden && !folderHidden.has(node.id)));
+    const fileStackByCover = new Map(fileStacks.map((item) => [item.coverId, item]));
+    const fileStackFolded = new Set();
+    for (const item of fileStacks) {
+      for (const id of item.memberIds) if (id !== item.coverId) fileStackFolded.add(id);
+    }
+    const mapped = previewedNodes.map((node) => {
       let data = { ...node.data, singleSelected };
+      // 只有问题卡且加载了合法扩展时才挂 Harness 数据；卸载后 data 里不留任何残留。
+      if (node.data && node.data.role === "problem" && harnessExt) {
+        data.harnessExt = harnessExt;
+      }
+      if (fileStackFolded.has(node.id)) {
+        return { ...node, hidden: true, data };
+      }
+      const fileStack = fileStackByCover.get(node.id);
+      if (fileStack) {
+        const folded = {
+          ...node,
+          type: "fileStack",
+          draggable: true,
+          selectable: true,
+          connectable: false,
+          data: {
+            ...data,
+            files: fileStack.files,
+            count: fileStack.count,
+            title: fileStack.title,
+          },
+        };
+        if (!spotlight || spotlight.nodeIds.has(node.id)) return folded;
+        return { ...folded, className: "spot-dim" };
+      }
       if (node.type === "stack") {
         const entry = nodesMeta[node.id] || {};
         const memberIds = Array.isArray(entry.memberIds) ? entry.memberIds : (node.data?.memberIds || []);
@@ -3321,6 +4211,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           kinds.image ? `图片 ${kinds.image}` : "",
           kinds.file ? `文件 ${kinds.file}` : "",
         ].filter(Boolean).join(" · ");
+        const invalidHere = dropInvalid && dropInvalid.id === node.id ? dropInvalid.reason : "";
         data = {
           ...data,
           stackTitle: entry.stackTitle || node.data?.stackTitle || "未命名文件夹",
@@ -3328,8 +4219,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           memberTitles: memberIds.map((id) => titleById.get(id)).filter(Boolean),
           kindSummary,
           dropOver: dropStackId === node.id,
+          dropInvalid: invalidHere,
+          inhale: Boolean(inhale && inhale.id === node.id),
+          inhaleKey: inhale && inhale.id === node.id ? inhale.seq : 0,
           collapsed: entry.collapsed !== false,
           fanLayout: entry.fanLayout === "list" ? "list" : "grid",
+          renaming: renamingStackId === node.id,
+          justCreated: createdStackId === node.id,
+          canUnpackGroup: entry.packedFromGroup === true && Boolean(entry.originGroup),
+          color: String(node.data?.color || ""),
+          theme: theme === "dark" ? "dark" : "light",
+          colorPreview: Boolean(folderColorPreview && folderColorPreview.ids.includes(node.id)),
+          colorConfirm: Boolean(colorConfirm && colorConfirm.ids.includes(node.id)),
+          colorConfirmSeq: colorConfirm ? colorConfirm.seq : 0,
         };
       }
       const next = { ...node, data };
@@ -3337,7 +4239,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       return { ...next, className: "spot-dim" };
     });
     return applyStackMeta(mapped, meta);
-  }, [nodes, meta, spotlight, singleSelected, dropStackId]);
+  }, [nodes, meta, spotlight, singleSelected, dropStackId, dropInvalid, inhale, renamingStackId, createdStackId, harnessExt, previewedNodes, folderColorPreview, colorConfirm, theme]);
 
   const flowNodes = useMemo(() => {
     if (!stackMemberSet.size) return viewNodes;
@@ -3377,11 +4279,12 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
   const canvasName = useMemo(() => baseName(docInfo.canvasPath), [docInfo.canvasPath]);
 
-  const anchorQuestion = useMemo(() => {
+  const problemQuestion = useMemo(() => {
     const nodesMeta = meta.nodesMeta || {};
-    const node = nodes.find((item) => item.type !== "frame" && (nodesMeta[item.id] || {}).role === "anchor");
-    if (!node) return "还没有问题锚点：双击空白处先写清这轮要解决什么";
-    return nodeTitleOf(node, nodesMeta[node.id]) || "问题锚点（还没写字）";
+    const node = nodes.find((item) => item.type !== "frame"
+      && ((nodesMeta[item.id] || {}).role === "problem" || item.data?.role === "problem"));
+    if (!node) return "还没有问题卡：双击空白处先写清这轮要解决什么";
+    return nodeTitleOf(node, nodesMeta[node.id]) || "问题卡（还没写字）";
   }, [nodes, meta]);
 
   const pendingCount = (meta.proposals || []).length;
@@ -3631,7 +4534,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
       <TopLeft
         canvasName={canvasName}
-        anchorQuestion={anchorQuestion}
+        problemQuestion={problemQuestion}
         saveState={mode === "boot" ? "saving" : saveState}
         onBack={() => {
           saveViewportNow();
@@ -3648,7 +4551,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       />
 
       <TopRight
-        permissionMode={meta.permissionMode || "smart_guard"}
+        permissionMode={normalizePermissionMode(meta.permissionMode)}
         onPermission={setPermission}
         pendingCount={pendingCount}
         onLocateProposal={() => {
@@ -3669,13 +4572,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         onPenColor={setPenColor}
         onAddCard={() => addCard(projectRef.current
           ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-          : { x: 160, y: 160 }, "card", { autoFocus: "title" })}
+          : { x: 160, y: 160 }, "claim", { autoFocus: "title" })}
         onAddProblem={() => addCard(projectRef.current
           ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 190, y: window.innerHeight / 2 - 100 })
           : { x: 160, y: 160 }, "problem", { autoFocus: "title" })}
         onAddGroup={() => addGroup(projectRef.current
           ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 260, y: window.innerHeight / 2 - 200 })
           : { x: 120, y: 120 })}
+        onAddFolder={() => addFolder()}
         onFit={fitAll}
         zoomPct={zoomPct}
         onResetZoom={resetZoom}
@@ -3686,6 +4590,31 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         detectiveOpen={showDetective}
         onToggleDetective={() => setShowDetective((open) => !open)}
         onAskAi={() => openAskAi()}
+      />
+
+      <ContextCapsule
+        selectedNodes={selectedCards}
+        theme={theme}
+        colorWheelOpen={colorWheelOpen}
+        onOpenColor={() => {
+          setCtxMenu(null);
+          setColorWheelOpen(true);
+        }}
+        onCloseColor={() => {
+          setColorWheelOpen(false);
+          setFolderColorPreview(null);
+        }}
+        onPickColor={(hex) => commitFolderColor(selectedFolderIds, hex)}
+        onPreviewColor={(next) => handleFolderColorPreview(selectedFolderIds, next)}
+        onEject={(ids) => {
+          const list = Array.isArray(ids) ? ids : [];
+          for (const folderId of list) ejectAllFromStack(folderId);
+        }}
+        onMore={(nodeId) => {
+          const node = nodesRef.current.find((item) => item.id === nodeId);
+          if (!node) return;
+          openNodeMenuAt(node, Math.max(12, Math.round(window.innerWidth / 2 - 96)), Math.max(12, Math.round(window.innerHeight - 360)));
+        }}
       />
 
       {askFor ? (
@@ -3729,7 +4658,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       {spotlight ? (
         <div className="spotlight-bar" role="status">
           <span className="spotlight-text">
-            聚光模式：只保留问题锚点与 {spotlight.steps} 步上游链路 · Esc 或点空白退出
+            聚光模式：只保留问题卡（problem）与 {spotlight.steps} 步上游链路 · Esc 或点空白退出
           </span>
           <span className="spotlight-acts">
             <button type="button" className="text-btn" onClick={sendSpotlightContext}>带入 AI 上下文</button>
@@ -3848,7 +4777,82 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
             </>
           ) : null}
 
-          {ctxMenu.mode === "card" ? (
+          {ctxMenu.mode === "card" && ctxMenu.kind === "stack" ? (
+            <>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => { const id = ctxMenu.nodeId; openColorWheelForFolder(id); }}
+              >
+                调色
+                <small>18 色纸感色盘：悬停色点磁吸，单击落色；按住拖出原子球，松手在色点上落色 · 一步可撤销</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); expandStack(id); }}
+              >
+                打开文件夹
+                <small>进入内部吸附画布：查看成员、拖排与读全文</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); beginRenameStack(id); }}
+              >
+                重命名
+                <small>就地改名：回车或失焦确认，Esc 还原旧名，空名回退「新建文件夹」</small>
+              </button>
+              {ctxMenu.canUnpackGroup ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); unpackFolderToGroup(id); }}
+                >
+                  还原为原分组
+                  <small>分组与文件夹双向可逆：原分组框 id、标题、坐标、尺寸与成员原坐标全部回来</small>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={ctxMenu.locked}
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); ejectAllFromStack(id); }}
+              >
+                Eject All（全部弹出回原位）
+                <small>成员回到各自 originPos（误差 ≤ 1px），文件夹留作空夹 · 一步可撤销</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={ctxMenu.locked}
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); clearFolder(id); }}
+              >
+                清空文件夹
+                <small>只移除成员归属，成员回画布；文件夹本体保留、计数归 0 · 一步可撤销</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); toggleLock(id); }}
+              >
+                {ctxMenu.locked ? "解锁" : "锁定"}
+                <small>{ctxMenu.locked ? "解锁后 AI 才可以提案改它" : "锁定后 AI 物理改不了这张卡"}</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={ctxMenu.locked}
+                title={ctxMenu.locked ? "已锁定，先解锁再删除" : undefined}
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); requestDeleteFolder(id); }}
+              >
+                删除文件夹…
+                <small>需确认：仅移除文件夹本身，成员回画布；确认后可按 Ctrl/⌘+Z 一步撤销</small>
+              </button>
+            </>
+          ) : null}
+
+          {ctxMenu.mode === "card" && ctxMenu.kind !== "stack" ? (
             <>
               <button
                 type="button"
@@ -3864,7 +4868,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
                 onClick={() => { startSpotlight(ctxMenu.nodeId); }}
               >
                 只带上游问 AI（聚光）
-                <small>锚点与上游链路亮着，其余退暗</small>
+                <small>问题卡与上游链路亮着，其余退暗</small>
               </button>
               {ctxMenu.frontier ? (
                 <button
@@ -3892,16 +4896,6 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
                 展开纸面
                 <small>右侧滑入读写栏读与改；Esc 或点合上，视野不动</small>
               </button>
-              {ctxMenu.kind === "stack" ? (
-                <button
-                  type="button"
-                  className="ctx-item"
-                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); unstack(id); }}
-                >
-                  拆散文件夹
-                  <small>删掉代表卡；成员原坐标、宽高与连线原样复原</small>
-                </button>
-              ) : null}
               <button
                 type="button"
                 className="ctx-item"
@@ -3946,7 +4940,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
 
           {ctxMenu.mode === "pane" ? (
             <>
-              <button type="button" className="ctx-item" onClick={() => { addCard(ctxMenu.flow, "card", { autoFocus: "title" }); setCtxMenu(null); }}>
+              <button type="button" className="ctx-item" onClick={() => { addCard(ctxMenu.flow, "claim", { autoFocus: "title" }); setCtxMenu(null); }}>
                 新建卡
                 <small>原地出现并直接聚焦标题输入，视野不动</small>
               </button>
@@ -3956,10 +4950,14 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
                 onClick={() => { addCard(ctxMenu.flow, "problem", { autoFocus: "title" }); setCtxMenu(null); }}
               >
                 新建问题卡
-                <small>画布起点锚点：暖橙左边线 + 问题锚点角标，受保护不可误进普通文件夹</small>
+                <small>画布起点：暖橙左边线 + 问题卡角标，受保护不可误进普通文件夹</small>
               </button>
               <button type="button" className="ctx-item" onClick={() => { addGroup(ctxMenu.flow); setCtxMenu(null); }}>
                 新建分组
+              </button>
+              <button type="button" className="ctx-item" onClick={() => { const flow = ctxMenu.flow; setCtxMenu(null); addFolder(flow); }}>
+                新建文件夹
+                <small>空文件夹也能长期留着；建完直接写名字，Ctrl/⌘+D 同效</small>
               </button>
               <button
                 type="button"
@@ -3977,9 +4975,31 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         </div>
       ) : null}
 
+      {confirmDeleteStack ? (
+        <div className="confirm-scrim" role="presentation" onClick={cancelDeleteFolder}>
+          <div
+            className="confirm-card"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-folder-title"
+            aria-describedby="confirm-delete-folder-desc"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h4 id="confirm-delete-folder-title" className="confirm-title">删除文件夹「{confirmDeleteStack.title}」？</h4>
+            <p id="confirm-delete-folder-desc" className="confirm-desc">
+              仅移除文件夹本身：{confirmDeleteStack.count ? `${confirmDeleteStack.count} 项成员会回到画布原位` : "空文件夹里没有成员"}，原文与连线一个字不动。确认后可点撤销或按 Ctrl/⌘+Z 整体还原。
+            </p>
+            <div className="confirm-acts">
+              <button type="button" className="text-btn" autoFocus onClick={cancelDeleteFolder}>取消</button>
+              <button type="button" className="text-btn danger" onClick={() => deleteFolderConfirmed()}>确认删除文件夹</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <CloseoutModal
         open={showCloseout}
-        defaultTitle={anchorQuestion.startsWith("还没有问题锚点") ? "" : anchorQuestion}
+        defaultTitle={problemQuestion.startsWith("还没有问题卡") ? "" : problemQuestion}
         isRevision={Boolean(pairedCard && pairedCard.cardPath)}
         currentVersion={(pairedCard && pairedCard.version) || "v1.0"}
         versions={pairedCard && Array.isArray(pairedCard.versions) ? pairedCard.versions : []}
@@ -3988,6 +5008,36 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         onSubmit={submitCloseout}
       />
 
+      <div
+        ref={ghostRef}
+        className="ff-drag-ghost"
+        data-visible={dragGhost && (dropStackId || dropInvalid) ? "true" : "false"}
+        aria-hidden="true"
+      >
+        <span className="ff-drag-ghost-dot" aria-hidden="true" />
+        <span className="ff-drag-ghost-label">{dragGhost ? dragGhost.label : ""}</span>
+      </div>
+
+      {inhaleGhost ? (
+        <div
+          key={inhaleGhost.seq}
+          className="ff-inhale-ghost"
+          data-folder={inhaleGhost.id}
+          aria-hidden="true"
+          style={{
+            left: `${inhaleGhost.fromX}px`,
+            top: `${inhaleGhost.fromY}px`,
+            "--ff-inhale-dx": `${inhaleGhost.toX - inhaleGhost.fromX}px`,
+            "--ff-inhale-dy": `${inhaleGhost.toY - inhaleGhost.fromY}px`,
+          }}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setInhaleGhost(null);
+          }}
+        >
+          {inhaleGhost.label}
+        </div>
+      ) : null}
+
       {saveState === "conflict" ? (
         <div className="conflict-bar">
           <span>检测到外部修改{conflictPath ? `，已另存 ${conflictPath}` : "，原文件没有被覆盖"}</span>
@@ -3995,7 +5045,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         </div>
       ) : null}
 
-      {toast ? <div className="toast">{toast}</div> : null}
+      {toast ? (
+        <div
+          key={toastSeq}
+          className="toast"
+          data-leaving={toastLeaving ? "true" : "false"}
+          onAnimationEnd={(event) => {
+            // React 的 onAnimationEnd 即 animationend：入场结束保持，退场结束才卸载。
+            if (event.target === event.currentTarget && toastLeaving) finishToast();
+          }}
+        >
+          {toast}
+        </div>
+      ) : null}
     </CanvasCtx.Provider>
   );
 }

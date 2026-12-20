@@ -16,10 +16,13 @@ import {
   cardFlagOf,
   collectStackView,
   computeAncestorSpotlight,
+  detectFileStacks,
+  displayOf,
   estimateHeight,
   firstSummaryLineOf,
   isBlueprint,
   remapStackEdges,
+  roleOf,
   titleOf,
   toCanvas,
   toFlowNodes,
@@ -27,18 +30,45 @@ import {
 } from "../src/ui/canvas-model.js";
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
 import {
+  INLINE_EDITOR_MAX_HEIGHT,
+  INLINE_EDITOR_MIN_HEIGHT,
+  INLINE_EMPTY_NOTICE,
+  INLINE_LOCKED_NOTICE,
+  clampInlineEditorHeight,
+  guardInlineEdit,
+  inlineDraftOf,
+  isBlueprintLikeText,
+  planInlineCommit,
+  planInlineEntry,
+} from "../src/core/inline-note.js";
+import { createRafFollower, followAlpha, stepFollow } from "../src/core/motion-follow.js";
+import { motionDuration } from "../src/ui/motion.js";
+import {
+  DEFAULT_FOLDER_TITLE,
+  LEGACY_ROLE_MAP,
+  PERMISSION_MODES,
   ROLES,
   buildKnowledgeCardMarkdown,
   cardTitleOf,
   createEmptyMeta,
   findPlaceholderHit,
+  isStackEntry,
+  judgeWrite,
+  migrateRole,
   nextMinorVersion,
   normalizeAnnotation,
+  normalizePermissionMode,
   parseCardVersion,
   planAddToStack,
+  planClearFolder,
+  planCreateFolder,
+  planDeleteFolder,
+  planEjectAll,
   planPackGroupToFolder,
   planRemoveFromStack,
+  planRenameStack,
   planStack,
+  planUnpackFolderToGroup,
   planUnstack,
   pruneGhostStackNodes,
   reconcileMeta,
@@ -235,9 +265,11 @@ async function main() {
     }
     const diskMeta = JSON.parse(await fs.readFile(`${canvasPath}.meta.json`, "utf8"));
     assert.equal(diskMeta.version, 2, "扩展元数据没有升到版本 2");
-    assert.equal(diskMeta.permissionMode, "smart_guard", "默认权限档不是智能保护");
+    assert.equal(diskMeta.permissionMode, "confirm", "默认权限档不是需确认");
     assert.ok(Array.isArray(diskMeta.proposals), "缺少待审提案队列");
-    assert.equal(diskMeta.nodesMeta["frameless-a"].role, "frameless-title");
+    assert.equal(diskMeta.nodesMeta["frameless-a"].role, "claim", "旧 frameless-title 没迁到 claim");
+    assert.equal(diskMeta.nodesMeta["frameless-a"].display, "frameless-title", "无框标题的视觉形态没保住");
+    assert.equal(JSON.stringify(diskMeta).includes('"anchor"'), false, "写盘仍出现旧角色 anchor");
     assert.equal(diskMeta.edgesMeta["curve-a"].route, "curve");
     ok(".canvas 只含官方键；无框与弧线数据落在 .meta.json");
 
@@ -258,7 +290,8 @@ async function main() {
     const loadedCanvas = loaded.structuredContent.canvas;
     const loadedMeta = loaded.structuredContent.meta;
     assert.equal(loadedCanvas.nodes.find((n) => n.id === "frameless-a").x, 120, "原生重存后的移动没有被读到");
-    assert.equal(loadedMeta.nodesMeta["frameless-a"].role, "frameless-title", "样式在原生重存后丢失");
+    assert.equal(loadedMeta.nodesMeta["frameless-a"].role, "claim", "角色迁移在原生重存后丢失");
+    assert.equal(loadedMeta.nodesMeta["frameless-a"].display, "frameless-title", "无框样式在原生重存后丢失");
     assert.equal(loadedMeta.nodesMeta[dropped], undefined, "孤立节点 ID 没被清理");
     ok("原生重存后样式 100% 保留，孤立节点 ID 自动清理");
 
@@ -335,7 +368,7 @@ async function main() {
       path.join(root, "detective.canvas.meta.json"),
       `${JSON.stringify({
         version: 2,
-        permissionMode: "smart_guard",
+        permissionMode: "confirm",
         zoneMap: { g0: "g0", z1: "z1", z2: "z2", z3: "z3", z4: "z4", z5: "z5" },
       }, null, 2)}\n`,
       "utf8",
@@ -472,31 +505,31 @@ async function main() {
       }
     };
 
-    console.log("10) 三文件同目录配对与单锚点起手");
+    console.log("10) 三文件同目录配对与单问题卡起手");
     const seedPreview = await client.callTool({ name: "open_canvas", arguments: { canvasPath: orchRel } });
     assert.equal(seedPreview.isError, undefined, `预览失败：${JSON.stringify(seedPreview)}`);
     assert.equal(seedPreview.structuredContent.seed.nodes.length, 1, "起手稿不止 1 张卡");
     const seedNode = seedPreview.structuredContent.seed.nodes[0];
-    assert.equal(seedPreview.structuredContent.seed.meta.nodesMeta[seedNode.id].role, "anchor");
+    assert.equal(seedPreview.structuredContent.seed.meta.nodesMeta[seedNode.id].role, "problem");
     assert.deepEqual(
       [seedNode.x, seedNode.y, seedNode.width, seedNode.height],
       [80, 80, 380, 180],
-      "锚点卡不在偏左上方 80/80/380/180",
+      "问题卡不在偏左上方 80/80/380/180",
     );
-    assert.equal(seedPreview.structuredContent.seed.edges.length, 0, "单锚点起手不该有连线");
+    assert.equal(seedPreview.structuredContent.seed.edges.length, 0, "单问题卡起手不该有连线");
     assert.equal(
       await fs.stat(orchAbs).then(() => true).catch(() => false),
       false,
       "只是预览却把画布写盘了",
     );
-    ok("画布不存在时只给 1 张锚点卡建议，不写盘、不铺六分区");
+    ok("画布不存在时只给 1 张问题卡建议，不写盘、不铺六分区");
 
     const created = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: orchRel,
         ops: [{
-          op: "addCard", id: "seed-anchor", role: "anchor",
+          op: "addCard", id: "seed-anchor", role: "problem",
           x: 80, y: 80, width: 380, height: 180,
           text: "### 今晚只跑通一条路径：画布能存能读",
         }],
@@ -513,8 +546,8 @@ async function main() {
     const orchMetaOnDisk = await readJson(orchMetaAbs);
     hasOnlyOfficialKeys(orchCanvasOnDisk);
     assert.equal(orchMetaOnDisk.version, 2, "扩展元数据不是版本 2");
-    assert.equal(orchMetaOnDisk.permissionMode, "smart_guard");
-    assert.equal(orchMetaOnDisk.nodesMeta["seed-anchor"].role, "anchor");
+    assert.equal(orchMetaOnDisk.permissionMode, "confirm");
+    assert.equal(orchMetaOnDisk.nodesMeta["seed-anchor"].role, "problem");
     const firstLog = await fs.readFile(orchLogAbs, "utf8");
     assert.ok(firstLog.startsWith("# 成长记录｜01-三件套"), "成长日志缺少标题行");
     assert.ok(firstLog.includes("- "), "成长日志没有追加记录行");
@@ -535,14 +568,14 @@ async function main() {
           {
             op: "addCard", id: "d-front-2", role: "decision", frontierStatus: "frontier",
             frontierId: "t1", anchorId: "seed-anchor", direction: "right",
-            text: "第二个待定：抽屉要不要今晚就做？",
+            text: "第二个待定：要不要今晚就做？",
           },
           {
             op: "addCard", id: "d-block", role: "decision", frontierStatus: "blocked",
             frontierId: "t1", dependsOn: ["d-front-1"],
             text: "受阻：等上面那张拍板才轮到我",
           },
-          { op: "addCard", id: "s-1", role: "spine", text: "结论：先跑通一条路径，附录放明天" },
+          { op: "addCard", id: "s-1", role: "claim", text: "结论：先跑通一条路径，附录放明天" },
         ],
       },
     });
@@ -550,28 +583,31 @@ async function main() {
     const plate = await readJson(orchAbs);
     const placedFront = plate.nodes.find((n) => n.id === "d-front-1");
     const placedAnchor = plate.nodes.find((n) => n.id === "seed-anchor");
-    assert.ok(placedFront.x >= placedAnchor.x + placedAnchor.width, "相对槽位没有落在锚点右侧");
+    assert.ok(placedFront.x >= placedAnchor.x + placedAnchor.width, "相对槽位没有落在问题卡右侧");
     assert.equal(placedFront.x % 8, 0, "相对槽位没有对齐 8px 网格");
     assert.equal(placedFront.y % 8, 0, "相对槽位没有对齐 8px 网格");
 
     const state = await client.callTool({ name: "canvas_state", arguments: { canvasPath: orchRel } });
     assert.equal(state.isError, undefined);
     const snap = state.structuredContent;
-    assert.deepEqual(snap.anchors, ["seed-anchor"], "锚点识别不对");
+    assert.deepEqual(snap.problems, ["seed-anchor"], "问题卡识别不对");
+    assert.deepEqual(snap.anchors, snap.problems, "旧 anchors 别名没有与 problems 同源");
     assert.equal(snap.frontier.length, 2, "当前前沿数量不对");
     assert.ok(snap.frontier.every((f) => f.id && f.question), "前沿卡缺少 id 或标题摘要");
     assert.equal(snap.frontier.find((f) => f.id === "d-front-1").recommended, true);
     assert.equal(snap.blockedCount, 1, "受阻数不对");
-    assert.deepEqual(snap.spine, ["s-1"], "主干卡识别不对");
-    assert.deepEqual(snap.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 });
-    assert.equal(snap.permissionMode, "smart_guard");
+    assert.deepEqual(snap.claims, ["s-1"], "判断卡识别不对");
+    assert.deepEqual(snap.spine, snap.claims, "旧 spine 别名没有与 claims 同源");
+    assert.deepEqual(snap.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800, mode: "soft" });
+    assert.equal(snap.permissionMode, "confirm");
     assert.equal(snap.pendingProposals, 0);
     assert.equal(typeof snap.mtimeMs, "number");
     assert.ok(Array.isArray(snap.alerts));
-    ok(`canvas_state 返回锚点 1 / 前沿 ${snap.frontier.length} / 受阻 ${snap.blockedCount} / 预算 24·12·800`);
+    ok(`canvas_state 返回问题卡 1 / 前沿 ${snap.frontier.length} / 受阻 ${snap.blockedCount} / 软预算 24·12·800`);
 
-    console.log("12) 硬预算与 mtime 冲突整批拦截");
+    console.log("12) 软预算只告警不阻断，mtime 过期冲突仍整批拒绝");
     const beforeBudget = await countLogLines(orchLogAbs);
+    const plateNodeCount = plate.nodes.length;
     const tooMany = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
@@ -579,8 +615,13 @@ async function main() {
         ops: Array.from({ length: 25 }, (_, i) => ({ op: "addCard", role: "fact", text: `事实 ${i + 1}：一张一张读得完` })),
       },
     });
-    assert.equal(tooMany.isError, true, "单轮 25 张卡没有被拦下");
-    assert.ok(String(tooMany.content[0].text).includes("24 张"), "超卡提示没写清上限");
+    assert.equal(tooMany.isError, undefined, `25 张超卡不该被硬拦：${JSON.stringify(tooMany)}`);
+    assert.equal(tooMany.structuredContent.saved, true, "25 张超卡没有落盘");
+    const tooManyAlert = (tooMany.structuredContent.alerts || []).find((a) => a.code === "budget_cards");
+    assert.ok(tooManyAlert && tooManyAlert.severity === "warn", "超卡没有返回 budget_cards 软告警");
+    assert.ok(String(tooManyAlert.message).includes("24 张"), "超卡告警没写清软建议上限");
+    assert.ok(String(tooMany.content[0].text).includes("24 张"), "超卡提示没写清软建议上限");
+    assert.equal((await readJson(orchAbs)).nodes.length, plateNodeCount + 25, "25 张超卡没有全部落盘");
 
     const tooLong = await client.callTool({
       name: "apply_layout_ops",
@@ -589,18 +630,28 @@ async function main() {
         ops: [{ op: "addCard", role: "fact", text: `超长卡：${"长".repeat(797)}` }],
       },
     });
-    assert.equal(tooLong.isError, true, "801 字没有被拦下");
-    assert.ok(String(tooLong.content[0].text).includes("800 字"), "超字提示没写清上限");
+    assert.equal(tooLong.isError, undefined, "801 字不该被硬拦");
+    assert.equal(tooLong.structuredContent.saved, true, "801 字没有落盘");
+    const tooLongAlert = (tooLong.structuredContent.alerts || []).find((a) => a.code === "budget_chars");
+    assert.ok(tooLongAlert && tooLongAlert.severity === "warn", "超字没有返回 budget_chars 软告警");
+    assert.ok(String(tooLongAlert.message).includes("800 字"), "超字告警没写清软建议上限");
+    assert.ok(String(tooLong.content[0].text).includes("800 字"), "超字提示没写清软建议上限");
 
     const tooManyConclusions = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: orchRel,
-        ops: Array.from({ length: 13 }, (_, i) => ({ op: "addCard", role: "spine", text: `结论 ${i + 1}：一句话判断` })),
+        ops: Array.from({ length: 13 }, (_, i) => ({ op: "addConclusion", role: "decision", text: `结论 ${i + 1}：一句话判断` })),
       },
     });
-    assert.equal(tooManyConclusions.isError, true, "13 张结论卡没有被拦下");
-    assert.ok(String(tooManyConclusions.content[0].text).includes("12 张"), "超结论提示没写清上限");
+    assert.equal(tooManyConclusions.isError, undefined, "13 张结论卡不该被硬拦");
+    assert.equal(tooManyConclusions.structuredContent.saved, true, "13 张结论卡没有落盘");
+    const tooManyConclusionsAlert = (tooManyConclusions.structuredContent.alerts || []).find((a) => a.code === "budget_conclusions");
+    assert.ok(tooManyConclusionsAlert && tooManyConclusionsAlert.severity === "warn", "超结论没有返回 budget_conclusions 软告警");
+    assert.ok(String(tooManyConclusionsAlert.message).includes("12 张"), "超结论告警没写清软建议上限");
+    assert.ok(String(tooManyConclusions.content[0].text).includes("12 张"), "超结论提示没写清软建议上限");
+    const afterSoftCount = (await readJson(orchAbs)).nodes.length;
+    assert.equal(afterSoftCount, plateNodeCount + 39, "三批软预算写入应全部落盘（25 + 1 + 13）");
 
     const orchStatBefore = await fs.stat(orchAbs);
     const staleConflict = await client.callTool({
@@ -614,21 +665,21 @@ async function main() {
     assert.equal(staleConflict.isError, true, "过期的 expectedMtimeMs 没有被拒");
     assert.ok(String(staleConflict.content[0].text).includes("整批拒绝"), "冲突提示没有说明整批拒绝");
     const afterBudget = await countLogLines(orchLogAbs);
-    assert.equal(afterBudget, beforeBudget, "被拒的批次仍然写了成长日志");
-    assert.equal((await readJson(orchAbs)).nodes.length, plate.nodes.length, "被拒的批次仍然改了画布");
-    ok("25 张超卡 / 801 字超字 / 13 张超结论 / 过期 mtime 四路整批拒绝，磁盘纹丝不动");
+    assert.equal(afterBudget, beforeBudget + 3, "三批软预算写入应各记一条成长日志，冲突批次不许记");
+    assert.equal((await readJson(orchAbs)).nodes.length, afterSoftCount, "冲突批次仍然改了画布");
+    ok("25 张超卡 / 801 字超字 / 13 张超结论均落盘并带软预算告警，过期 mtime 冲突仍整批拒绝");
 
     const plainCards = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: orchRel,
-        ops: [1, 2, 3].map((i) => ({ op: "addCard", id: `plain-${i}`, role: "card", text: `普通卡 ${i}：不计入结论上限` })),
+        ops: [1, 2, 3].map((i) => ({ op: "addCard", id: `plain-${i}`, role: "claim", text: `普通卡 ${i}：不计入结论上限` })),
       },
     });
     assert.equal(plainCards.isError, undefined, `一次落 3 张普通卡被结论上限误拦：${JSON.stringify(plainCards)}`);
     assert.equal(plainCards.structuredContent.diff.addedNodes.length, 3, "3 张普通卡没有全部落盘");
-    assert.deepEqual(plainCards.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 });
-    ok("一次落 3 张默认 role: card 普通卡不触发结论上限，预算为 24 / 12 / 800");
+    assert.deepEqual(plainCards.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800, mode: "soft" });
+    ok("一次落 3 张默认 role: claim 普通卡不触发结论上限，预算为 24 / 12 / 800（软告警）");
 
     const humanPath = "编排/02-人工配额.canvas";
     const humanSix = await client.callTool({
@@ -637,13 +688,13 @@ async function main() {
         canvasPath: humanPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [1, 2, 3, 4, 5, 6].map((i) => ({ op: "addCard", role: "fact", text: `人手一张 ${i}` })),
+        ops: [1, 2, 3, 4, 5, 6].map((i) => ({ op: "addCard", role: "material", text: `人手一张 ${i}` })),
       },
     });
     assert.equal(humanSix.isError, undefined, "人类操作被预算误拦");
     assert.equal(humanSix.structuredContent.diff.addedNodes.length, 6, "人类批次没有全部落盘");
-    assert.deepEqual(humanSix.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 });
-    ok("actor=human 时配额让路，6 张卡照常落盘（闸门认人不认死数）");
+    assert.deepEqual(humanSix.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800, mode: "soft" });
+    ok("actor=human 时 6 张卡照常落盘且无软预算告警（闸门认人不认死数）");
 
     console.log("13) 锁卡物理拒写与机器人上锁边界");
     const lockTextBefore = (await readJson(orchAbs)).nodes.find((n) => n.id === "s-1").text;
@@ -788,7 +839,7 @@ async function main() {
     );
     ok("人类上锁后：机器人解锁、改写、删除、旧接口绕行四路全拒；整张保存不碰锁卡可过，碰了就整张拒；机器人只能锁自己本轮新建的卡");
 
-    console.log("14) 智能保护提案：拒则纹丝不动，准则落盘");
+    console.log("14) 需确认提案：拒则纹丝不动，准则落盘");
     const markFrontHuman = await client.callTool({
       name: "patch_canvas_nodes",
       arguments: {
@@ -804,17 +855,17 @@ async function main() {
       name: "apply_layout_ops",
       arguments: {
         canvasPath: orchRel,
-        ops: [{ op: "updateCard", nodeId: "d-front-2", text: "改写后的第二个待定：抽屉今晚先不做" }],
+        ops: [{ op: "updateCard", nodeId: "d-front-2", text: "改写后的第二个待定：今晚先不做" }],
       },
     });
     assert.equal(proposed.isError, undefined, `提案失败：${JSON.stringify(proposed)}`);
     assert.equal(proposed.structuredContent.diff.proposals.length, 1, "没有生成待审提案");
-    assert.equal(proposed.structuredContent.diff.updatedNodes.length, 0, "智能保护下直接改了原文");
+    assert.equal(proposed.structuredContent.diff.updatedNodes.length, 0, "需确认档下直接改了原文");
     const afterProposal = await readJson(orchAbs);
     assert.equal(
       afterProposal.nodes.find((n) => n.id === "d-front-2").text,
       targetTextBefore,
-      "智能保护下原文被覆盖了",
+      "需确认档下原文被覆盖了",
     );
     const stateWithProposal = await client.callTool({ name: "canvas_state", arguments: { canvasPath: orchRel } });
     assert.equal(stateWithProposal.structuredContent.pendingProposals, 1, "待审提案没有被状态摘要读出");
@@ -840,7 +891,7 @@ async function main() {
       name: "apply_layout_ops",
       arguments: {
         canvasPath: orchRel,
-        ops: [{ op: "updateCard", nodeId: "d-front-2", text: "印入后的第二个待定：抽屉今晚先不做" }],
+        ops: [{ op: "updateCard", nodeId: "d-front-2", text: "印入后的第二个待定：今晚先不做" }],
       },
     });
     assert.equal(proposedAgain.structuredContent.diff.proposals.length, 1);
@@ -867,10 +918,10 @@ async function main() {
     assert.deepEqual((await readJson(orchMetaAbs)).proposals, [], "印入后提案没被清掉");
     assert.equal(
       (await readJson(orchAbs)).nodes.find((n) => n.id === "d-front-2").text,
-      "印入后的第二个待定：抽屉今晚先不做",
+      "印入后的第二个待定：今晚先不做",
       "印入后磁盘正文没更新",
     );
-    ok("smart_guard 改旧卡进提案；reject 原卡一字不动，accept 才落盘并清提案");
+    ok("confirm 改旧卡进提案；reject 原卡一字不动，accept 才落盘并清提案");
 
     console.log("15) fold 折叠不删 id、.canvas 仍只含官方键");
     const drawer = await client.callTool({
@@ -880,7 +931,7 @@ async function main() {
         ops: [{ op: "addGroup", id: "g-drawer", label: "过程 01｜已折草稿", width: 520, height: 420 }],
       },
     });
-    assert.equal(drawer.isError, undefined, `建抽屉失败：${JSON.stringify(drawer)}`);
+    assert.equal(drawer.isError, undefined, `建分组失败：${JSON.stringify(drawer)}`);
     const folded = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
@@ -895,11 +946,11 @@ async function main() {
     assert.ok(foldedCanvas.nodes.some((n) => n.id === "d-block"), "折叠把节点 id 删掉了");
     assert.equal(foldedMeta.nodesMeta["d-block"].foldedGroupId, "g-drawer", "折叠归属没写对");
     assert.equal(foldedMeta.nodesMeta["d-block"].archiveTier, "half", "折叠强度没写对");
-    assert.equal(foldedCanvas.nodes.find((n) => n.id === "g-drawer").height, 56, "抽屉高度没有收成 56");
+    assert.equal(foldedCanvas.nodes.find((n) => n.id === "g-drawer").height, 56, "折叠分组高度没有收成 56");
     hasOnlyOfficialKeys(foldedCanvas);
     const foldedState = await client.callTool({ name: "canvas_state", arguments: { canvasPath: orchRel } });
-    assert.equal(foldedState.structuredContent.drawers.length, 1, "状态摘要没认出抽屉");
-    assert.equal(foldedState.structuredContent.drawers[0].count, 1, "抽屉计数不对");
+    assert.equal(foldedState.structuredContent.drawers.length, 1, "状态摘要没认出折叠分组");
+    assert.equal(foldedState.structuredContent.drawers[0].count, 1, "折叠分组计数不对");
 
     const unfolded = await client.callTool({
       name: "apply_layout_ops",
@@ -910,7 +961,7 @@ async function main() {
     const unfoldedCanvas = await readJson(orchAbs);
     assert.equal(unfoldedMeta.nodesMeta["d-block"].archiveTier, "open", "展开后强度没恢复");
     assert.equal(unfoldedMeta.nodesMeta["d-block"].foldedGroupId, undefined, "展开后还挂着折叠归属");
-    assert.ok(unfoldedCanvas.nodes.find((n) => n.id === "g-drawer").height > 56, "展开后抽屉高度没还原");
+    assert.ok(unfoldedCanvas.nodes.find((n) => n.id === "g-drawer").height > 56, "展开后折叠分组高度没还原");
     ok("fold 只改 foldedGroupId/archiveTier 与组高，节点 id 一个不少；unfold 原样还原");
 
     console.log("16) decideFrontier 拍板只归人，拍板后自动解锁下游");
@@ -970,8 +1021,9 @@ async function main() {
     const legacy = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: legacyPath } });
     assert.equal(legacy.isError, undefined, `读旧版画布失败：${JSON.stringify(legacy)}`);
     assert.equal(legacy.structuredContent.meta.version, 2, "旧版没升到 v2");
-    assert.equal(legacy.structuredContent.meta.permissionMode, "smart_guard", "旧版没补权限档");
-    assert.equal(legacy.structuredContent.meta.nodesMeta["n-default"].role, "frameless-title", "旧版角色丢了");
+    assert.equal(legacy.structuredContent.meta.permissionMode, "confirm", "旧版没补默认需确认权限档");
+    assert.equal(legacy.structuredContent.meta.nodesMeta["n-default"].role, "claim", "旧版角色没迁到 claim");
+    assert.equal(legacy.structuredContent.meta.nodesMeta["n-default"].display, "frameless-title", "旧版无框形态丢了");
     assert.equal(legacy.structuredContent.meta.nodesMeta["已删掉的卡"], undefined, "孤立 ID 没清掉");
     ok("version 1 老文件平滑升级到 2，角色保留、孤立 ID 清理、默认权限补齐");
 
@@ -984,7 +1036,7 @@ async function main() {
         actor: "human",
         appToken: APP_TOKEN,
         ops: Array.from({ length: 16 }, (_, i) => ({
-          op: "addCard", id: `f-${i}`, role: "fact", text: `事实卡 ${i}：一行能读完`,
+          op: "addCard", id: `f-${i}`, role: "material", text: `事实卡 ${i}：一行能读完`,
         })),
       },
     });
@@ -1005,7 +1057,7 @@ async function main() {
     });
     const pileCodes = pileReport.structuredContent.alerts.map((a) => a.code);
     assert.ok(pileCodes.includes("A5_前沿堆积"), "4 张待定前沿没有触发 A5");
-    assert.ok(pileCodes.includes("A6_抽屉过浅"), "16 张卡零半折没有触发 A6");
+    assert.ok(pileCodes.includes("A6_收拢过浅"), "16 张卡零折叠没有触发 A6");
     assert.ok(pileReport.structuredContent.questions.length <= 3, "追问超过 3 条");
 
     const drawerBulk = await client.callTool({
@@ -1026,7 +1078,7 @@ async function main() {
       arguments: { canvasPath: pilePath },
     });
     const foldedCodes = pileAfterFold.structuredContent.alerts.map((a) => a.code);
-    assert.equal(foldedCodes.includes("A6_抽屉过浅"), false, "半折过 30% 后 A6 还在响");
+    assert.equal(foldedCodes.includes("A6_收拢过浅"), false, "折叠过 30% 后 A6 还在响");
     assert.ok(foldedCodes.includes("A5_前沿堆积"), "A5 不该被折叠影响");
 
     const robotStatusPatch = await client.callTool({
@@ -1036,7 +1088,7 @@ async function main() {
         nodesMetaPatch: { "f-2": { frontierStatus: "locked" } },
       },
     });
-    assert.equal(robotStatusPatch.isError, true, "智能保护下机器人改写了已有节点");
+    assert.equal(robotStatusPatch.isError, true, "需确认档下机器人改写了已有节点");
     assert.equal(
       (await readJson(path.join(root, "编排", "04-堆积.canvas.meta.json"))).nodesMeta["f-2"].frontierStatus,
       "frontier",
@@ -1059,78 +1111,108 @@ async function main() {
     });
     const decidedCodes = pileAfterDecide.structuredContent.alerts.map((a) => a.code);
     assert.equal(decidedCodes.includes("A5_前沿堆积"), false, "待定降到 2 张后 A5 还在响");
-    ok("前沿超过 3 张触发 A5、16 张卡零半折触发 A6，折够 / 拍板后各自自动消失");
+    ok("前沿超过 3 张触发 A5、16 张卡零折叠触发 A6，折够 / 拍板后各自自动消失");
 
-    console.log("19) 三档权限、dryRun 试算与自放开权限拦截");
+    console.log("19) 两档权限（auto / confirm）、dryRun 试算与自放开权限拦截");
     const permPath = "编排/05-权限.canvas";
     const permAbs = path.join(root, "编排", "05-权限.canvas");
+    const permMetaAbs = path.join(root, "编排", "05-权限.canvas.meta.json");
     await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: permPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "addCard", id: "p-1", role: "fact", text: "权限压测用的第一张卡" }],
+        ops: [{ op: "addCard", id: "p-1", role: "material", text: "权限压测用的第一张卡" }],
       },
     });
 
     const selfOpen = await client.callTool({
       name: "apply_layout_ops",
-      arguments: { canvasPath: permPath, ops: [{ op: "setPermission", mode: "open" }] },
+      arguments: { canvasPath: permPath, ops: [{ op: "setPermission", mode: "auto" }] },
     });
     assert.equal(selfOpen.isError, true, "机器人把自己权限放开了");
     assert.ok(String(selfOpen.content[0].text).includes("权限"), "自放开拦截提示不清楚");
 
-    const toStep = await client.callTool({
+    for (const legacyMode of ["open", "smart_guard", "step_intercept"]) {
+      const legacySet = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: permPath,
+          actor: "human",
+          appToken: APP_TOKEN,
+          ops: [{ op: "setPermission", mode: legacyMode }],
+        },
+      });
+      assert.equal(legacySet.isError, true, `写路径仍接受旧权限名 ${legacyMode}`);
+      assert.ok(String(legacySet.content[0].text).includes("auto / confirm"), "旧权限名拒绝提示没说清只认 auto / confirm");
+    }
+
+    const toAuto = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: permPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "setPermission", mode: "step_intercept" }],
+        ops: [{ op: "setPermission", mode: "auto" }],
       },
     });
-    assert.equal(toStep.structuredContent.permissionMode, "step_intercept", "权限档没切过去");
+    assert.equal(toAuto.isError, undefined, `切自动失败：${JSON.stringify(toAuto)}`);
+    assert.equal(toAuto.structuredContent.permissionMode, "auto", "权限档没切到 auto");
 
-    const stepped = await client.callTool({
-      name: "apply_layout_ops",
-      arguments: { canvasPath: permPath, ops: [{ op: "addCard", role: "fact", text: "逐步拦截下这张不该落" }] },
-    });
-    assert.equal(stepped.isError, undefined, "逐步拦截不该整批报错，应只排队等确认");
-    assert.equal(stepped.structuredContent.diff.addedNodes.length, 0, "逐步拦截没拦住新增");
-    assert.equal(stepped.structuredContent.diff.pendingOps.length, 1, "逐步拦截没进待确认队列");
-    assert.equal(stepped.structuredContent.diff.skipped.length, 0, "逐步拦截仍走旧的跳过流程");
-
-    const allowedStep = await client.callTool({
+    const autoWrite = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: permPath,
-        ops: [{ op: "addCard", role: "fact", text: "旧版 allow 想跳过拦截的卡", allow: true }],
+        ops: [
+          { op: "addCard", id: "p-auto", role: "action", text: "自动档下机器人新增的行动卡" },
+          { op: "updateCard", nodeId: "p-1", text: "自动档下机器人可改非锁定、非问题卡" },
+        ],
       },
     });
-    assert.equal(allowedStep.isError, undefined, "逐步拦截不该整批报错");
-    assert.equal(allowedStep.structuredContent.diff.addedNodes.length, 0, "allow: true 仍能绕过逐步拦截");
-    assert.equal(allowedStep.structuredContent.diff.pendingOps.length, 1, "allow: true 没有进待确认队列");
-    const permMetaAfterStep = await readJson(path.join(root, "编排", "05-权限.canvas.meta.json"));
-    assert.equal(permMetaAfterStep.pendingOps.length, 2, "待确认队列没有持久化");
-    assert.equal(permMetaAfterStep.permissionMode, "step_intercept", "权限档在队列写入后被改掉");
+    assert.equal(autoWrite.isError, undefined, `自动档可写却被拒：${JSON.stringify(autoWrite)}`);
+    assert.equal(autoWrite.structuredContent.diff.addedNodes.length, 1, "自动档新增卡没落盘");
+    assert.deepEqual(autoWrite.structuredContent.diff.updatedNodes, ["p-1"], "自动档没能直接改写非问题卡");
+    assert.equal(autoWrite.structuredContent.diff.proposals.length, 0, "自动档不该再生成提案");
 
-    await client.callTool({
+    const toConfirm = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: permPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "setPermission", mode: "smart_guard" }],
+        ops: [{ op: "setPermission", mode: "confirm" }],
       },
     });
+    assert.equal(toConfirm.structuredContent.permissionMode, "confirm", "权限档没切回 confirm");
+
+    const confirmTextBefore = (await readJson(permAbs)).nodes.find((n) => n.id === "p-1").text;
+    const confirmWrite = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: permPath,
+        ops: [{ op: "updateCard", nodeId: "p-1", text: "自报 allow 也盖不住的改写", allow: true }],
+      },
+    });
+    assert.equal(confirmWrite.isError, undefined, `需确认提案失败：${JSON.stringify(confirmWrite)}`);
+    assert.equal(confirmWrite.structuredContent.diff.proposals.length, 1, "需确认档下改人类卡没进提案");
+    assert.equal(confirmWrite.structuredContent.diff.updatedNodes.length, 0, "allow: true 仍能绕过需确认档落盘");
+    assert.equal(
+      (await readJson(permAbs)).nodes.find((n) => n.id === "p-1").text,
+      confirmTextBefore,
+      "需确认档下原文被 allow: true 覆盖了",
+    );
+    const permMetaAfter = await readJson(permMetaAbs);
+    assert.equal(permMetaAfter.pendingOps.length, 0, "新协议不再写旧 pendingOps 队列");
+    assert.equal(permMetaAfter.permissionMode, "confirm", "权限档被写坏了");
+
     const beforeDry = await fs.readFile(permAbs, "utf8");
     const dryRun = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: permPath,
         dryRun: true,
-        ops: [{ op: "addCard", role: "fact", text: "试算用的卡，不该落盘" }],
+        ops: [{ op: "addCard", role: "material", text: "试算用的卡，不该落盘" }],
       },
     });
     assert.equal(dryRun.isError, undefined, `试算失败：${JSON.stringify(dryRun)}`);
@@ -1138,13 +1220,13 @@ async function main() {
     assert.equal(dryRun.structuredContent.saved, false);
     assert.equal(dryRun.structuredContent.diff.addedNodes.length, 1, "试算没给出 diff");
     assert.equal(await fs.readFile(permAbs, "utf8"), beforeDry, "dryRun 竟然写了盘");
-    ok("机器人不能自放开权限；step_intercept 只排队不落盘；旧版 allow 失效；dryRun 只算不写");
+    ok("两档权限：机器人不能自放开；旧档名写路径被拒；auto 可写非问题卡；confirm 人类卡进提案且 allow: true 失效；dryRun 只算不写");
 
     assert.ok((await fs.stat(assetDir)).isDirectory(), "assets 目录没有建出来");
 
     console.log("20) 祖先聚光灯纯函数与本人手写收口知识卡");
     const spotNodes = [
-      { id: "a", type: "text", text: "### 锚点：今晚只跑一条路" },
+      { id: "a", type: "text", text: "### 问题卡：今晚只跑一条路" },
       { id: "b", type: "text", text: "### 主线：先做最小可用版" },
       { id: "c", type: "text", text: "### 上游：端到端要能存能读" },
       { id: "d", type: "text", text: "### 旁路：附录先不动" },
@@ -1156,19 +1238,19 @@ async function main() {
       { id: "s3", fromNode: "b", toNode: "d" },
       { id: "s4", fromNode: "c", toNode: "e" },
     ];
-    const spot = computeAncestorSpotlight("e", spotNodes, spotEdges, { nodesMeta: { a: { role: "anchor" } } });
+    const spot = computeAncestorSpotlight("e", spotNodes, spotEdges, { nodesMeta: { a: { role: "problem" } } });
     assert.deepEqual([...spot.nodeIds].sort(), ["a", "b", "c", "e"], "聚光灯子图节点不对");
     assert.equal(spot.nodeIds.has("d"), false, "旁路分支混进了聚光灯");
     assert.deepEqual([...spot.edgeIds].sort(), ["s1", "s2", "s4"], "沿途连线没收全");
     assert.deepEqual(
       spot.chainTitles,
-      ["锚点：今晚只跑一条路", "主线：先做最小可用版", "上游：端到端要能存能读", "当前：卡在写盘冲突"],
+      ["问题卡：今晚只跑一条路", "主线：先做最小可用版", "上游：端到端要能存能读", "当前：卡在写盘冲突"],
       "链路标题没有按上游→当前排序",
     );
     assert.equal(spot.steps, 3, "上游步数不对");
     const anchorOnly = computeAncestorSpotlight("a", spotNodes, spotEdges, { nodesMeta: { a: { role: "anchor" } } });
-    assert.deepEqual([...anchorOnly.nodeIds], ["a"], "目标卡自己没被保留");
-    ok(`聚光灯收到 ${spot.nodeIds.size} 张（含锚点）与 ${spot.edgeIds.size} 条链路边，旁路排除`);
+    assert.deepEqual([...anchorOnly.nodeIds], ["a"], "旧 anchor 元数据也要能认出问题卡");
+    ok(`聚光灯收到 ${spot.nodeIds.size} 张（含问题卡）与 ${spot.edgeIds.size} 条链路边，旁路排除`);
 
     const blankCard = await client.callTool({
       name: "app_save_knowledge_card",
@@ -1245,7 +1327,7 @@ async function main() {
     await fs.mkdir(skillsAbs, { recursive: true });
     await fs.writeFile(
       path.join(skillsAbs, "提问先行.skill.md"),
-      "# 提问先行\n\n先只放一张问题锚点卡，写清谁卡住、卡在什么现象。\n",
+      "# 提问先行\n\n先只放一张问题卡，写清谁卡住、卡在什么现象。\n",
       "utf8",
     );
 
@@ -1296,7 +1378,7 @@ async function main() {
     assert.ok(demoSkill, "技能清单没扫到 .skill.md");
     assert.equal(demoSkill.kind, "skill", "技能类型标错");
     assert.equal(demoSkill.name, "提问先行", "技能名没去掉后缀");
-    assert.ok(String(demoSkill.summary).includes("问题锚点"), "技能摘要没取到正文第一句");
+    assert.ok(String(demoSkill.summary).includes("问题卡"), "技能摘要没取到正文第一句");
     assert.ok(
       overview.skills.every((item) => item.kind === "skill" || item.kind === "layout"),
       "技能清单混进了别的文件类型",
@@ -1322,7 +1404,7 @@ async function main() {
     hasOnlyOfficialKeys(newTopicCanvas);
     const newTopicMeta = await readJson(`${newTopicCanvasAbs}.meta.json`);
     assert.equal(newTopicMeta.version, 2, "起手元数据不是 version 2");
-    assert.equal(newTopicMeta.nodesMeta[newTopicCanvas.nodes[0].id].role, "anchor", "起手卡没标成问题锚点");
+    assert.equal(newTopicMeta.nodesMeta[newTopicCanvas.nodes[0].id].role, "problem", "起手卡没标成问题卡（problem）");
     const newTopicLog = await fs.readFile(path.join(root, "树形分支", "树形分支.log.md"), "utf8");
     assert.ok(newTopicLog.startsWith("# 成长记录｜树形分支"), "成长日志标题不对");
     assert.ok(newTopicLog.includes("新建主题匣"), "成长日志没记建匣动作");
@@ -1332,7 +1414,7 @@ async function main() {
       afterCreate.structuredContent.folders.some((item) => item.folderId === "树形分支"),
       "刚建的匣没出现在下一次总览里",
     );
-    ok("建匣落地单锚点画布 + version 2 元数据 + 同目录 .log.md，且立刻能被总览读到");
+    ok("建匣落地单问题卡画布 + version 2 元数据 + 同目录 .log.md，且立刻能被总览读到");
 
     const escapeTopic = await client.callTool({
       name: "app_create_folder_topic",
@@ -1604,11 +1686,26 @@ async function main() {
         ops: Array.from({ length: 25 }, (_, i) => ({ op: "addCard", role: "fact", text: `冒充人类第 ${i + 1} 张` })),
       },
     });
-    assert.equal(spoofHumanSix.isError, true, "外通道自报人类绕过了预算");
-    assert.ok(String(spoofHumanSix.content[0].text).includes("24 张"), "预算拦截提示不清楚");
+    assert.equal(spoofHumanSix.isError, undefined, `外通道自报人类 25 张不该被硬拦：${JSON.stringify(spoofHumanSix)}`);
+    assert.equal(spoofHumanSix.structuredContent.saved, true, "外通道自报人类 25 张没有落盘");
+    const spoofHumanAlert = (spoofHumanSix.structuredContent.alerts || []).find((a) => a.code === "budget_cards");
+    assert.ok(spoofHumanAlert && spoofHumanAlert.severity === "warn", "外通道自报人类超卡缺少 budget_cards 软告警");
+    assert.ok(String(spoofHumanAlert.message).includes("24 张"), "预算软告警提示不清楚");
     const humanBudgetState = await client.callTool({ name: "canvas_state", arguments: { canvasPath: humanPath } });
     assert.equal(humanBudgetState.isError, undefined);
-    assert.deepEqual(humanBudgetState.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 });
+    assert.deepEqual(humanBudgetState.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800, mode: "soft" });
+    assert.ok((humanBudgetState.structuredContent.alerts || []).some((a) => a.code === "budget_cards" && a.severity === "warn"), "canvas_state 没报出软预算告警");
+    // 权限硬保护仍生效：外通道自报人类不能切权限档。
+    const spoofSetPermission = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: humanPath,
+        actor: "human",
+        ops: [{ op: "setPermission", mode: "auto" }],
+      },
+    });
+    assert.equal(spoofSetPermission.isError, true, "外通道自报人类竟然切了权限档");
+    assert.equal((await readJson(path.join(root, "编排", "02-人工配额.canvas.meta.json"))).permissionMode, "confirm", "权限档被外通道改写");
 
     const saveRel = "编排/08-保存通道.canvas";
     const saveOk = await client.callTool({
@@ -1627,7 +1724,7 @@ async function main() {
     assert.equal(saveOk.structuredContent.saved, true, "带凭证保存没有落盘");
     const saveLogText = await fs.readFile(path.join(root, "编排", "08-保存通道.log.md"), "utf8");
     assert.ok(saveLogText.includes("人类·app_save_canvas 存整张画布"), "保存的成长日志没写通道与工具名");
-    ok("缺凭证 / 错凭证的保存、导入、建匣、收口全部拒写；外通道自报人类被按机器人拦在 24 张上限；带凭证保存照常落盘并如实记账");
+    ok("缺凭证 / 错凭证的保存、导入、建匣、收口全部拒写；外通道自报人类 25 张照常落盘但带软预算告警、切权限档仍被硬拒；带凭证保存照常落盘并如实记账");
 
     console.log("24) 画布路径必须 .canvas");
     const mdTarget = path.join(root, "笔记.md");
@@ -1662,7 +1759,7 @@ async function main() {
         canvasPath: guardPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "addCard", id: "m-1", role: "fact", text: "补丁压测卡" }],
+        ops: [{ op: "addCard", id: "m-1", role: "material", text: "补丁压测卡" }],
       },
     });
     await client.callTool({
@@ -1671,7 +1768,7 @@ async function main() {
         canvasPath: guardPath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "setPermission", mode: "open" }],
+        ops: [{ op: "setPermission", mode: "auto" }],
       },
     });
     const guardMetaAbs = path.join(root, "编排", "06-补丁.canvas.meta.json");
@@ -1686,14 +1783,14 @@ async function main() {
             locked: true,
             recommended: true,
             origin: { kind: "human", ref: "伪造来源" },
-            permissionMode: "open",
+            permissionMode: "auto",
             frontierStatus: "locked",
             verifiedAt: "2099-01-01T00:00:00.000Z",
           },
         },
       },
     });
-    assert.equal(patchGuard.isError, undefined, `开放档下白名单字段应能写：${JSON.stringify(patchGuard)}`);
+    assert.equal(patchGuard.isError, undefined, `自动档下白名单字段应能写：${JSON.stringify(patchGuard)}`);
     const afterPatch = await readJson(guardMetaAbs);
     assert.equal(afterPatch.nodesMeta["m-1"].role, "decision", "白名单内的 role 没写进去");
     assert.equal(afterPatch.nodesMeta["m-1"].locked, undefined, "机器人经补丁上锁了");
@@ -1701,7 +1798,7 @@ async function main() {
     assert.deepEqual(afterPatch.nodesMeta["m-1"].origin, beforePatch.nodesMeta["m-1"].origin, "机器人改写了来源");
     assert.equal(afterPatch.nodesMeta["m-1"].frontierStatus, undefined, "机器人经补丁伪造了前沿决策");
     assert.equal(afterPatch.nodesMeta["m-1"].verifiedAt, undefined, "机器人经补丁伪造了收口时间");
-    assert.equal(afterPatch.permissionMode, "open", "节点补丁改了权限档");
+    assert.equal(afterPatch.permissionMode, "auto", "节点补丁改了权限档");
 
     const upsertGuard = await client.callTool({
       name: "patch_canvas_nodes",
@@ -1709,12 +1806,12 @@ async function main() {
         canvasPath: guardPath,
         upsertNodes: [{
           id: "m-1", type: "text", x: 0, y: 0, width: 300, height: 120, text: "换正文",
-          role: "fact", locked: true, recommended: true, frontierStatus: "locked",
+          role: "material", locked: true, recommended: true, frontierStatus: "locked",
           origin: { kind: "human", ref: "伪造" },
         }],
       },
     });
-    assert.equal(upsertGuard.isError, undefined, `开放档下改正文应放行：${JSON.stringify(upsertGuard)}`);
+    assert.equal(upsertGuard.isError, undefined, `自动档下改正文应放行：${JSON.stringify(upsertGuard)}`);
     const afterUpsert = await readJson(guardMetaAbs);
     assert.equal(afterUpsert.nodesMeta["m-1"].locked, undefined, "upsert 带了锁");
     assert.equal(afterUpsert.nodesMeta["m-1"].recommended, undefined, "upsert 带了推荐");
@@ -1766,9 +1863,10 @@ async function main() {
     assert.ok(cleanSvg.includes('<text x="2" y="8">甲</text>'), "合法 text 没保留");
     assert.equal(sanitizeBlueprintSvg("<p>没有矢量图</p>"), "", "无 svg 时应返回空串");
 
-    assert.equal(isBlueprint({ type: "text", text: '<svg viewBox="0 0 1 1"></svg>' }, { role: "card" }), false, "只带 svg 没角色也算蓝图");
-    assert.equal(isBlueprint({ type: "text", text: "只有文字" }, { role: "frameless-media" }), false, "只带角色没 svg 也算蓝图");
-    assert.equal(isBlueprint({ type: "text", text: '<svg viewBox="0 0 1 1"></svg>' }, { role: "frameless-media" }), true, "角色 + svg 没认成蓝图");
+    assert.equal(isBlueprint({ type: "text", text: '<svg viewBox="0 0 1 1"></svg>' }, { role: "claim" }), false, "只带 svg 没角色也算蓝图");
+    assert.equal(isBlueprint({ type: "text", text: "只有文字" }, { role: "material", display: "frameless-media" }), false, "只带 display 没 svg 也算蓝图");
+    assert.equal(isBlueprint({ type: "text", text: '<svg viewBox="0 0 1 1"></svg>' }, { role: "material", display: "frameless-media" }), true, "display + svg 没认成蓝图");
+    assert.equal(isBlueprint({ type: "text", text: '<svg viewBox="0 0 1 1"></svg>' }, { role: "frameless-media" }), true, "旧版 role: frameless-media 也要兼容认成蓝图");
 
     const bpPath = "编排/07-蓝图.canvas";
     const bpSvg = `<svg viewBox="0 0 400 200"><path d="M0 0L10 10" stroke="#111"/>${'<rect x="1" y="1" width="4" height="4"/>'.repeat(20)}<text x="10" y="30">数据从请求走到磁盘</text></svg>`;
@@ -1777,7 +1875,7 @@ async function main() {
       name: "apply_layout_ops",
       arguments: {
         canvasPath: bpPath,
-        ops: [{ op: "addCard", id: "bp-1", role: "frameless-media", text: bpSvg }],
+        ops: [{ op: "addCard", id: "bp-1", role: "material", display: "frameless-media", text: bpSvg }],
       },
     });
     assert.equal(bpWrite.isError, undefined, `蓝图被 120 字预算误拦：${JSON.stringify(bpWrite)}`);
@@ -1791,7 +1889,7 @@ async function main() {
     assert.ok(hugeSvg.length > 20000, "超长蓝图样本没到 20000");
     const bpTooLong = await client.callTool({
       name: "apply_layout_ops",
-      arguments: { canvasPath: bpPath, ops: [{ op: "addCard", role: "frameless-media", text: hugeSvg }] },
+      arguments: { canvasPath: bpPath, ops: [{ op: "addCard", role: "material", display: "frameless-media", text: hugeSvg }] },
     });
     assert.equal(bpTooLong.isError, true, "超过 20000 字符的蓝图竟然落盘了");
     assert.ok(String(bpTooLong.content[0].text).includes("20000"), "蓝图上限提示不清楚");
@@ -1801,7 +1899,7 @@ async function main() {
     assert.equal(stderrText.includes(APP_TOKEN), false, "宿主凭证泄漏到了服务端日志流");
     ok("服务端 stderr 全程没有出现宿主凭证");
 
-    console.log("29) 逐步拦截三处后门：新增节点、新增连线、追加母版一律拒写");
+    console.log("29) 问题卡保护三处后门：自动/需确认下机器人都不能改写、删除或收拢问题卡");
     const holePath = "编排/09-拦截.canvas";
     const holeAbs = path.join(root, "编排", "09-拦截.canvas");
     const holeSeed = await client.callTool({
@@ -1811,64 +1909,112 @@ async function main() {
         actor: "human",
         appToken: APP_TOKEN,
         ops: [
-          { op: "addCard", id: "h-1", role: "fact", text: "拦截压测卡一" },
-          { op: "addCard", id: "h-2", role: "fact", text: "拦截压测卡二" },
+          { op: "addCard", id: "h-problem", role: "problem", x: 80, y: 80, width: 380, height: 180, text: "### 问题卡：这轮要解决什么" },
+          { op: "addCard", id: "h-1", role: "material", x: 80, y: 320, width: 320, height: 140, text: "问题卡保护压测卡一" },
+          { op: "addCard", id: "h-2", role: "material", x: 80, y: 500, width: 320, height: 140, text: "问题卡保护压测卡二" },
         ],
       },
     });
     assert.equal(holeSeed.isError, undefined, `建盘失败：${JSON.stringify(holeSeed)}`);
-    const holeToStep = await client.callTool({
+    const holeToAuto = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: holePath,
         actor: "human",
         appToken: APP_TOKEN,
-        ops: [{ op: "setPermission", mode: "step_intercept" }],
+        ops: [{ op: "setPermission", mode: "auto" }],
       },
     });
-    assert.equal(holeToStep.structuredContent.permissionMode, "step_intercept", "权限档没切到逐步拦截");
+    assert.equal(holeToAuto.structuredContent.permissionMode, "auto", "权限档没切到自动");
+    const holeBeforeText = await fs.readFile(holeAbs, "utf8");
     const holeNodesBefore = (await readJson(holeAbs)).nodes.length;
-    const holeEdgesBefore = (await readJson(holeAbs)).edges.length;
 
-    const nodeBackdoor = await client.callTool({
+    const problemPatch = await client.callTool({
       name: "patch_canvas_nodes",
       arguments: {
         canvasPath: holePath,
         upsertNodes: [{
-          id: "ai-hole-node", type: "text", x: 0, y: 400, width: 300, height: 100,
-          text: "### 逐步拦截下这张不该落",
+          id: "h-problem", type: "text", x: 80, y: 80, width: 380, height: 180,
+          text: "### 自动档下机器人偷改问题卡",
         }],
       },
     });
-    assert.equal(nodeBackdoor.isError, true, "逐步拦截下机器人经 patch_canvas_nodes 新增节点落盘了");
-    assert.ok(String(nodeBackdoor.content[0].text).includes("逐步拦截"), "节点拦截提示没写清是哪一档");
-    const afterNodeBackdoor = await readJson(holeAbs);
-    assert.equal(afterNodeBackdoor.nodes.length, holeNodesBefore, "逐步拦截下磁盘仍多了节点");
-    assert.equal(afterNodeBackdoor.nodes.some((node) => node.id === "ai-hole-node"), false, "被拦的节点仍写进了磁盘");
+    assert.equal(problemPatch.isError, true, "自动档下机器人经 patch_canvas_nodes 改写了问题卡");
+    assert.ok(String(problemPatch.content[0].text).includes("问题卡"), "问题卡拦截提示没点名");
 
-    const edgeBackdoor = await client.callTool({
-      name: "patch_canvas_edges",
+    const problemUpdate = await client.callTool({
+      name: "apply_layout_ops",
       arguments: {
         canvasPath: holePath,
-        upsertEdges: [{
-          id: "ai-hole-edge", fromNode: "h-1", toNode: "h-2",
-          fromSide: "right", toSide: "left", toEnd: "arrow",
+        ops: [{ op: "updateCard", nodeId: "h-problem", text: "问题卡不许被机器人改" }],
+      },
+    });
+    assert.equal(problemUpdate.isError, true, "机器人 updateCard 改写了问题卡");
+    assert.ok(String(problemUpdate.content[0].text).includes("问题卡"), "updateCard 问题卡提示不清楚");
+
+    const problemMove = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: holePath,
+        ops: [{ op: "moveNode", nodeId: "h-problem", x: 400, y: 80 }],
+      },
+    });
+    assert.equal(problemMove.isError, true, "机器人移动了问题卡");
+    assert.ok(String(problemMove.content[0].text).includes("问题卡"), "moveNode 问题卡提示不清楚");
+
+    const problemDelete = await client.callTool({
+      name: "patch_canvas_nodes",
+      arguments: { canvasPath: holePath, deleteNodeIds: ["h-problem"] },
+    });
+    assert.equal(problemDelete.isError, true, "机器人删掉了问题卡");
+    assert.ok(String(problemDelete.content[0].text).includes("问题卡"), "删问题卡提示不清楚");
+
+    const problemStack = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: holePath,
+        ops: [{ op: "stack", memberIds: ["h-problem", "h-1"], stackTitle: "偷收问题卡" }],
+      },
+    });
+    assert.equal(problemStack.isError, true, "问题卡被机器人收进文件夹了");
+    assert.ok(String(problemStack.content[0].text).includes("问题卡"), "收拢问题卡提示不清楚");
+    assert.equal(await fs.readFile(holeAbs, "utf8"), holeBeforeText, "被拒后磁盘仍被改了");
+    assert.equal((await readJson(holeAbs)).nodes.length, holeNodesBefore, "被拒后磁盘节点数量变了");
+
+    const holeToConfirm = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: holePath,
+        actor: "human",
+        appToken: APP_TOKEN,
+        ops: [{ op: "setPermission", mode: "confirm" }],
+      },
+    });
+    assert.equal(holeToConfirm.structuredContent.permissionMode, "confirm", "权限档没切到需确认");
+
+    const confirmPatchBackdoor = await client.callTool({
+      name: "patch_canvas_nodes",
+      arguments: {
+        canvasPath: holePath,
+        upsertNodes: [{
+          id: "h-1", type: "text", x: 80, y: 320, width: 320, height: 140,
+          text: "需确认档下机器人不能直接覆盖人类卡",
         }],
       },
     });
-    assert.equal(edgeBackdoor.isError, true, "逐步拦截下机器人经 patch_canvas_edges 新增连线落盘了");
-    assert.ok(String(edgeBackdoor.content[0].text).includes("逐步拦截"), "连线拦截提示没写清是哪一档");
-    const afterEdgeBackdoor = await readJson(holeAbs);
-    assert.equal(afterEdgeBackdoor.edges.length, holeEdgesBefore, "逐步拦截下磁盘仍多了连线");
-    assert.equal(afterEdgeBackdoor.edges.some((edge) => edge.id === "ai-hole-edge"), false, "被拦的连线仍写进了磁盘");
+    assert.equal(confirmPatchBackdoor.isError, true, "需确认档下机器人经 patch_canvas_nodes 覆盖了人类卡");
+    assert.ok(String(confirmPatchBackdoor.content[0].text).includes("需确认"), "需确认拦截提示没点明档位");
+    assert.equal(await fs.readFile(holeAbs, "utf8"), holeBeforeText, "需确认档被拒后磁盘仍被改了");
 
-    const tplStepBackdoor = await client.callTool({
-      name: "apply_six_zone_template",
-      arguments: { canvasPath: holePath, mode: "append" },
+    const confirmAddOk = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: holePath,
+        ops: [{ op: "addCard", id: "h-new", role: "action", text: "需确认档下新增非问题卡仍可落" }],
+      },
     });
-    assert.equal(tplStepBackdoor.isError, true, "逐步拦截下机器人经 append 铺母版落盘了");
-    assert.ok(String(tplStepBackdoor.content[0].text).includes("逐步拦截"), "母版拦截提示没写清是哪一档");
-    assert.equal((await readJson(holeAbs)).nodes.length, holeNodesBefore, "逐步拦截下磁盘仍多了母版卡");
+    assert.equal(confirmAddOk.isError, undefined, `需确认档下新增卡被误拦：${JSON.stringify(confirmAddOk)}`);
+    assert.deepEqual(confirmAddOk.structuredContent.diff.addedNodes, ["h-new"]);
 
     const tplHumanOk = await client.callTool({
       name: "apply_six_zone_template",
@@ -1876,37 +2022,30 @@ async function main() {
     });
     assert.equal(tplHumanOk.isError, undefined, `人类铺母版被误拦：${JSON.stringify(tplHumanOk)}`);
     const holeNodesAfterHuman = (await readJson(holeAbs)).nodes.length;
-    assert.ok(holeNodesAfterHuman >= holeNodesBefore + 13, "人类铺母版后磁盘没有多出 6 个分区与 7 张起始卡");
+    assert.ok(holeNodesAfterHuman >= holeNodesBefore + 14, "人类铺母版后磁盘没有多出 6 个分区与 7 张起始卡");
 
-    const holeToSmart = await client.callTool({
-      name: "apply_layout_ops",
-      arguments: {
-        canvasPath: holePath,
-        actor: "human",
-        appToken: APP_TOKEN,
-        ops: [{ op: "setPermission", mode: "smart_guard" }],
-      },
-    });
-    assert.equal(holeToSmart.structuredContent.permissionMode, "smart_guard", "权限档没切回智能保护");
-    const tplSmartBackdoor = await client.callTool({
+    const tplRobotOk = await client.callTool({
       name: "apply_six_zone_template",
       arguments: { canvasPath: holePath, mode: "append" },
     });
-    assert.equal(tplSmartBackdoor.isError, undefined, `24 张预算下追加 7 张母版卡应放行：${JSON.stringify(tplSmartBackdoor)}`);
-    const holeSmartState = await client.callTool({ name: "canvas_state", arguments: { canvasPath: holePath } });
-    assert.deepEqual(holeSmartState.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 }, "预算不是 24 / 12 / 800");
-    const holeNodesAfterSmart = (await readJson(holeAbs)).nodes.length;
+    assert.equal(tplRobotOk.isError, undefined, `需确认档下追加 7 张母版卡应放行：${JSON.stringify(tplRobotOk)}`);
+    const holeState = await client.callTool({ name: "canvas_state", arguments: { canvasPath: holePath } });
+    assert.deepEqual(holeState.structuredContent.budget, { maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800, mode: "soft" }, "预算不是 24 / 12 / 800 软建议");
+    const holeNodesAfterRobot = (await readJson(holeAbs)).nodes.length;
     const robotOverBudget = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: holePath,
-        ops: Array.from({ length: 25 }, (_, i) => ({ op: "addCard", role: "fact", text: `超预算新卡 ${i + 1}` })),
+        ops: Array.from({ length: 25 }, (_, i) => ({ op: "addCard", role: "material", text: `超预算新卡 ${i + 1}` })),
       },
     });
-    assert.equal(robotOverBudget.isError, true, "智能保护下机器人一次新增 25 张卡没被拦下");
-    assert.ok(String(robotOverBudget.content[0].text).includes("24 张"), "预算拦截提示没写清上限");
-    assert.equal((await readJson(holeAbs)).nodes.length, holeNodesAfterSmart, "超预算批次仍改了磁盘");
-    ok("逐步拦截下新增节点、新增连线、追加母版三路全拒且磁盘不变；人类带凭证照常铺开；智能保护下 7 张母版新卡放行，25 张超预算整批被拦");
+    assert.equal(robotOverBudget.isError, undefined, `需确认档下机器人新增 25 张卡不该被硬拦：${JSON.stringify(robotOverBudget)}`);
+    assert.equal(robotOverBudget.structuredContent.saved, true, "25 张超预算新卡没有落盘");
+    const robotOverBudgetAlert = (robotOverBudget.structuredContent.alerts || []).find((a) => a.code === "budget_cards");
+    assert.ok(robotOverBudgetAlert && robotOverBudgetAlert.severity === "warn", "25 张超预算缺少 budget_cards 软告警");
+    assert.ok(String(robotOverBudgetAlert.message).includes("24 张"), "预算软告警提示没写清上限");
+    assert.equal((await readJson(holeAbs)).nodes.length, holeNodesAfterRobot + 25, "超预算批次应照常落盘 25 张");
+    ok("自动/需确认两档下机器人都不能改写、移动、删除或收拢问题卡；需确认档拦下人类卡补丁且磁盘不变；人类铺母版与 7 张母版新卡放行，25 张超预算照常落盘并带软预算告警");
 
     console.log("30) 自由画布不套六分区、蓝图不误报超长、界面零推荐入口");
     const freeRel = "自由/30-自由画布.canvas";
@@ -2610,7 +2749,7 @@ async function main() {
     ]) {
       assert.equal(bannedWords.filter((word) => source.includes(word)).length, 0, `${name} 命中禁用词`);
     }
-    ok("卡壳零切角、零左侧色条、零纯白、零卡内常驻按钮；NodeToolbar / --scale / 三档类名 / 连线右键 / 反比线宽齐备；五个改动文件禁用词 0 命中");
+    ok("卡壳零切角、零左侧色条、零纯白、零卡内常驻按钮；NodeToolbar / --scale / 角色类名 / 连线右键 / 反比线宽齐备；五个改动文件禁用词 0 命中");
 
     console.log("34) 锁高白名单、PDF 与代码白名单、系统打开、80% 快捷键静态核验");
 
@@ -2795,7 +2934,7 @@ async function main() {
 
     console.log("35) 牌堆协议、连线收束、纸面回退与静态红线");
     // 35.1 角色与元数据白名单：牌堆字段进得来、脏值出得去、成员归一化后一字不差。
-    assert.ok(ROLES.includes("stack"), "ROLES 里没有 stack");
+    assert.equal(ROLES.length <= 5 && !ROLES.includes("stack"), true, "ROLES 应收敛到 5 个且不含容器 stack");
     const stackFixture = {
       nodes: [
         card("st-a", 100, 120, "### 甲卡\n\n- 甲的真实坐标是 100,120", 320, 180),
@@ -2844,7 +2983,9 @@ async function main() {
     const stackMetaClean = reconcileMeta(stackFixture, stackMetaRaw);
     const repMeta = stackMetaClean.nodesMeta["st-b"];
     assert.ok(repMeta, "归一化把牌堆代表卡整条丢了");
-    assert.equal(repMeta.role, "stack", "牌堆代表的 role 没保留");
+    assert.equal(repMeta.role, undefined, "容器代表卡不该再带旧 role");
+    assert.equal(repMeta.container, "folder", "旧 role: stack 没迁成 container: folder");
+    assert.equal(isStackEntry(stackMetaClean, "st-b"), true, "迁移后的容器没被 isStackEntry 认出来");
     assert.equal(repMeta.stackTitle, "一叠参考", "stackTitle 没去空白");
     assert.equal(repMeta.collapsed, false, "collapsed: false 被当成默认收起");
     assert.deepEqual(repMeta.memberIds, ["st-a"], "memberIds 没过滤幽灵 ID、叠自己或没去重");
@@ -2853,11 +2994,13 @@ async function main() {
     assert.equal("stackOrder" in repMeta, false, "字符串 stackOrder 不该被收下");
     assert.equal("originPos" in repMeta, false, "带 NaN 的 originPos 应该整份丢弃");
     const memberMeta = stackMetaClean.nodesMeta["st-a"];
+    assert.equal(memberMeta.role, "claim", "成员卡旧 role: card 没迁成 claim");
     assert.equal(memberMeta.stackTitle, undefined, "成员卡不该带 stackTitle");
     assert.equal(memberMeta.fanLayout, undefined, "成员卡不该带 fanLayout");
     assert.equal(memberMeta.stackId, undefined, "指向不存在叠的 stackId 应该被清掉");
     assert.equal(memberMeta.stackOrder, undefined, "叠 ID 清了，stackOrder 不能单独留着");
     const validMemberMeta = stackMetaClean.nodesMeta["st-c"];
+    assert.equal(validMemberMeta.role, "material", "成员卡旧 role: fact 没迁成 material");
     assert.equal(validMemberMeta.stackId, "st-b", "指向真实牌堆的 stackId 没保留");
     assert.equal(validMemberMeta.stackOrder, 1, "有限整数的 stackOrder 没保留");
     assert.deepEqual(validMemberMeta.originPos, { x: 260, y: 460, width: 280, height: 140 }, "真实成员的 originPos 没原样保留");
@@ -2870,6 +3013,8 @@ async function main() {
         },
       },
     );
+    assert.equal(stackMetaClean.permissionMode, "confirm", "旧 smart_guard 没迁成 confirm");
+    assert.equal(stackMetaDefault.nodesMeta["st-d"].container, "folder", "旧 role: stack 没迁成 container: folder");
     assert.equal(stackMetaDefault.nodesMeta["st-d"].collapsed, true, "收起默认值不是 true");
     assert.equal(stackMetaDefault.nodesMeta["st-d"].fanLayout, "grid", "摊开排布默认值不是 grid");
     assert.deepEqual(stackMetaDefault.nodesMeta["st-d"].memberIds, ["st-e"], "缺成员序位时没按给定顺序补表");
@@ -2892,7 +3037,7 @@ async function main() {
       stackMetaEmpty,
     );
     assert.deepEqual(ghostKept.removedIds, [], "非叠代表卡被误删");
-    ok("ROLES 含 stack；reconcileMeta 保留 stackTitle / collapsed / memberIds / fanLayout / stackId / stackOrder / originPos，脏值逐项清洗");
+    ok("ROLES 收敛 5 个且不含 stack；旧 role: stack 迁成 container: folder 并保留 stackTitle / collapsed / memberIds / fanLayout / stackId / stackOrder / originPos，脏值逐项清洗");
 
     // 35.2 成叠、叠入、移出、拆叠全流程：成员的 .canvas 坐标、宽高与 edges 自始至终原封不动。
     const stackRel = "牌堆/50-牌堆压测.canvas";
@@ -2946,7 +3091,8 @@ async function main() {
     assert.equal(repNode.text, "甲乙参考叠", "代表卡正文没写叠标题");
     assert.equal(repNode.width, firstMember.width, "代表卡宽没沿用首成员");
     assert.equal(repNode.height, firstMember.height, "代表卡高没沿用首成员");
-    assert.equal(stackedMeta.nodesMeta["叠一"].role, "stack", "代表卡元数据没有 role: stack");
+    assert.equal(stackedMeta.nodesMeta["叠一"].container, "folder", "代表卡元数据没有 container: folder");
+    assert.equal(stackedMeta.nodesMeta["叠一"].role, undefined, "代表卡不该再写旧 role: stack");
     assert.equal(stackedMeta.nodesMeta["叠一"].collapsed, true, "成叠后不是收起态");
     assert.deepEqual(stackedMeta.nodesMeta["叠一"].memberIds, ["堆甲", "堆乙"], "成员表不对");
     assert.equal(stackedMeta.nodesMeta["堆甲"].stackId, "叠一", "成员没记 stackId");
@@ -3062,10 +3208,10 @@ async function main() {
         ops: [{ op: "stack", stackId: "叠三", memberIds: ["堆甲", "堆乙"] }],
       },
     });
-    assert.equal(aiStack.isError, true, "智能保护下机器人直接改已有节点结构竟然过审");
-    assert.ok(String(aiStack.content[0].text).includes("智能保护"), "智能保护拦截提示没点明档位");
-    assert.equal(await fs.readFile(stackAbs, "utf8"), beforeDenied, "被智能保护拦下的成叠改动了 .canvas");
-    assert.equal(await fs.readFile(stackedMetaAbs, "utf8"), beforeDeniedMeta, "被智能保护拦下的成叠改动了元数据");
+    assert.equal(aiStack.isError, true, "需确认档下机器人直接改人类成叠结构竟然过审");
+    assert.ok(String(aiStack.content[0].text).includes("需确认"), "需确认拦截提示没点明档位");
+    assert.equal(await fs.readFile(stackAbs, "utf8"), beforeDenied, "被需确认档拦下的成叠改动了 .canvas");
+    assert.equal(await fs.readFile(stackedMetaAbs, "utf8"), beforeDeniedMeta, "被需确认档拦下的成叠改动了元数据");
 
     const humanStack = await client.callTool({
       name: "apply_layout_ops",
@@ -3078,7 +3224,20 @@ async function main() {
     });
     assert.equal(humanStack.isError, undefined, `宿主成叠失败：${JSON.stringify(humanStack)}`);
 
-    const setStep = await client.callTool({
+    const seedFree = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: stackRel,
+        actor: "human",
+        appToken: APP_TOKEN,
+        ops: [
+          { op: "addCard", id: "叠试甲", role: "claim", x: 100, y: 900, width: 240, height: 120, text: "### 试甲" },
+          { op: "addCard", id: "叠试乙", role: "claim", x: 420, y: 900, width: 240, height: 120, text: "### 试乙" },
+        ],
+      },
+    });
+    assert.equal(seedFree.isError, undefined, `新增对照卡失败：${JSON.stringify(seedFree)}`);
+    const legacyStepSet = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: stackRel,
@@ -3087,23 +3246,20 @@ async function main() {
         ops: [{ op: "setPermission", mode: "step_intercept" }],
       },
     });
-    assert.equal(setStep.isError, undefined, `切逐步拦截失败：${JSON.stringify(setStep)}`);
-    const stepStack = await client.callTool({
+    assert.equal(legacyStepSet.isError, true, "写路径仍接受旧权限名 step_intercept");
+    assert.ok(String(legacyStepSet.content[0].text).includes("auto / confirm"), "旧档名拒绝提示没点明两档");
+    const beforeConfirmMeta = await fs.readFile(stackedMetaAbs, "utf8");
+    const confirmStack = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: stackRel,
         actor: "ai",
-        ops: [{ op: "stack", stackId: "叠四", memberIds: ["堆甲", "堆乙"] }],
+        ops: [{ op: "stack", stackId: "叠四", memberIds: ["叠试甲", "叠试乙"] }],
       },
     });
-    assert.equal(stepStack.isError, undefined, `逐步拦截下排队居然报错：${JSON.stringify(stepStack)}`);
-    assert.equal(stepStack.structuredContent.diff.pendingOps.length, 1, "逐步拦截下成叠没进待确认队列");
-    assert.equal(stepStack.structuredContent.diff.stacked.length, 0, "排队状态下不该真的成叠");
-    const stepMeta = await readJson(stackedMetaAbs);
-    assert.equal(stepMeta.nodesMeta["叠四"], undefined, "排队的成叠竟然写进了元数据");
-    assert.equal(stepMeta.pendingOps.length, 1, "排队记录没落进 pendingOps");
-
-    const stepAdd = await client.callTool({
+    assert.equal(confirmStack.isError, true, "需确认档下机器人成叠竟然过审");
+    assert.ok(String(confirmStack.content[0].text).includes("需确认"), `成叠拦截提示没写清是需确认档：${confirmStack.content[0].text}`);
+    const confirmAdd = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
         canvasPath: stackRel,
@@ -3111,12 +3267,14 @@ async function main() {
         ops: [{ op: "addToStack", stackId: "叠二", nodeId: "堆丁" }],
       },
     });
-    assert.equal(stepAdd.isError, undefined, `逐步拦截下叠入居然报错：${JSON.stringify(stepAdd)}`);
-    assert.equal(stepAdd.structuredContent.diff.pendingOps.length, 1, "逐步拦截下叠入没进待确认队列");
-    assert.equal(stepAdd.structuredContent.diff.stackedInto.length, 0, "排队状态下不该真的叠入");
-    const stepMetaAfter = await readJson(stackedMetaAbs);
-    assert.equal(stepMetaAfter.nodesMeta["堆丁"] && stepMetaAfter.nodesMeta["堆丁"].stackId, undefined, "排队的叠入竟然写进了成员标记");
-    ok("锁定卡被 stack 物理拒写、智能保护拦下机器人改结构、step_intercept 下成叠进 pendingOps 排队且磁盘未动");
+    assert.equal(confirmAdd.isError, true, "需确认档下机器人往人类叠里叠入竟然过审");
+    assert.ok(String(confirmAdd.content[0].text).includes("需确认"), `叠入拦截提示没写清是需确认档：${confirmAdd.content[0].text}`);
+    assert.equal(await fs.readFile(stackedMetaAbs, "utf8"), beforeConfirmMeta, "被拒的成叠/叠入改动了元数据");
+    const stackMetaNow = await readJson(stackedMetaAbs);
+    assert.equal(stackMetaNow.nodesMeta["叠四"], undefined, "被拒的成叠写进了元数据");
+    assert.equal(stackMetaNow.nodesMeta["堆丁"].stackId, undefined, "被拒的叠入写进了成员标记");
+    assert.equal((stackMetaNow.pendingOps || []).length, 0, "新协议不该再写 pendingOps 队列");
+    ok("锁定卡被 stack 物理拒写、需确认档拦下机器人改人类成叠结构与叠入且磁盘未动、旧档名 step_intercept 写路径被拒");
 
     // 35.4 纯函数连线收束：收起态外部边收束到代表、叠内边隐身，摊开后逐条恢复原端点。
     const remapMeta = {
@@ -4256,8 +4414,8 @@ async function main() {
     }
     assert.equal(layoutMeta.nodesMeta["p-1"] && layoutMeta.nodesMeta["p-1"].role, "problem", "problem 角色没有写入并保留");
     assert.equal(layoutMeta.nodesMeta["p-1"] && layoutMeta.nodesMeta["p-1"].title, "问题卡标题会保留吗", "节点 title 没有写入并保留");
-    assert.equal(layoutMeta.nodesMeta["st-1"] && layoutMeta.nodesMeta["st-1"].role, "spine", "步骤卡 spine 角色没有保留");
-    assert.equal(layoutMeta.nodesMeta["m-2"] && layoutMeta.nodesMeta["m-2"].role, "card", "材料卡默认角色没有保留");
+    assert.equal(layoutMeta.nodesMeta["st-1"] && layoutMeta.nodesMeta["st-1"].role, "claim", "步骤卡旧 spine 角色没迁成 claim");
+    assert.equal(layoutMeta.nodesMeta["m-2"] && layoutMeta.nodesMeta["m-2"].role, "material", "材料卡默认角色没落到 material");
     const bottomOf38 = (ids) => Math.max(...ids.map((id) => {
       const node = layoutNodeById.get(id);
       return node.y + node.height;
@@ -4713,13 +4871,13 @@ async function main() {
     assert.ok((cssSrc40.match(/(?<!-webkit-)backdrop-filter:/g) || []).length <= 2, "styles.css 的 backdrop-filter 超过 2 处");
 
     // 问题卡视觉识别与建卡入口。
-    assert.ok(cardSrc40.includes('className="card-problem-badge"') && cardSrc40.includes("问题锚点"), "CardNode 缺问题锚点角标");
-    assert.ok(cardSrc40.includes("锚点保护 · 不可误进普通文件夹"), "CardNode 缺问题卡保护提示");
+    assert.ok(cardSrc40.includes('className="card-problem-badge"') && cardSrc40.includes("问题卡"), "CardNode 缺问题卡角标");
+    assert.ok(cardSrc40.includes("起点保护 · 不可误进普通文件夹"), "CardNode 缺问题卡保护提示");
     const problemRule40 = (cssSrc40.match(/\.card-node\.is-problem::before\s*\{[^}]*\}/) || [""])[0];
     assert.ok(problemRule40.includes("width: 3px") && problemRule40.includes("var(--orange)"), "问题卡缺左侧 3px 暖橙高亮边线");
     assert.ok(dockSrc40.includes("onAddProblem") && dockSrc40.includes("新建问题卡"), "Dock 缺新建问题卡入口");
     assert.ok(appSrc40.includes("新建问题卡") && appSrc40.includes('addCard(ctxMenu.flow, "problem"') && appSrc40.includes("isProblemId"), "App 缺空白右键新建问题卡或保护拦截");
-    assert.ok(chromeSrc40.includes('className="anchor-tag"') && chromeSrc40.includes("问题锚点"), "顶栏缺问题锚点标签");
+    assert.ok(chromeSrc40.includes('className="problem-tag"') && chromeSrc40.includes("问题卡"), "顶栏缺问题卡标签");
 
     // 卡面清零密集小按钮。
     assert.equal(cardSrc40.includes('className="stale-chip'), false, "CardNode 卡面仍有上游确认小按钮");
@@ -4746,7 +4904,7 @@ async function main() {
     assert.ok(addBody40.includes("autoFocus: options.autoFocus || undefined"), "addCard 没有透传 autoFocus");
     const dblStart40 = appSrc40.indexOf("function onFlowDoubleClick");
     const dblBody40 = appSrc40.slice(dblStart40, appSrc40.indexOf("// —— 启动", dblStart40));
-    assert.ok(dblBody40.includes('addCard(pos, "card", { autoFocus: "title" })'), "空白双击没有原地建卡并聚焦标题");
+    assert.ok(dblBody40.includes('addCard(pos, "claim", { autoFocus: "title" })'), "空白双击没有原地建卡并聚焦标题");
     assert.ok(cardSrc40.includes('data.autoFocus !== "title"') && cardSrc40.includes("field.focus()"), "新卡挂载后没有自动聚焦输入框");
 
     const upStart40 = appSrc40.indexOf("function updateText(");
@@ -4842,15 +5000,15 @@ async function main() {
       };
       assert.throws(
         () => planStack(canvasProblem41, metaProblem41, { stackId: "prob-new-stack", memberIds: ["prob-anchor", "prob-a"] }),
-        /问题卡是画布起点锚点，不能收进普通文件夹/,
+        /问题卡是画布起点（problem），受保护不能收进普通文件夹/,
         "planStack 居然把问题卡收进文件夹",
       );
       assert.throws(
         () => planAddToStack(canvasProblem41, metaProblem41, { stackId: "prob-stack-target", nodeId: "prob-anchor" }),
-        /问题卡是画布起点锚点，不能收进普通文件夹/,
+        /问题卡是画布起点（problem），受保护不能收进普通文件夹/,
         "planAddToStack 居然把问题卡收进文件夹",
       );
-      ok("planStack 与 planAddToStack 都拒绝收拢问题卡：画布起点锚点受保护");
+      ok("planStack 与 planAddToStack 都拒绝收拢问题卡：画布起点（problem）受保护");
     }
 
     // 41.2 分组一键收成文件夹：卡片、图片、文件与范围内画笔一并入档；拆散后成员与笔画无损恢复。
@@ -4886,7 +5044,8 @@ async function main() {
       assert.equal(packed41.nodes.length, 1, "分组打包应只生成一张文件夹代表卡");
       assert.ok(packed41.nodes[0].width >= 280 && packed41.nodes[0].height >= 176, "文件夹代表卡尺寸小于下限");
       const repEntry41 = packed41.nodesMeta[packed41.stackId];
-      assert.equal(repEntry41.role, "stack", "代表卡元数据不是 stack 角色");
+      assert.equal(repEntry41.container, "folder", "代表卡元数据不是 container: folder");
+      assert.equal(repEntry41.role, undefined, "代表卡不该再写旧 role: stack");
       assert.equal(repEntry41.packedFromGroup, true, "分组收成的文件夹没记 packedFromGroup");
       assert.equal(repEntry41.memberIds.length, 3, "文件夹成员表数量不对");
       assert.equal(packed41.packedAnnotationIds.includes("pack-ann-pen"), true, "分组范围内细笔没被收进文件夹");
@@ -5110,10 +5269,12 @@ async function main() {
         for (const word of banned41) assert.equal(source.includes(word), false, `${name} 命中禁用词`);
       }
       const buildSrc41 = await fs.readFile(path.join(HERE, "..", "build.mjs"), "utf8");
-      assert.ok(buildSrc41.includes("const LIMIT = 2 * 1024 * 1024;"), "build.mjs 构建上限没有放宽到 2 MiB");
-      const distStat41 = await fs.stat(path.join(HERE, "..", "dist", "app.html"));
-      assert.ok(distStat41.size <= 2 * 1024 * 1024, `dist/app.html 超过 2 MiB：${(distStat41.size / 1024).toFixed(1)} KiB`);
-      ok(`静态红线 0 命中：src 旧称 0、纯白 0、非 -webkit- backdrop-filter ${backdropCount41} 处；修改源码与测试 6 个禁用词 0 命中；dist ${(distStat41.size / 1024).toFixed(1)} KiB <= 2 MiB`);
+      assert.ok(buildSrc41.includes("SOFT_RAW_LIMIT = 1.5 * 1024 * 1024") && buildSrc41.includes("SOFT_GZIP_LIMIT = 400 * 1024"), "build.mjs 软建议门槛没有改到 1.5 MiB / 400 KiB");
+      assert.equal(buildSrc41.includes("process.exit(1)"), false, "build.mjs 超出软建议仍然报错退出");
+      const { gzipSync: gzipSync41 } = await import("node:zlib");
+      const distBuf41 = await fs.readFile(path.join(HERE, "..", "dist", "app.html"));
+      const distGzip41 = gzipSync41(distBuf41, { level: 9 }).length;
+      ok(`静态红线 0 命中：src 旧称 0、纯白 0、非 -webkit- backdrop-filter ${backdropCount41} 处；修改源码与测试 6 个禁用词 0 命中；dist ${(distBuf41.length / 1024).toFixed(1)} KiB · gzip ${(distGzip41 / 1024).toFixed(1)} KiB（软建议 raw <= 1.5 MiB / gzip <= 400 KiB，超出只告警）`);
     }
 
     // 42) 工单 05：全站 Flexoki 双模配色、可扩展主题配置与 4 文件帆船滚动目录验收。
@@ -5408,7 +5569,7 @@ async function main() {
       const guideFonts42 = [...guideCss42.matchAll(/font-size:\s*([0-9.]+)\s*px/g)].map((m) => Number(m[1]));
       assert.ok(guideFonts42.length >= 20 && guideFonts42.every((size) => size >= 11), "帆船导览样式存在小于 11px 的字号");
       for (const snippet of [
-        "scrollbar-width: none", "::-webkit-scrollbar", "overflow-x: hidden", "320ms cubic-bezier(.22, 1, .36, 1)",
+        "scrollbar-width: none", "::-webkit-scrollbar", "overflow-x: hidden", "transform var(--dur-space) var(--ease-viscous)",
         "translateX(28px)", "max-width: 960px", "max-width: 560px", "var(--stc-vscale", "var(--stc-track-top",
         "min-height: 100%", ".stc-boat", ".stc-route", ".stc-toc-item",
       ]) {
@@ -5440,6 +5601,3687 @@ async function main() {
       const distStat42 = await fs.stat(path.join(appDir42, "dist", "app.html"));
       assert.ok(distStat42.size <= 2 * 1024 * 1024, `dist/app.html 超过 2 MiB：${(distStat42.size / 1024).toFixed(1)} KiB`);
       ok(`工单 05 验收：src（含 ts/tsx）纯白 0、禁用词 0，字号下限 ${Math.min(...fontSizes42)}px，非 -webkit- 磨砂 ${backdrop42} 处；dist ${(distStat42.size / 1024).toFixed(1)} KiB 零纯白零外链零内嵌框架`);
+    }
+
+    console.log("43) V01 词汇与协议收口：problem 单名 / 5 角色 / 两档权限 / extensions 保留 / 旧画布无损迁移");
+    {
+      // 43.1 规范表与纯函数映射：5 个角色、2 档权限、旧角色全量映射。
+      assert.deepEqual([...ROLES], ["problem", "material", "claim", "decision", "action"], "ROLES 不是 5 个规范角色");
+      assert.equal(ROLES.length <= 5, true, "ROLES 超过 5 个");
+      assert.deepEqual([...PERMISSION_MODES], ["auto", "confirm"], "权限档不是 auto / confirm 两档");
+      assert.equal(createEmptyMeta().permissionMode, "confirm", "默认权限不是安全档 confirm");
+      assert.equal("extensions" in createEmptyMeta(), false, "空元数据不该凭空写 extensions");
+      assert.deepEqual(migrateRole("anchor"), { role: "problem" });
+      assert.deepEqual(migrateRole("fact"), { role: "material" });
+      assert.deepEqual(migrateRole("evidence"), { role: "material" });
+      assert.deepEqual(migrateRole("frameless-media"), { role: "material", display: "frameless-media" });
+      assert.deepEqual(migrateRole("card"), { role: "claim" });
+      assert.deepEqual(migrateRole("draft"), { role: "claim" });
+      assert.deepEqual(migrateRole("spine"), { role: "claim" });
+      assert.deepEqual(migrateRole("frameless-title"), { role: "claim", display: "frameless-title" });
+      assert.deepEqual(migrateRole("decision"), { role: "decision" });
+      assert.deepEqual(migrateRole("action"), { role: "action" });
+      assert.deepEqual(migrateRole("stack"), { container: "folder" });
+      assert.deepEqual(migrateRole("unknown-role"), { role: "claim" });
+      assert.equal(LEGACY_ROLE_MAP.anchor, "problem");
+      assert.equal(LEGACY_ROLE_MAP.fact, "material");
+      assert.equal(LEGACY_ROLE_MAP.evidence, "material");
+      assert.equal(LEGACY_ROLE_MAP["frameless-media"], "material");
+      assert.equal(LEGACY_ROLE_MAP["frameless-title"], "claim");
+      for (const role of ["problem", "material", "claim", "decision", "action"]) {
+        assert.deepEqual(migrateRole(role), { role }, `规范角色 ${role} 不该被改写`);
+      }
+      assert.equal(normalizePermissionMode("open"), "auto");
+      assert.equal(normalizePermissionMode("smart_guard"), "confirm");
+      assert.equal(normalizePermissionMode("step_intercept"), "confirm");
+      assert.equal(normalizePermissionMode("auto"), "auto");
+      assert.equal(normalizePermissionMode("confirm"), "confirm");
+      assert.equal(normalizePermissionMode(undefined), "confirm");
+      assert.equal(normalizePermissionMode("whatever"), "confirm");
+      assert.equal(cardFlagOf("action"), "行动");
+      assert.equal(cardFlagOf("decision"), "待定");
+      assert.equal(cardFlagOf("decision", "locked"), "已拍板");
+      assert.equal(cardFlagOf("material"), "材料");
+      assert.equal(cardFlagOf("claim"), "");
+      ok("ROLES 固定 5 个、PERMISSION_MODES 固定两档、旧角色与旧权限纯函数映射逐项对齐");
+
+      // 43.2 旧画布全量读入迁移：坐标 / 尺寸 / 正文 / 颜色 / 成员 / 附件 / 锁定态零丢失，extensions 保留。
+      const oldCanvas43 = {
+        nodes: [
+          { id: "old-problem", type: "text", x: 24, y: 32, width: 380, height: 180, color: "#BC5215", text: "### 旧版问题卡\n\n- 写清谁卡住、卡在什么现象" },
+          { id: "old-ft", type: "text", x: 460, y: 40, width: 420, height: 80, color: "#24837B", text: "### 无框标题正文" },
+          { id: "old-fm", type: "text", x: 900, y: 60, width: 320, height: 220, text: '<svg viewBox="0 0 120 80"><rect x="4" y="4" width="112" height="72" fill="none" stroke="#333"/></svg>' },
+          { id: "old-folder", type: "text", x: 460, y: 40, width: 420, height: 220, text: "旧文件夹" },
+          { id: "old-fact", type: "text", x: 24, y: 260, width: 300, height: 140, color: "#66800B", text: "### 一条事实\n\n- 锁住的材料" },
+          { id: "old-evidence", type: "text", x: 360, y: 260, width: 300, height: 120, text: "### 一条证据" },
+          { id: "old-draft", type: "text", x: 24, y: 440, width: 300, height: 120, text: "### AI 草稿" },
+          { id: "old-spine", type: "text", x: 360, y: 420, width: 300, height: 140, text: "### 主干步骤" },
+          { id: "old-card", type: "text", x: 700, y: 440, width: 300, height: 120, color: "#205EA6", text: "### 普通判断卡" },
+          { id: "old-decision", type: "text", x: 1040, y: 440, width: 300, height: 140, color: "#BC5215", text: "### 已拍板取舍" },
+          { id: "old-action", type: "text", x: 1040, y: 620, width: 300, height: 120, text: "### 下一步验收动作" },
+          { id: "old-file", type: "file", x: 24, y: 620, width: 300, height: 100, file: "assets/证据.md", subpath: "#一" },
+        ],
+        edges: [
+          { id: "e-old", fromNode: "old-problem", toNode: "old-fact", fromSide: "right", toSide: "left", toEnd: "arrow", color: "#BC5215", label: "起点" },
+        ],
+      };
+      const oldExt43 = {
+        owner: "problem-harness",
+        enabled: true,
+        nested: { depth: 2, tags: ["甲", "乙"], rule: { id: "ext-rule-1" } },
+      };
+      const oldMeta43 = {
+        version: 1,
+        permissionMode: "open",
+        nodesMeta: {
+          "old-problem": { role: "anchor", locked: false, archiveTier: "half", origin: { kind: "human", ref: "旧版问题卡" } },
+          "old-ft": { role: "frameless-title", title: "无框标题", locked: false, stackId: "old-folder", stackOrder: 0, originPos: { x: 460, y: 40, width: 420, height: 80 } },
+          "old-fm": { role: "frameless-media", stackId: "old-folder", stackOrder: 1, originPos: { x: 900, y: 60, width: 320, height: 220 } },
+          "old-folder": { role: "stack", stackTitle: "旧文件夹", collapsed: false, memberIds: ["old-ft", "old-fm"], fanLayout: "list", packedFromGroup: true },
+          "old-fact": { role: "fact", locked: true, archiveTier: "half", verifiedAt: "2026-01-02T03:04:05.000Z" },
+          "old-evidence": { role: "evidence" },
+          "old-draft": { role: "draft", origin: { kind: "ai", ref: "ai-draft-43" } },
+          "old-spine": { role: "spine", frontierStatus: "frontier", cost: "要花一整晚" },
+          "old-card": { role: "card", stale: true },
+          "old-decision": { role: "decision", cost: "暂时放弃旧版读写路径", frontierStatus: "locked" },
+          "old-action": { role: "action" },
+          "old-file": { role: "evidence", title: "证据附件" },
+        },
+        edgesMeta: { "e-old": { route: "curve", semantic: "support", strength: "dashed" } },
+        proposals: [],
+        pendingOps: [],
+        annotations: [{ id: "ann-old", color: "#BC5215", width: 2, opacity: 1, tool: "pen", stackId: "old-folder", points: [[470, 60], [500, 90]] }],
+        extensions: {
+          "custom-ext": oldExt43,
+          "empty-ext": {},
+          "bad-array": [1, 2],
+          "bad-null": null,
+          "bad-text": "no",
+          "bad-number": 7,
+        },
+      };
+      const oldCanvasJson43 = JSON.stringify(oldCanvas43);
+      const migrated43 = reconcileMeta(oldCanvas43, oldMeta43);
+      assert.equal(JSON.stringify(oldCanvas43), oldCanvasJson43, "reconcileMeta 改动了原始画布对象");
+      assert.equal(migrated43.version, 2, "迁移后版本号不是 2");
+      assert.equal(migrated43.permissionMode, "auto", "旧 open 没迁成 auto");
+      assert.deepEqual(migrated43.nodesMeta["old-problem"], {
+        role: "problem", locked: false, archiveTier: "half", origin: { kind: "human", ref: "旧版问题卡" },
+      }, "问题卡迁移丢了字段");
+      assert.deepEqual(migrated43.nodesMeta["old-ft"], {
+        role: "claim", display: "frameless-title", title: "无框标题", locked: false,
+        stackId: "old-folder", stackOrder: 0, originPos: { x: 460, y: 40, width: 420, height: 80 },
+      }, "无框标题迁移丢了字段");
+      assert.deepEqual(migrated43.nodesMeta["old-fm"], {
+        role: "material", display: "frameless-media",
+        stackId: "old-folder", stackOrder: 1, originPos: { x: 900, y: 60, width: 320, height: 220 },
+      }, "无框媒体迁移丢了字段");
+      assert.deepEqual(migrated43.nodesMeta["old-folder"], {
+        container: "folder", stackTitle: "旧文件夹", collapsed: false,
+        memberIds: ["old-ft", "old-fm"], fanLayout: "list", packedFromGroup: true,
+      }, "文件夹容器迁移丢了字段");
+      assert.equal(isStackEntry(migrated43, "old-folder"), true, "迁移后的旧文件夹没被 isStackEntry 认出");
+      assert.deepEqual(migrated43.nodesMeta["old-fact"], {
+        role: "material", locked: true, archiveTier: "half", verifiedAt: "2026-01-02T03:04:05.000Z",
+      }, "事实卡迁移丢了锁定态或旧 archiveTier");
+      assert.equal(migrated43.nodesMeta["old-evidence"].role, "material", "evidence 没迁成 material");
+      assert.deepEqual(migrated43.nodesMeta["old-draft"], { role: "claim", origin: { kind: "ai", ref: "ai-draft-43" } }, "AI 草稿可修订来源丢了");
+      assert.deepEqual(migrated43.nodesMeta["old-spine"], { role: "claim", frontierStatus: "frontier", cost: "要花一整晚" }, "主干卡迁移丢了状态或代价");
+      assert.deepEqual(migrated43.nodesMeta["old-card"], { role: "claim", stale: true }, "普通卡迁移丢了字段");
+      assert.deepEqual(migrated43.nodesMeta["old-decision"], { role: "decision", cost: "暂时放弃旧版读写路径", frontierStatus: "locked" }, "决策卡迁移丢了代价或状态");
+      assert.equal(migrated43.nodesMeta["old-action"].role, "action", "action 角色没保留");
+      assert.deepEqual(migrated43.nodesMeta["old-file"], { role: "material", title: "证据附件" }, "附件卡迁移丢了标题");
+      assert.deepEqual(migrated43.edgesMeta["e-old"], { route: "curve", semantic: "support", strength: "dashed" }, "连线元数据迁移丢了字段");
+      assert.equal(migrated43.annotations.length, 1, "笔画迁移丢了");
+      assert.equal(migrated43.annotations[0].tool, "pen", "笔画工具丢了");
+      assert.equal(migrated43.annotations[0].stackId, "old-folder", "笔画归属文件夹丢了");
+      assert.deepEqual(migrated43.annotations[0].points, [[470, 60], [500, 90]], "笔画点列被改坏");
+      assert.deepEqual(migrated43.extensions, { "custom-ext": oldExt43, "empty-ext": {} }, "extensions 没按纯对象原样保留或坏值没清掉");
+      const migratedJson43 = JSON.stringify(migrated43);
+      for (const oldRole of ["anchor", "fact", "evidence", "frameless-title", "frameless-media", "card", "draft", "spine", "stack"]) {
+        assert.equal(migratedJson43.includes(`"role":"${oldRole}"`), false, `迁移结果仍残留旧角色 ${oldRole}`);
+      }
+      for (const [oldMode, expectedMode] of [
+        ["open", "auto"], ["smart_guard", "confirm"], ["step_intercept", "confirm"],
+        ["auto", "auto"], ["confirm", "confirm"], [undefined, "confirm"], ["illegal", "confirm"],
+      ]) {
+        const variant43 = { ...oldMeta43, permissionMode: oldMode };
+        if (oldMode === undefined) delete variant43.permissionMode;
+        assert.equal(reconcileMeta(oldCanvas43, variant43).permissionMode, expectedMode, `旧权限 ${oldMode} 迁移不对`);
+      }
+      const badExtOnly43 = reconcileMeta(oldCanvas43, { ...oldMeta43, extensions: { "bad-array": [1], "bad-null": null, "bad-text": "x" } });
+      assert.equal("extensions" in badExtOnly43, false, "没有合法扩展时不该凭空写 extensions");
+      const noExt43 = reconcileMeta(oldCanvas43, { nodesMeta: oldMeta43.nodesMeta });
+      assert.equal("extensions" in noExt43, false, "缺省 extensions 时不该凭空写字段");
+
+      // UI 模型对旧角色的读入兼容与 5 角色可观察行为。
+      const flow43 = toFlowNodes(oldCanvas43, migrated43);
+      const flowById43 = new Map(flow43.map((item) => [item.id, item]));
+      assert.equal(flowById43.get("old-problem").data.role, "problem", "UI 流节点没认出问题卡");
+      assert.equal(flowById43.get("old-ft").data.role, "claim", "UI 流节点没迁出无框标题角色");
+      assert.equal(flowById43.get("old-ft").data.display, "frameless-title", "无框标题的 display 没带到界面");
+      assert.equal(flowById43.get("old-fm").type, "blueprint", "无框媒体没被蓝图判定认出");
+      assert.equal(flowById43.get("old-fm").data.role, "material", "无框媒体角色不是 material");
+      assert.equal(flowById43.get("old-fm").data.display, "frameless-media", "无框媒体的 display 没保留");
+      assert.equal(flowById43.get("old-folder").type, "stack", "旧文件夹没被渲染成文件夹");
+      assert.equal(flowById43.get("old-folder").data.stackTitle, "旧文件夹", "文件夹标题丢了");
+      assert.equal(flowById43.get("old-action").data.role, "action", "行动角色没带到界面");
+      assert.equal(flowById43.get("old-decision").data.role, "decision", "决策角色没带到界面");
+      assert.equal(flowById43.get("old-file").data.role, "material", "附件卡角色不是 material");
+      assert.equal(roleOf({ role: "anchor" }), "problem", "roleOf 没兼容旧 anchor");
+      assert.equal(roleOf({ role: "frameless-title" }), "claim", "roleOf 没迁移无框标题");
+      assert.equal(displayOf({ role: "frameless-title" }), "frameless-title", "displayOf 没认出旧无框标题");
+      assert.equal(displayOf({ role: "frameless-media" }), "frameless-media", "displayOf 没认出旧无框媒体");
+      assert.equal(displayOf({ role: "problem" }), "", "规范角色不该凭空带 display");
+      ok("旧画布 12 张卡全量迁移零丢失：旧角色清零、无框形态进 display、stack 成 container: folder、archiveTier 只读保留、未知 extensions 原样带着");
+
+      // 43.3 MCP 端到端：磁盘旧文件读入 → canvas_state 用 problem → 写回不再写旧名 → 未知扩展不丢。
+      const legacyRel43 = "编排/43-旧画布.canvas";
+      const legacyAbs43 = path.join(root, "编排", "43-旧画布.canvas");
+      const legacyMetaAbs43 = `${legacyAbs43}.meta.json`;
+      await fs.mkdir(path.dirname(legacyAbs43), { recursive: true });
+      await fs.writeFile(legacyAbs43, `${JSON.stringify(oldCanvas43, null, 2)}\n`, "utf8");
+      await fs.writeFile(legacyMetaAbs43, `${JSON.stringify(oldMeta43, null, 2)}\n`, "utf8");
+      const stateBefore43 = (await client.callTool({ name: "canvas_state", arguments: { canvasPath: legacyRel43 } })).structuredContent;
+      assert.equal(stateBefore43.permissionMode, "auto", "canvas_state 权限没迁成 auto");
+      assert.deepEqual(stateBefore43.problems, ["old-problem"], "canvas_state.problems 没找出旧 anchor");
+      assert.deepEqual(stateBefore43.anchors, stateBefore43.problems, "anchors 兼容别名与 problems 不同源");
+      assert.deepEqual([...stateBefore43.claims].sort(), ["old-card", "old-draft", "old-ft", "old-spine"], "canvas_state.claims 不对");
+      assert.deepEqual(stateBefore43.spine, stateBefore43.claims, "spine 兼容别名与 claims 不同源");
+      assert.ok(stateBefore43.frontier.some((item) => item.id === "old-spine"), "canvas_state.frontier 丢了待定前沿");
+      assert.equal(stateBefore43.budget.maxCards, 24);
+      assert.equal(stateBefore43.budget.maxConclusions, 12);
+      assert.equal(stateBefore43.budget.maxCharsPerCard, 800);
+
+      const legacyWrite43 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: legacyRel43,
+          actor: "human",
+          appToken: APP_TOKEN,
+          ops: [{ op: "setPermission", mode: "auto" }],
+        },
+      });
+      assert.equal(legacyWrite43.isError, undefined, `旧画布写回失败：${JSON.stringify(legacyWrite43)}`);
+      const legacyCanvasDisk43 = await readJson(legacyAbs43);
+      assert.deepEqual(legacyCanvasDisk43.nodes, oldCanvas43.nodes, "写回后节点坐标 / 尺寸 / 正文 / 颜色 / 附件被改坏");
+      assert.deepEqual(legacyCanvasDisk43.edges, oldCanvas43.edges, "写回后连线被改坏");
+      const legacyMetaDisk43 = await readJson(legacyMetaAbs43);
+      assert.equal(legacyMetaDisk43.version, 2, "写回元数据版本不对");
+      assert.equal(legacyMetaDisk43.permissionMode, "auto", "写回元数据权限不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-problem"].role, "problem", "写回问题卡没落 problem");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-problem"].locked, false, "写回问题卡锁定态丢了");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-problem"].archiveTier, "half", "写回问题卡旧 archiveTier 丢了");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-ft"].role, "claim", "写回无框标题角色不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-ft"].display, "frameless-title", "写回无框标题 display 丢了");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-ft"].title, "无框标题", "写回无框标题丢了");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-fm"].role, "material", "写回无框媒体角色不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-fm"].display, "frameless-media", "写回无框媒体 display 丢了");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-folder"].container, "folder", "写回文件夹没落 container: folder");
+      assert.equal("role" in legacyMetaDisk43.nodesMeta["old-folder"], false, "写回文件夹仍写 role");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-folder"].stackTitle, "旧文件夹", "写回丢了文件夹标题");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-folder"].collapsed, false, "写回丢了文件夹展开态");
+      assert.deepEqual(legacyMetaDisk43.nodesMeta["old-folder"].memberIds, ["old-ft", "old-fm"], "写回丢了成员表");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-folder"].fanLayout, "list", "写回丢了排布");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-folder"].packedFromGroup, true, "写回丢了分组来源标记");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-fact"].locked, true, "写回丢了锁定态");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-fact"].role, "material", "写回事实卡角色不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-fact"].archiveTier, "half", "写回事实卡 archiveTier 丢了");
+      assert.deepEqual(legacyMetaDisk43.nodesMeta["old-draft"].origin, { kind: "ai", ref: "ai-draft-43" }, "写回丢了 AI 草稿来源");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-decision"].role, "decision", "写回决策角色不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-decision"].cost, "暂时放弃旧版读写路径", "写回丢了决策代价");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-decision"].frontierStatus, "locked", "写回丢了决策状态");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-action"].role, "action", "写回行动角色不对");
+      assert.equal(legacyMetaDisk43.nodesMeta["old-file"].title, "证据附件", "写回丢了附件卡标题");
+      assert.deepEqual(legacyMetaDisk43.edgesMeta["e-old"], { route: "curve", semantic: "support", strength: "dashed" }, "写回丢了连线元数据");
+      assert.deepEqual(legacyMetaDisk43.annotations[0].points, [[470, 60], [500, 90]], "写回丢了笔画点列");
+      assert.deepEqual(legacyMetaDisk43.extensions, { "custom-ext": oldExt43, "empty-ext": {} }, "写回丢了未知 extensions 或带进了坏值");
+      const legacyMetaText43 = JSON.stringify(legacyMetaDisk43);
+      for (const oldRole of ["anchor", "fact", "evidence", "frameless-title", "frameless-media", "card", "draft", "spine", "stack"]) {
+        assert.equal(legacyMetaText43.includes(`"role":"${oldRole}"`), false, `写回后磁盘仍出现旧角色 ${oldRole}`);
+      }
+
+      const legacyCanvasBeforeRobot43 = await fs.readFile(legacyAbs43, "utf8");
+      const robotProblem43 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: legacyRel43, ops: [{ op: "updateCard", nodeId: "old-problem", text: "机器人想改问题卡" }] },
+      });
+      assert.equal(robotProblem43.isError, true, "机器人改旧 anchor 迁来的问题卡没被拒");
+      assert.ok(String(robotProblem43.content[0].text).includes("问题卡"), "问题卡保护提示没点名");
+      assert.equal(await fs.readFile(legacyAbs43, "utf8"), legacyCanvasBeforeRobot43, "问题卡被拒后磁盘仍被改");
+      const stateAfter43 = (await client.callTool({ name: "canvas_state", arguments: { canvasPath: legacyRel43 } })).structuredContent;
+      assert.deepEqual(stateAfter43.problems, ["old-problem"], "写回后 canvas_state.problems 变了");
+      assert.deepEqual(stateAfter43.anchors, stateAfter43.problems, "写回后 anchors 与 problems 不同源");
+      ok("MCP 端到端：旧文件读入迁 problem / 写回零旧名 / 未知扩展与附件零丢失 / 机器人改问题卡被拒");
+
+      // 43.4 judgeWrite 纯函数：auto 放行普通卡、confirm 拦人类旧卡、问题卡与锁卡任何档都拦。
+      const judgeMeta43 = {
+        nodesMeta: {
+          "j-problem": { role: "problem" },
+          "j-human": { role: "claim", locked: false },
+          "j-ai": { role: "claim", origin: { kind: "ai", ref: "self-draft" } },
+          "j-ai-edited": { role: "claim", origin: { kind: "ai", ref: "self-draft" }, humanEdited: true },
+          "j-locked": { role: "action", locked: true },
+          "j-legacy-card": { role: "card" },
+        },
+      };
+      const judgeExisting43 = new Set(Object.keys(judgeMeta43.nodesMeta));
+      const autoJudge43 = judgeWrite({
+        actor: "ai", mode: "auto", targetIds: ["j-problem", "j-human", "j-ai", "j-locked"], existingIds: judgeExisting43, nodesMeta: judgeMeta43.nodesMeta,
+      });
+      assert.deepEqual(autoJudge43.problemBlocked, ["j-problem"], "auto 下问题卡应进 problemBlocked");
+      assert.deepEqual(autoJudge43.lockedIds, ["j-locked"], "auto 下锁卡应进 lockedIds");
+      assert.deepEqual(autoJudge43.confirmBlocked, [], "auto 下普通卡不该被需确认拦截");
+      const confirmJudge43 = judgeWrite({
+        actor: "ai", mode: "confirm", targetIds: ["j-problem", "j-human", "j-ai", "j-ai-edited", "j-legacy-card"], existingIds: judgeExisting43, nodesMeta: judgeMeta43.nodesMeta,
+      });
+      assert.deepEqual(confirmJudge43.problemBlocked, ["j-problem"], "confirm 下问题卡应进 problemBlocked");
+      assert.ok(confirmJudge43.confirmBlocked.includes("j-human"), "confirm 下人类卡没进需确认拦阻");
+      assert.ok(confirmJudge43.confirmBlocked.includes("j-ai-edited"), "confirm 下人类改过的 AI 卡没进需确认拦阻");
+      assert.ok(confirmJudge43.confirmBlocked.includes("j-legacy-card"), "confirm 下旧 card 角色没按需确认拦阻");
+      assert.equal(confirmJudge43.confirmBlocked.includes("j-ai"), false, "confirm 下 AI 自建未锁未人改草稿被误拦");
+      const defaultJudge43 = judgeWrite({ actor: "ai", mode: undefined, targetIds: ["j-human"], existingIds: judgeExisting43, nodesMeta: judgeMeta43.nodesMeta });
+      assert.deepEqual(defaultJudge43.confirmBlocked, ["j-human"], "缺省权限没按安全档 confirm 拦阻");
+      const humanJudge43 = judgeWrite({
+        actor: "human", mode: "confirm", targetIds: ["j-problem", "j-human", "j-locked"], existingIds: judgeExisting43, nodesMeta: judgeMeta43.nodesMeta,
+      });
+      assert.deepEqual(humanJudge43.problemBlocked, [], "人类改问题卡不该被 problemBlocked 拦");
+      assert.deepEqual(humanJudge43.confirmBlocked, [], "人类通道不该有需确认拦阻");
+      assert.deepEqual(humanJudge43.lockedIds, ["j-locked"], "锁卡对人类也应报锁定");
+      ok("judgeWrite 纯函数：auto 放行非锁非问题卡；confirm 拦人类卡与人类改过卡；AI 自建草稿可修订；人类不受问题卡拦截");
+
+      // 43.5 界面静态判定与术语表落档。
+      const uiDirV01 = path.join(HERE, "..", "src", "ui");
+      const appV01 = await fs.readFile(path.join(uiDirV01, "App.jsx"), "utf8");
+      const chromeV01 = await fs.readFile(path.join(uiDirV01, "Chrome.jsx"), "utf8");
+      const cardV01 = await fs.readFile(path.join(uiDirV01, "CardNode.jsx"), "utf8");
+      const labelsV01 = await fs.readFile(path.join(uiDirV01, "labels.js"), "utf8");
+      const serverV01 = await fs.readFile(SERVER, "utf8");
+      assert.ok(appV01.includes('entry.role === "problem"') && appV01.includes('data.role === "problem"'), "App 的问题卡判定没有统一读 problem");
+      assert.equal(appV01.includes('role: "anchor"'), false, "App 写路径仍写 role: anchor");
+      assert.ok(chromeV01.includes('className="problem-tag"'), "顶栏问题卡标签类名没改 problem");
+      assert.ok(cardV01.includes("问题卡") && cardV01.includes("起点保护"), "卡片文案没统一成问题卡与起点保护");
+      assert.ok(labelsV01.includes('auto: "自动"') && labelsV01.includes('confirm: "需确认"'), "权限文案不是自动 / 需确认两档");
+      assert.equal(labelsV01.includes("smart_guard") || labelsV01.includes("step_intercept") || labelsV01.includes("open:"), false, "labels 仍残留旧三档权限");
+      for (const [name, source] of [["App.jsx", appV01], ["Chrome.jsx", chromeV01], ["CardNode.jsx", cardV01], ["labels.js", labelsV01], ["server.mjs", serverV01]]) {
+        for (const staleTerm of ["问题锚点", "三档权限", "半折抽屉", "沉浸纸面"]) {
+          assert.equal(source.includes(staleTerm), false, `${name} 仍出现旧术语 ${staleTerm}`);
+        }
+      }
+      const v01Doc43 = await fs.readFile(path.join(HERE, "..", "..", "docs", "v1-glossary-and-roles.md"), "utf8");
+      for (const token of ["problem", "material", "claim", "decision", "action", "container: \"folder\"", "auto", "confirm", "extensions", "Folder", "Stack", "Frame", "archiveTier"]) {
+        assert.ok(v01Doc43.includes(token), `术语与角色文档缺 ${token}`);
+      }
+      ok("界面判定与文案统一用 problem / 两档权限；旧术语在 UI 与服务端清零；5 角色行为矩阵与迁移表已落档");
+    }
+
+    // ===== 44. V10 动效与交互反馈基线 =====
+    {
+      // 44.1 motion-follow 纯函数：30ms 附近显著跟随、单调无过冲、长时收敛、减动效瞬时、帧率无关。
+      assert.equal(followAlpha(0, 30), 0, "dt=0 时不应移动");
+      assert.ok(Math.abs(followAlpha(30, 30) - (1 - Math.exp(-1))) < 1e-12, "30ms 单步系数不等于一阶指数滞后");
+      const at30 = stepFollow({ x: 0, y: 0 }, { x: 100, y: -50 }, 30, { lagMs: 30 });
+      assert.ok(at30.x > 60 && at30.x < 100, "30ms 附近应显著跟随且不能越过目标（x）");
+      assert.ok(at30.y < -30 && at30.y > -50, "30ms 附近应显著跟随且不能越过目标（y）");
+
+      let pureState = { x: 0, y: 0 };
+      let prevX = 0;
+      let prevY = 0;
+      for (let frame = 0; frame < 90; frame += 1) {
+        pureState = stepFollow(pureState, { x: 100, y: -50 }, 1000 / 60, { lagMs: 30 });
+        assert.ok(pureState.x >= prevX && pureState.x <= 100, "x 应单调逼近目标且不过冲");
+        assert.ok(pureState.y <= prevY && pureState.y >= -50, "y 应单调逼近目标且不过冲");
+        prevX = pureState.x;
+        prevY = pureState.y;
+      }
+      assert.ok(Math.abs(pureState.x - 100) < 0.1 && Math.abs(pureState.y + 50) < 0.1, "足够时间后误差应小于 0.1px");
+
+      const reducedStep = stepFollow({ x: 12, y: -4 }, { x: 88, y: 26 }, 0, { lagMs: 30, reducedMotion: true });
+      assert.deepEqual(reducedStep, { x: 88, y: 26 }, "reducedMotion 应瞬时吸附到目标");
+
+      function simulateFrames(fps) {
+        const dt = 1000 / fps;
+        const frames = Math.round(500 / dt);
+        let state = { x: 0, y: 0 };
+        for (let i = 0; i < frames; i += 1) state = stepFollow(state, { x: 100, y: -50 }, dt, { lagMs: 30 });
+        return state;
+      }
+      const at60 = simulateFrames(60);
+      const at120 = simulateFrames(120);
+      assert.ok(Math.abs(at60.x - at120.x) < 0.01 && Math.abs(at60.y - at120.y) < 0.01, "60fps 与 120fps 收敛轨迹应一致");
+      assert.ok(Math.abs(at60.x - 100) < 0.1 && Math.abs(at120.x - 100) < 0.1, "两种帧率都应收敛到目标误差 < 0.1px");
+      ok("V10 motion-follow 纯函数：30ms 显著跟随、单调无过冲、收敛误差 < 0.1px、减动效瞬时、60/120fps 一致");
+    }
+
+    {
+      // 44.2 rAF 控制器：注入假时钟，不触碰 DOM；回调只给 { x, y } 数值，减动效不发帧。
+      let clock = 0;
+      let nextRafId = 1;
+      const frames = new Map();
+      const raf = (cb) => {
+        const id = nextRafId;
+        nextRafId += 1;
+        frames.set(id, cb);
+        return id;
+      };
+      const cancelRaf = (id) => frames.delete(id);
+      const updates = [];
+      const follower = createRafFollower({
+        onUpdate: (point) => updates.push(point),
+        lagMs: 30,
+        initial: { x: 0, y: 0 },
+        target: { x: 0, y: 0 },
+        raf,
+        cancelRaf,
+        now: () => clock,
+      });
+      follower.setTarget({ x: 100, y: -50 });
+      assert.equal(frames.size, 1, "设置目标后应只排一帧 rAF");
+      let tickCount = 0;
+      while (frames.size && tickCount < 200) {
+        clock += 1000 / 60;
+        const entry = frames.entries().next().value;
+        frames.delete(entry[0]);
+        entry[1](clock);
+        tickCount += 1;
+      }
+      assert.ok(tickCount > 3 && tickCount < 80, "跟随应在有限帧内自然收口，不靠超时定时器");
+      assert.ok(updates.length > 3, "过程中应持续回调数值");
+      for (const point of updates) {
+        assert.deepEqual(Object.keys(point).sort(), ["x", "y"], "控制器回调只能传 { x, y } 数值对象");
+        assert.equal(typeof point.x, "number", "x 必须是数值");
+        assert.equal(typeof point.y, "number", "y 必须是数值");
+      }
+      const settled = follower.getState();
+      assert.deepEqual(settled, { x: 100, y: -50 }, "控制器最终应精确吸附目标");
+      assert.equal(follower.isActive(), false, "收口后控制器应停止排帧");
+
+      let reducedRafCalls = 0;
+      const reducedUpdates = [];
+      const reducedFollower = createRafFollower({
+        onUpdate: (point) => reducedUpdates.push(point),
+        reducedMotion: true,
+        initial: { x: 0, y: 0 },
+        target: { x: 0, y: 0 },
+        raf: () => { reducedRafCalls += 1; return 1; },
+        cancelRaf: () => {},
+        now: () => clock,
+      });
+      reducedFollower.setTarget({ x: 42, y: -7 });
+      assert.equal(reducedRafCalls, 0, "减动效时不应请求 rAF 帧");
+      assert.deepEqual(reducedUpdates, [{ x: 42, y: -7 }], "减动效时应立刻回调目标点");
+      assert.deepEqual(reducedFollower.getState(), { x: 42, y: -7 }, "减动效时状态应瞬时到位");
+      ok("V10 rAF 控制器：只排单帧、回调仅 { x, y } 数值、自然收口、减动效零帧瞬时吸附");
+    }
+
+    {
+      // 44.3 静态契约：令牌、时长预算、无 left/width 过渡、hover 媒体查询、相机减动效、吐司节奏、零禁用词与纯白。
+      const appSrc44 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+      const motionSrc44 = await fs.readFile(path.join(HERE, "..", "src", "ui", "motion.js"), "utf8");
+      const followSrc44 = await fs.readFile(path.join(HERE, "..", "src", "core", "motion-follow.js"), "utf8");
+      const vernierSrc44 = await fs.readFile(path.join(HERE, "..", "src", "ui", "VernierRail.jsx"), "utf8");
+      const cssSrc44 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const cssClean44 = cssSrc44.replace(/\/\*[\s\S]*?\*\//g, "");
+
+      for (const token of [
+        "--dur-contact: 90ms;",
+        "--dur-blend: 140ms;",
+        "--dur-ink: 420ms;",
+        "--dur-close: 120ms;",
+        "--dur-capsule: 220ms;",
+        "--dur-toast: 180ms;",
+        "--dur-space: 260ms;",
+      ]) {
+        assert.ok(cssClean44.includes(token), `缺少 V10 动效令牌 ${token}`);
+      }
+      assert.ok(/--ease-viscous:\s*cubic-bezier\(\.22,\s*\.9,\s*\.32,\s*1\);/.test(cssClean44), "缺少 --ease-viscous 令牌");
+      assert.ok(/--ease-exit:\s*cubic-bezier\(\.4,\s*0,\s*1,\s*1\);/.test(cssClean44), "缺少 --ease-exit 令牌");
+      assert.ok(/--ease-drawer:\s*cubic-bezier\(/.test(cssClean44), "缺少 --ease-drawer 令牌");
+      for (const tokenName of ["--dur-contact", "--dur-blend", "--dur-ink", "--dur-close", "--dur-capsule", "--dur-toast", "--dur-space", "--ease-viscous", "--ease-exit", "--ease-drawer"]) {
+        assert.ok(cssClean44.includes(`var(${tokenName})`), `令牌 ${tokenName} 定义后未被复用`);
+      }
+
+      assert.equal((cssClean44.match(/\b420ms\b/g) || []).length, 1, "裸写 420ms 只能出现在 --dur-ink 令牌定义里");
+      const withoutInkDef44 = cssClean44.replace(/--dur-ink:\s*420ms;/, "--dur-ink: <token>;");
+      assert.equal(/\b(?:340|360|420)ms\b/.test(withoutInkDef44), false, "styles.css 仍残留超预算的 340/360/420ms 裸写");
+      const overBudgetMs44 = [...withoutInkDef44.matchAll(/\b(\d+(?:\.\d+)?)ms\b/g)].map((match) => Number(match[1])).filter((value) => value > 300);
+      assert.deepEqual(overBudgetMs44, [], `常规动效仍有超过 300ms 的裸写时长：${overBudgetMs44.join(", ")}`);
+      assert.ok(/::view-transition-new\(root\)\s*\{[^}]*animation:\s*vt-theme-reveal\s+var\(--dur-ink\)/.test(cssClean44), "vt-theme-reveal 未引用 var(--dur-ink)");
+
+      const transitions44 = cssClean44.match(/transition\s*:[^;]+;/g) || [];
+      assert.ok(transitions44.length > 20, "styles.css 过渡声明数量异常");
+      for (const decl of transitions44) {
+        assert.equal(/\b(left|width)\b/.test(decl), false, `仍有触发重排的几何过渡：${decl.replace(/\s+/g, " ")}`);
+      }
+
+      const gap44 = stepFollow({ x: 0, y: 0 }, { x: 100, y: 0 }, 500, { lagMs: 30 });
+      assert.ok(Math.abs(gap44.x - 100) < 0.1, "单步长间隔也应保持指数收敛");
+      const fineHover44 = "@media (hover: hover) and (pointer: fine)";
+      const hoverSelectorCount44 = (cssClean44.match(/:hover\b/g) || []).length;
+      assert.ok(hoverSelectorCount44 > 30, "hover 选择器数量异常，可能被误删");
+      const fineHoverBlocks44 = (cssClean44.match(/@media \(hover: hover\) and \(pointer: fine\)/g) || []).length;
+      assert.ok(fineHoverBlocks44 > 0, "缺少 hover 能力媒体查询");
+      const hoverStack44 = [];
+      let hoverOutside44 = "";
+      for (const line of cssClean44.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed.includes(":hover") && !hoverStack44.some(Boolean)) hoverOutside44 = trimmed;
+        for (const ch of line) {
+          if (ch === "{") hoverStack44.push(trimmed.startsWith(fineHover44));
+          else if (ch === "}") hoverStack44.pop();
+        }
+      }
+      assert.equal(hoverOutside44, "", `:hover 规则没有包进 hover 能力媒体查询：${hoverOutside44}`);
+      assert.equal(hoverStack44.length, 0, "styles.css 花括号不平衡");
+
+      assert.ok(/:active:not\(:disabled\)\s*\{\s*transform:\s*scale\(\.97\);/.test(cssClean44), "缺少 :active 按压缩放");
+      assert.ok(/var\(--dur-blend\)/.test(cssClean44), "按压过渡没有引用 var(--dur-blend)");
+      assert.ok(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/.test(cssClean44), "缺少清晰的 :focus-visible 焦点环");
+      assert.ok(cssClean44.includes("animation: toast-in var(--dur-toast) var(--ease-viscous)"), "toast 进入未使用 var(--dur-toast)");
+      assert.ok(cssClean44.includes("animation: toast-out var(--dur-close) var(--ease-exit)"), "toast 退出未使用 var(--dur-close) / var(--ease-exit)");
+      assert.ok(cssClean44.includes("translate(-50%, 8px)") && cssClean44.includes("translate(-50%, 0)"), "toast 应从同一底边进出");
+      assert.ok(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\*,\s*\*::before,\s*\*::after/.test(cssClean44), "缺少全局 prefers-reduced-motion 兜底");
+
+      assert.ok(motionSrc44.includes('window.matchMedia("(prefers-reduced-motion: reduce)")'), "motionDuration 未读取 prefers-reduced-motion");
+      assert.ok(appSrc44.includes('from "./motion.js"') && appSrc44.includes("motionDuration("), "App 相机未统一走 motionDuration");
+      const cameraDurationExprs44 = [...appSrc44.matchAll(/duration:\s*([^,\n}]+)/g)].map((match) => match[1].trim());
+      assert.ok(cameraDurationExprs44.length >= 10, "相机 duration 调用数量异常");
+      for (const expr of cameraDurationExprs44) {
+        assert.ok(expr === "motionDuration(0)" || expr === "motionDuration(220)" || expr === "motionDuration(260)", `相机 duration 未使用统一减动效包装或超出预算：${expr}`);
+      }
+      assert.equal(/duration:\s*\d+/.test(appSrc44), false, "JS 相机仍有手抄数字时长");
+      const fitAllBody44 = (appSrc44.match(/function fitAll\(\) \{[\s\S]*?\n  \}/) || [""])[0];
+      const resetZoomBody44 = (appSrc44.match(/function resetZoom\(\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(fitAllBody44.includes("motionDuration(") && !fitAllBody44.includes("setTimeout"), "fitAll 仍靠 setTimeout 硬等动画结束");
+      assert.ok(resetZoomBody44.includes("motionDuration(") && !resetZoomBody44.includes("setTimeout"), "resetZoom 仍靠 setTimeout 硬等动画结束");
+      assert.ok(appSrc44.includes('onAnimationEnd=') && appSrc44.includes('data-leaving='), "toast 退场没有监听 animationend 与退场态");
+      assert.ok(appSrc44.includes("viewportSaveTimer.current = setTimeout(saveViewportNow, 260)"), "视口存盘防抖定时器被误删");
+      assert.ok(vernierSrc44.includes("translate3d(") && vernierSrc44.includes("vernier-cursor-track"), "游标未改用 transform 轨道定位");
+
+      const prevWindow44 = globalThis.window;
+      try {
+        assert.equal(motionDuration(260), 260, "无 window 环境应保留原时长");
+        globalThis.window = { matchMedia: (query) => ({ matches: query.includes("prefers-reduced-motion") }) };
+        assert.equal(motionDuration(260), 0, "减动效环境 motionDuration 必须归零");
+      } finally {
+        if (prevWindow44 === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow44;
+      }
+
+      assert.equal(followSrc44.includes("setTimeout"), false, "motion-follow 不得用 setTimeout 造滞后");
+      assert.equal(/getBoundingClientRect|querySelector|offsetWidth|offsetHeight/.test(followSrc44), false, "motion-follow 循环内不得读取 DOM 布局");
+      const bannedWords44 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhiteRe44 = new RegExp("#(?:f{3}|f{6})(?![0-9a-f])", "i");
+      for (const [name, source] of [
+        ["styles.css", cssSrc44],
+        ["App.jsx", appSrc44],
+        ["VernierRail.jsx", vernierSrc44],
+        ["motion.js", motionSrc44],
+        ["motion-follow.js", followSrc44],
+      ]) {
+        for (const word of bannedWords44) {
+          assert.equal(source.includes(word), false, `${name} 出现禁用词`);
+        }
+        assert.equal(pureWhiteRe44.test(source), false, `${name} 出现纯白颜色值`);
+      }
+      ok("V10 静态契约：令牌齐全、无 340/360/420 裸写、无 left/width 过渡、hover 全包裹、相机减动效、toast 节奏、零禁用词与纯白");
+    }
+
+    console.log("45) V02：本机独立运行 + 回环 Streamable HTTP MCP");
+    {
+      const { pathToFileURL } = await import("node:url");
+      const { gzipSync } = await import("node:zlib");
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+      const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+      const standaloneSrc45 = await fs.readFile(STANDALONE, "utf8");
+      assert.ok(standaloneSrc45.includes("const DEFAULT_PORT = 8787"), "默认端口不是 8787");
+      assert.ok(standaloneSrc45.includes("XH_MCP_TOKEN"), "缺少 XH_MCP_TOKEN 读取");
+      assert.ok(standaloneSrc45.includes("只允许本机回环访问 MCP 端点"), "缺少 /mcp 非回环 403 守卫");
+
+      const v02Root = await fs.mkdtemp(path.join(os.tmpdir(), "xh-v02-"));
+      const v02Dir = path.join(v02Root, "回环");
+      await fs.mkdir(v02Dir, { recursive: true });
+      const rel = "回环/01-回环.canvas";
+      const canvasAbs = path.join(v02Dir, "01-回环.canvas");
+      const metaAbs = path.join(v02Dir, "01-回环.canvas.meta.json");
+      const seedNodes45 = [
+        { id: "p1", type: "text", x: 40, y: 40, width: 340, height: 160, color: "#BC5215", text: "### 今晚要跑通什么\n\n- 先跑通一条回环" },
+        { id: "c1", type: "text", x: 420, y: 40, width: 300, height: 140, text: "### 判断卡\n\n正文第一行" },
+        { id: "d1", type: "text", x: 420, y: 220, width: 300, height: 130, text: "### 已确认取舍" },
+        { id: "f1", type: "text", x: 40, y: 260, width: 320, height: 150, text: "翻开的文件夹", color: "#6E6A63" },
+        { id: "m1", type: "text", x: 420, y: 400, width: 260, height: 120, text: "### 材料一\n\n普通材料" },
+        { id: "m2", type: "text", x: 720, y: 400, width: 260, height: 120, text: "### 材料二\n\n带颜色和锁", color: "#205EA6" },
+      ];
+      const seedMeta45 = {
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: {
+          p1: { role: "problem" },
+          c1: { role: "claim", title: "自定义判断标题" },
+          d1: { role: "decision" },
+          f1: { role: "claim", container: "folder", stackTitle: "示例文件夹", memberIds: ["m1", "m2"], collapsed: false, fanLayout: "list" },
+          m1: { role: "material", stackId: "f1", stackOrder: 0, originPos: { x: 420, y: 400 } },
+          m2: { role: "material", stackId: "f1", stackOrder: 1, originPos: { x: 720, y: 400 }, locked: true },
+        },
+        edgesMeta: {},
+        extensions: { "problem-harness": { version: 1, mode: "probe" } },
+        annotations: [{ id: "pen-1", color: "#BC5215", width: 2, opacity: 1, tool: "pen", points: [[1, 1], [4, 4]] }],
+        proposals: [],
+      };
+      await fs.writeFile(canvasAbs, JSON.stringify({ nodes: seedNodes45, edges: [] }, null, 2), "utf8");
+      await fs.writeFile(metaAbs, JSON.stringify(seedMeta45, null, 2), "utf8");
+
+      let inst1 = null;
+      let inst2 = null;
+      let mcp1 = null;
+      let mcp2 = null;
+      let tr1 = null;
+      let tr2 = null;
+      try {
+        inst1 = await startStandaloneServer({ root: v02Root, port: 0, host: "127.0.0.1", quiet: true });
+        assert.ok(inst1.mcpUrl && inst1.mcpUrl.endsWith("/mcp"), "startStandaloneServer 没返回以 /mcp 结尾的 mcpUrl");
+        assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(inst1.mcpUrl), `mcpUrl 不是回环地址：${inst1.mcpUrl}`);
+        assert.ok(typeof inst1.mcpToken === "string" && inst1.mcpToken.length >= 32, "mcpToken 缺失或过短");
+        assert.ok(inst1.port > 0, "port: 0 没有分配到真实端口");
+
+        // 401 守门：无 Bearer / 错 Bearer 都不能进，且响应体零令牌泄露。
+        const initBody45 = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "v02-probe", version: "1.0.0" } },
+        });
+        const noAuthRes = await fetch(inst1.mcpUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: initBody45,
+        });
+        assert.equal(noAuthRes.status, 401, "无 Bearer 的 /mcp 不是 401");
+        const noAuthText = await noAuthRes.text();
+        assert.equal(noAuthText.includes(inst1.mcpToken), false, "401 响应泄露了 MCP 令牌");
+        const wrongAuthRes = await fetch(inst1.mcpUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer wrong-token" },
+          body: initBody45,
+        });
+        assert.equal(wrongAuthRes.status, 401, "错 Bearer 的 /mcp 不是 401");
+        assert.equal((await wrongAuthRes.text()).includes(inst1.mcpToken), false, "401 响应泄露了 MCP 令牌");
+
+        // 标准 MCP 客户端（StreamableHTTPClientTransport + Bearer）连上回环端点。
+        mcp1 = new Client({ name: "v02-mcp-client", version: "1.0.0" }, { capabilities: {} });
+        tr1 = new StreamableHTTPClientTransport(new URL(inst1.mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${inst1.mcpToken}` } },
+        });
+        await mcp1.connect(tr1);
+        const listed45 = await mcp1.listTools();
+        assert.equal(listed45.tools.length, inst1.toolCount, "MCP 转发的工具数与唯一子进程不一致");
+        assert.ok(listed45.tools.some((t) => t.name === "canvas_state"), "MCP 工具列表缺 canvas_state");
+        const sixTool45 = listed45.tools.find((t) => t.name === "apply_six_zone_template");
+        assert.ok(sixTool45 && String(sixTool45.description).includes("示例母版，非默认强制流程"), "六分区母版未标明示例母版");
+        for (const name of ["search_canvas", "extension_read", "extension_write"]) {
+          assert.ok(listed45.tools.some((t) => t.name === name), `V03 工具 ${name} 没出现在回环 MCP 工具列表`);
+        }
+
+        const state1Res = await mcp1.callTool({ name: "canvas_state", arguments: { canvasPath: rel } });
+        assert.equal(state1Res.isError, undefined, `MCP canvas_state 失败：${JSON.stringify(state1Res)}`);
+        const sc1 = state1Res.structuredContent;
+        for (const key of ["canvasPath", "mtimeMs", "permissionMode", "problems", "anchors", "frontier", "blockedCount", "claims", "spine", "drawers", "pendingProposals", "pendingOps", "budget", "alerts"]) {
+          assert.ok(Object.prototype.hasOwnProperty.call(sc1, key), `canvas_state 缺旧字段 ${key}`);
+        }
+        assert.deepEqual(sc1.anchors, sc1.problems, "旧 anchors 别名未与 problems 同源");
+        assert.deepEqual(sc1.spine, sc1.claims, "旧 spine 别名未与 claims 同源");
+        assert.equal(sc1.budget.mode, "soft", "canvas_state.budget.mode 不是 soft");
+        assert.equal(sc1.budget.maxCards, 24);
+        assert.equal(sc1.budget.maxConclusions, 12);
+        assert.equal(sc1.budget.maxCharsPerCard, 800);
+        assert.equal(sc1.viewport, null, "未上报视口时应返回 null");
+        assert.ok(Array.isArray(sc1.selection) && sc1.selection.length === 0, "未上报选中态时应返回空数组");
+        assert.ok(Array.isArray(sc1.nodes) && sc1.nodes.length === seedNodes45.length, "canvas_state.nodes 数量不对");
+        for (const item of sc1.nodes) {
+          for (const key of ["id", "title", "x", "y", "w", "h", "role", "locked"]) {
+            assert.ok(Object.prototype.hasOwnProperty.call(item, key), `nodes 项缺字段 ${key}`);
+          }
+        }
+        const nodeP1 = sc1.nodes.find((n) => n.id === "p1");
+        assert.equal(nodeP1.role, "problem");
+        assert.equal(nodeP1.locked, false);
+        assert.ok(nodeP1.title.includes("今晚要跑通什么"), "title 未回退到正文首行摘要");
+        assert.equal(Object.prototype.hasOwnProperty.call(nodeP1, "folderId"), false, "非文件夹成员不该带 folderId");
+        assert.equal(sc1.nodes.find((n) => n.id === "c1").title, "自定义判断标题", "title 未优先取 meta.title");
+        assert.equal(sc1.nodes.find((n) => n.id === "m1").folderId, "f1", "文件夹成员缺 folderId");
+        assert.equal(Object.prototype.hasOwnProperty.call(sc1.nodes.find((n) => n.id === "m1"), "color"), false, "无色节点不该带 color");
+        assert.equal(sc1.nodes.find((n) => n.id === "m2").color, "#205EA6", "非空 color 没带回");
+        assert.equal(sc1.nodes.find((n) => n.id === "m2").locked, true, "locked 状态没带回");
+        assert.equal(sc1.nodes.find((n) => n.id === "f1").role, "folder", "文件夹代表卡 role 不是 folder");
+        assert.deepEqual(sc1.extensions, { "problem-harness": { version: 1, mode: "probe" } }, "extensions 非空时应原样带回");
+        assert.ok(Array.isArray(sc1.alerts) && sc1.alerts.every((a) => a && typeof a.code === "string" && a.severity && typeof a.message === "string"), "alerts 项结构不统一");
+        assert.equal(sc1.alerts.some((a) => a.source === "budget"), false, "小画布不该触发软预算告警");
+
+        // /api/ui-state：缺 appToken 401；带凭证 POST 记录实时视口与选中态，GET 可回读。
+        const viewportPosted = { zoom: 1.25, x: -120, y: 48, w: 1440, h: 900 };
+        const selectionPosted = ["c1", "m1"];
+        const uiNoToken = await fetch(`${inst1.url}api/ui-state`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ canvasPath: rel, viewport: viewportPosted, selection: selectionPosted }),
+        });
+        assert.equal(uiNoToken.status, 401, "缺 appToken 的 /api/ui-state 应 401");
+        const uiPost = await fetch(`${inst1.url}api/ui-state`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": inst1.appToken },
+          body: JSON.stringify({ canvasPath: rel, viewport: viewportPosted, selection: selectionPosted }),
+        });
+        assert.equal(uiPost.status, 200, "合法 /api/ui-state 应 200");
+        const uiPosted = await uiPost.json();
+        assert.equal(uiPosted.ok, true);
+        assert.deepEqual(uiPosted.viewport, viewportPosted);
+        assert.deepEqual(uiPosted.selection, selectionPosted);
+        assert.equal(typeof uiPosted.updatedAt, "string");
+        const uiGet = await fetch(`${inst1.url}api/ui-state?canvasPath=${encodeURIComponent(rel)}`, {
+          headers: { "x-xh-app-token": inst1.appToken },
+        });
+        assert.equal(uiGet.status, 200);
+        const uiGot = await uiGet.json();
+        assert.deepEqual(uiGot.viewport, viewportPosted, "GET /api/ui-state 没回读到刚写入的视口");
+        assert.deepEqual(uiGot.selection, selectionPosted, "GET /api/ui-state 没回读到刚写入的选中态");
+
+        // /mcp 的 canvas_state 必须立即看到实时视口与选中态；/api/tool 同样合并。
+        const stateLiveRes = await mcp1.callTool({ name: "canvas_state", arguments: { canvasPath: rel } });
+        assert.deepEqual(stateLiveRes.structuredContent.viewport, viewportPosted, "MCP canvas_state 没合并实时视口");
+        assert.deepEqual(stateLiveRes.structuredContent.selection, selectionPosted, "MCP canvas_state 没合并实时选中态");
+        assert.ok(String(stateLiveRes.content[0].text).includes("实时视图"), "MCP canvas_state 文本没带实时视图行");
+        const toolLiveRes = await fetch(`${inst1.url}api/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "canvas_state", arguments: { canvasPath: rel } }),
+        });
+        const toolLive = await toolLiveRes.json();
+        assert.deepEqual(toolLive.structuredContent.viewport, viewportPosted, "/api/tool canvas_state 没合并实时视口");
+        assert.deepEqual(toolLive.structuredContent.selection, selectionPosted, "/api/tool canvas_state 没合并实时选中态");
+
+        // 视图态经唯一子进程落进 .meta.json；.canvas 仍是纯官方键。
+        const metaDisk1 = await readJson(metaAbs);
+        assert.deepEqual(metaDisk1.viewport, viewportPosted, "视口没经子进程持久化到 .canvas.meta.json");
+        assert.deepEqual(metaDisk1.selection, selectionPosted, "选中态没经子进程持久化到 .canvas.meta.json");
+        assert.equal(metaDisk1.annotations.length, 1, "annotations 应原样保留在 meta");
+        const canvasDisk1 = await readJson(canvasAbs);
+        for (const privateKey of ["viewport", "selection", "annotations", "nodesMeta", "extensions"]) {
+          assert.equal(Object.prototype.hasOwnProperty.call(canvasDisk1, privateKey), false, `.canvas 被注入了私有键 ${privateKey}`);
+        }
+
+        // 外部 /mcp 调用永远按机器人：自报人类 + 自带宿主凭证也不行（转发层剥掉 appToken）。
+        const mcpSetPerm = await mcp1.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel,
+            actor: "human",
+            appToken: inst1.appToken,
+            ops: [{ op: "setPermission", mode: "auto" }],
+          },
+        });
+        assert.equal(mcpSetPerm.isError, true, "/mcp 外部调用竟然切了权限档");
+        assert.equal((await readJson(metaAbs)).permissionMode, "confirm", "权限档被 /mcp 调用改写");
+        const mcpProblemEdit = await mcp1.callTool({
+          name: "apply_layout_ops",
+          arguments: { canvasPath: rel, ops: [{ op: "updateCard", nodeId: "p1", text: "机器人偷改问题卡" }] },
+        });
+        assert.equal(mcpProblemEdit.isError, true, "/mcp 外部调用竟然改写了问题卡");
+        assert.ok(String(mcpProblemEdit.content[0].text).includes("问题卡"), "问题卡保护提示不清楚");
+        const mcpLockedEdit = await mcp1.callTool({
+          name: "apply_layout_ops",
+          arguments: { canvasPath: rel, ops: [{ op: "updateCard", nodeId: "m2", text: "机器人偷改锁定卡" }] },
+        });
+        assert.equal(mcpLockedEdit.isError, true, "/mcp 外部调用竟然改写了锁定卡");
+        const mcpAllowedAdd = await mcp1.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: rel,
+            actor: "human",
+            ops: [{ op: "addCard", id: "mcp-new", role: "material", text: "### MCP 写入卡\n\n经由回环端点转发" }],
+          },
+        });
+        assert.equal(mcpAllowedAdd.isError, undefined, `/mcp 机器人新增卡被误拒：${JSON.stringify(mcpAllowedAdd)}`);
+        assert.equal(mcpAllowedAdd.structuredContent.saved, true, "/mcp 新增卡没落盘");
+        assert.ok((await readJson(canvasAbs)).nodes.some((n) => n.id === "mcp-new"), "MCP 写入的节点不在磁盘上");
+        const growthLog45 = await fs.readFile(path.join(v02Dir, "01-回环.log.md"), "utf8");
+        assert.ok(growthLog45.includes("机器人·apply_layout_ops"), "MCP 写入没按机器人记账");
+        assert.equal(growthLog45.includes("人类·apply_layout_ops"), false, "/mcp 自报人类被记成了人类通道");
+
+        // 关闭并重启服务指向同一 tempVault：画布、已保存数据与视图状态都不丢。
+        await mcp1.close();
+        mcp1 = null;
+        tr1 = null;
+        await inst1.close();
+        inst1 = null;
+        inst2 = await startStandaloneServer({ root: v02Root, port: 0, host: "127.0.0.1", quiet: true });
+        assert.ok(inst2.mcpUrl.endsWith("/mcp") && inst2.mcpToken && inst2.mcpToken.length >= 32, "重启后的 mcpUrl / mcpToken 不合法");
+        mcp2 = new Client({ name: "v02-mcp-client-2", version: "1.0.0" }, { capabilities: {} });
+        tr2 = new StreamableHTTPClientTransport(new URL(inst2.mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${inst2.mcpToken}` } },
+        });
+        await mcp2.connect(tr2);
+        const stateRestartRes = await mcp2.callTool({ name: "canvas_state", arguments: { canvasPath: rel } });
+        assert.equal(stateRestartRes.isError, undefined, `重启后 MCP canvas_state 失败：${JSON.stringify(stateRestartRes)}`);
+        const scRestart = stateRestartRes.structuredContent;
+        assert.ok(scRestart.nodes.some((n) => n.id === "mcp-new"), "重启后已保存画布节点丢了");
+        assert.deepEqual(scRestart.viewport, viewportPosted, "重启后视口状态丢了");
+        assert.deepEqual(scRestart.selection, selectionPosted, "重启后选中状态丢了");
+        assert.deepEqual(scRestart.extensions, { "problem-harness": { version: 1, mode: "probe" } }, "重启后 extensions 丢了");
+        assert.equal(scRestart.nodes.find((n) => n.id === "m2").locked, true, "重启后锁卡状态丢了");
+        assert.equal(scRestart.nodes.find((n) => n.id === "p1").role, "problem", "重启后问题卡状态丢了");
+        const uiGetRestart = await fetch(`${inst2.url}api/ui-state?canvasPath=${encodeURIComponent(rel)}`, {
+          headers: { "x-xh-app-token": inst2.appToken },
+        });
+        const uiRestart = await uiGetRestart.json();
+        assert.deepEqual(uiRestart.viewport, viewportPosted, "重启后 GET /api/ui-state 没回读到持久化视口");
+        assert.deepEqual(uiRestart.selection, selectionPosted, "重启后 GET /api/ui-state 没回读到持久化选中态");
+
+        const appHtmlBuf45 = await fs.readFile(path.join(HERE, "..", "dist", "app.html"));
+        const rawBytes45 = appHtmlBuf45.length;
+        const gzipBytes45 = gzipSync(appHtmlBuf45, { level: 9 }).length;
+        assert.ok(rawBytes45 > 100000 && gzipBytes45 > 20000, "dist/app.html 体积异常偏小");
+        assert.ok(inst2.toolCount > 0, "重启后工具数为 0");
+        ok(`V02 回环 MCP：401 守门 / 标准客户端连通 / 实时视口与选中态合并 / 越权硬拒 / 重启不丢；dist/app.html 原始 ${rawBytes45} 字节 · gzip ${gzipBytes45} 字节`);
+      } finally {
+        if (mcp1) await mcp1.close().catch(() => {});
+        if (mcp2) await mcp2.close().catch(() => {});
+        if (tr1) await tr1.close().catch(() => {});
+        if (tr2) await tr2.close().catch(() => {});
+        if (inst1) await inst1.close().catch(() => {});
+        if (inst2) await inst2.close().catch(() => {});
+        await fs.rm(v02Root, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    console.log("46) V03：强类型 op 校验 / 视口落点 / near 避让 / search_canvas / extension 读写");
+    {
+      const { LAYOUT_OP_NAMES, validateLayoutOps } = await import("../src/core/ops-schema.js");
+      const tools46 = (await client.listTools()).tools;
+      for (const name of ["search_canvas", "extension_read", "extension_write"]) {
+        assert.ok(tools46.some((item) => item.name === name), `工具清单缺少 ${name}`);
+      }
+      const searchTool46 = tools46.find((item) => item.name === "search_canvas");
+      const extReadTool46 = tools46.find((item) => item.name === "extension_read");
+      assert.equal(searchTool46.annotations && searchTool46.annotations.readOnlyHint, true, "search_canvas 未声明只读");
+      assert.equal(extReadTool46.annotations && extReadTool46.annotations.readOnlyHint, true, "extension_read 未声明只读");
+      const applyTool46 = tools46.find((item) => item.name === "apply_layout_ops");
+      assert.ok(
+        applyTool46 && applyTool46.inputSchema && applyTool46.inputSchema.properties && applyTool46.inputSchema.properties.ops,
+        "apply_layout_ops 的 JSON schema 未正常暴露 ops",
+      );
+
+      // 46.1 21 个 op 合法样本全过；少字段 / 错字段 / 非法枚举 / 非法数值返回字段级错误
+      const legalSamples = [
+        {
+          op: "addCard", id: "s-add", text: "合法卡", x: 40, y: 40, width: 320, height: 160,
+          role: "fact", display: "frameless-title", title: "标题", locked: false,
+          dependsOn: ["a"], cost: "低", frontierStatus: "frontier", recommended: true,
+          near: "s-near", placement: "auto", originRef: "sample",
+        },
+        { op: "addConclusion", text: "结论", role: "spine", at: "viewport-center" },
+        {
+          op: "addGroup", id: "g-s", label: "组", x: 0, y: 0, width: 400, height: 300,
+          anchorId: "a", direction: "drawer", archiveTier: "open", originRef: "sample",
+        },
+        {
+          op: "connect", fromNode: "a", toNode: "b", fromSide: "right", toSide: "left",
+          fromEnd: "none", toEnd: "arrow", semantic: "cause", strength: "dashed", route: "curve",
+        },
+        { op: "fold", nodeIds: ["a"], into: "g" },
+        { op: "unfold", nodeIds: ["a"] },
+        { op: "lock", nodeId: "a" },
+        { op: "unlock", nodeId: "a" },
+        { op: "setPermission", mode: "confirm" },
+        { op: "decideFrontier", nodeId: "a", frontierId: "f" },
+        { op: "rejectBranch", nodeId: "a", into: "g" },
+        { op: "proposeEdit", nodeId: "a", text: "改", kind: "rewrite", summary: "摘要", originRef: "sample" },
+        { op: "updateCard", nodeId: "a", text: "改", allow: true, originRef: "sample" },
+        { op: "moveNode", nodeId: "a", x: 16, y: 24 },
+        {
+          op: "layoutSpine",
+          problem: { id: "p", title: "问题", text: "问题正文" },
+          steps: [{ id: "st", text: "步骤", role: "spine", materials: [{ id: "m", text: "材料", role: "fact" }] }],
+          gap: 64, originX: 8, originY: 16,
+        },
+        {
+          op: "layoutMindmap",
+          root: { id: "r", text: "根" },
+          branches: [{ id: "b", text: "枝", children: [{ id: "c", text: "子" }] }],
+          originX: 16, originY: 24,
+        },
+        { op: "resolveProposal", proposalId: "prop", decision: "accept" },
+        {
+          op: "stack", memberIds: ["a", "b"], stackId: "st", stackTitle: "叠",
+          fanLayout: "grid", collapsed: false,
+        },
+        { op: "unstack", stackId: "st" },
+        { op: "addToStack", stackId: "st", nodeId: "a" },
+        { op: "removeFromStack", stackId: "st", nodeId: "a", dropPos: { x: 8, y: 16 } },
+      ];
+      assert.equal(LAYOUT_OP_NAMES.length, 21, "op 总数不是 21");
+      assert.deepEqual(
+        legalSamples.map((sample) => sample.op).sort(),
+        [...LAYOUT_OP_NAMES].sort(),
+        "合法样本没有覆盖全部 21 个 op",
+      );
+      for (const sample of legalSamples) {
+        const checked = validateLayoutOps([sample]);
+        assert.equal(checked.ok, true, `${sample.op} 合法样本未通过：${(checked.errors || []).join(" | ")}`);
+      }
+      assert.equal(validateLayoutOps([{ op: "moveNode", nodeId: "a", at: "viewport-center" }]).ok, true, "moveNode at 合法形态未通过");
+      assert.equal(validateLayoutOps([{ op: "moveNode", nodeId: "a", near: "b", placement: "left" }]).ok, true, "moveNode near 合法形态未通过");
+
+      const schemaCases = [
+        ["空 ops", [], "ops 为空：至少要给一个操作"],
+        ["非数组 ops", "not-array", "ops：必须是操作数组"],
+        ["未知 op", [{ op: "explode" }], "ops[0].op：未知操作"],
+        ["缺少必填 text", [{ op: "addCard" }], "ops[0].text：缺少必填字段"],
+        ["text 类型错误", [{ op: "addCard", text: 123 }], "ops[0].text：类型不对"],
+        ["未知字段", [{ op: "addCard", text: "x", unknownField: 1 }], "ops[0].unknownField：未知字段"],
+        ["非法 placement", [{ op: "addCard", text: "x", near: "a", placement: "diagonal" }], "ops[0].placement：只能是 right / left / below / auto"],
+        ["非法 semantic", [{ op: "connect", fromNode: "a", toNode: "b", semantic: "magic" }], "ops[0].semantic：只能是"],
+        ["非法 width 0", [{ op: "addCard", text: "x", width: 0 }], "ops[0].width：必须是大于 0 的数字"],
+        ["非法 width 负数", [{ op: "addCard", text: "x", width: -16 }], "ops[0].width：必须是大于 0 的数字"],
+        ["x 类型错误", [{ op: "addCard", text: "x", x: "bad", y: 8 }], "ops[0].x：类型不对"],
+        ["moveNode 缺坐标", [{ op: "moveNode", nodeId: "a" }], "ops[0].x：moveNode 需要同时提供 x 与 y 坐标"],
+        ["旧权限名", [{ op: "setPermission", mode: "step_intercept" }], "ops[0].mode：只能是 auto / confirm"],
+        ["stack 成员不足", [{ op: "stack", memberIds: ["a"] }], "ops[0].memberIds：至少要收 2 张卡"],
+        ["非法 decision", [{ op: "resolveProposal", proposalId: "p", decision: "maybe" }], "ops[0].decision：只能是 accept / reject"],
+        ["layoutSpine 空内容", [{ op: "layoutSpine" }], "ops[0].steps：layoutSpine 至少需要给 problem 或 steps"],
+        ["第二项字段错", [{ op: "lock", nodeId: "a" }, { op: "addCard", text: "x", placement: "up" }], "ops[1].placement：只能是 right / left / below / auto"],
+      ];
+      for (const [label, opsInput, expected] of schemaCases) {
+        const checked = validateLayoutOps(opsInput);
+        assert.equal(checked.ok, false, `${label} 不该通过校验`);
+        assert.ok(
+          checked.errors.join("\n").includes(expected),
+          `${label} 的字段级错误文案不对：${checked.errors.join(" | ")}`,
+        );
+      }
+
+      const invalidRel = "编排/46-Invalid.canvas";
+      const invalidAbs = path.join(root, "编排", "46-Invalid.canvas");
+      for (const [label, badOps, expected] of [
+        ["缺字段 MCP 拦截", [{ op: "addCard" }], "ops[0].text：缺少必填字段"],
+        ["未知字段 MCP 拦截", [{ op: "addCard", text: "x", badExtra: 1 }], "ops[0].badExtra：未知字段"],
+        ["非法枚举 MCP 拦截", [{ op: "addCard", text: "x", near: "p", placement: "diagonal" }], "ops[0].placement：只能是 right / left / below / auto"],
+      ]) {
+        const badCall = await client.callTool({
+          name: "apply_layout_ops",
+          arguments: { canvasPath: invalidRel, ops: badOps },
+        });
+        assert.equal(badCall.isError, true, `${label} 未返回错误`);
+        assert.ok(String(badCall.content[0].text).includes(expected), `${label} 文案不对：${badCall.content[0].text}`);
+      }
+      const ghostNearCall = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: invalidRel, ops: [{ op: "addCard", id: "ghost", text: "x", near: "ghost-node" }] },
+      });
+      assert.equal(ghostNearCall.isError, true, "near 指向不存在的节点竟然通过");
+      assert.ok(
+        String(ghostNearCall.content[0].text).includes("ops[0].near：找不到节点 ghost-node"),
+        `near 找不到节点的字段级文案不对：${ghostNearCall.content[0].text}`,
+      );
+      assert.equal(
+        await fs.stat(invalidAbs).then(() => true).catch(() => false),
+        false,
+        "字段级拦截失败后仍写出了画布文件",
+      );
+      ok("21 个 op 合法样本全过；缺字段 / 未知字段 / 非法枚举 / 非法数值均返回字段级可读错误，且整批拒绝不落盘");
+
+      // 46.2 at: "viewport-center"：实时视口中心 + 变更视口后跟随 + 无视口回退
+      await fs.mkdir(path.join(root, "编排"), { recursive: true });
+      const vpRel = "编排/46-Viewport.canvas";
+      const vpAbs = path.join(root, "编排", "46-Viewport.canvas");
+      const vpMetaAbs = `${vpAbs}.meta.json`;
+      await fs.writeFile(vpAbs, JSON.stringify({ nodes: [], edges: [] }, null, 2), "utf8");
+      await fs.writeFile(vpMetaAbs, JSON.stringify({
+        version: 2, permissionMode: "confirm", nodesMeta: {}, edgesMeta: {}, proposals: [], pendingOps: [], annotations: [],
+      }, null, 2), "utf8");
+      const vp1 = { zoom: 1, x: 0, y: 0, w: 1600, h: 1000 };
+      const center1Res = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: vpRel,
+          viewport: vp1,
+          ops: [{ op: "addCard", id: "vc-1", at: "viewport-center", width: 360, height: 200, text: "### 视口中心一\n\n第一次落点" }],
+        },
+      });
+      assert.equal(center1Res.isError, undefined, `视口中心写入失败：${JSON.stringify(center1Res)}`);
+      const vpCanvas1 = await readJson(vpAbs);
+      const vc1 = vpCanvas1.nodes.find((node) => node.id === "vc-1");
+      assert.ok(vc1, "视口中心新卡没落盘");
+      assert.equal(vc1.x % 8, 0, "vc-1 x 未落 8px 栅格");
+      assert.equal(vc1.y % 8, 0, "vc-1 y 未落 8px 栅格");
+      assert.ok(Math.abs(vc1.x + vc1.width / 2 - 800) <= 8, `vc-1 中心 x 偏了：${vc1.x}`);
+      assert.ok(Math.abs(vc1.y + vc1.height / 2 - 500) <= 8, `vc-1 中心 y 偏了：${vc1.y}`);
+      assert.ok(vc1.x >= 0 && vc1.y >= 0 && vc1.x + vc1.width <= 1600 && vc1.y + vc1.height <= 1000, "vc-1 没夹紧在可见区域");
+
+      const fallbackRes = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: vpRel,
+          ops: [{ op: "addCard", id: "vc-fallback", at: "viewport-center", width: 360, height: 200, text: "### 无视口回退\n\n回退到世界中心" }],
+        },
+      });
+      assert.equal(fallbackRes.isError, undefined, `无视口回退失败：${JSON.stringify(fallbackRes)}`);
+      const vcFallback = (await readJson(vpAbs)).nodes.find((node) => node.id === "vc-fallback");
+      assert.ok(vcFallback && Number.isFinite(vcFallback.x) && Number.isFinite(vcFallback.y), "无视口回退没有有限坐标");
+      assert.equal(Number.isInteger(vcFallback.x / 8), true, "无视口回退 x 未落 8px 栅格");
+      assert.equal(Number.isInteger(vcFallback.y / 8), true, "无视口回退 y 未落 8px 栅格");
+
+      const vp2 = { zoom: 2, x: -400, y: -300, w: 1600, h: 1000 };
+      const saveVp2 = await client.callTool({
+        name: "app_save_canvas",
+        arguments: { canvasPath: vpRel, uiStateOnly: true, viewport: vp2, appToken: APP_TOKEN },
+      });
+      assert.equal(saveVp2.isError, undefined, `保存新视口失败：${JSON.stringify(saveVp2)}`);
+      const center2Res = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: vpRel,
+          ops: [{ op: "addCard", id: "vc-2", at: "viewport-center", width: 360, height: 200, text: "### 视口中心二\n\n第二次落点" }],
+        },
+      });
+      assert.equal(center2Res.isError, undefined, `变更视口后写入失败：${JSON.stringify(center2Res)}`);
+      const vc2 = (await readJson(vpAbs)).nodes.find((node) => node.id === "vc-2");
+      assert.ok(vc2, "变更视口后的新卡没落盘");
+      assert.ok(Math.abs(vc2.x + vc2.width / 2 - 600) <= 8, `vc-2 中心 x 偏了：${vc2.x}`);
+      assert.ok(Math.abs(vc2.y + vc2.height / 2 - 400) <= 8, `vc-2 中心 y 偏了：${vc2.y}`);
+      assert.ok(vc2.x >= 200 && vc2.y >= 150 && vc2.x + vc2.width <= 1000 && vc2.y + vc2.height <= 650, "vc-2 没落在新视口可见区域");
+      assert.notDeepEqual([vc1.x, vc1.y], [vc2.x, vc2.y], "变更视口后落点没有变化");
+      ok("viewport-center：args.viewport 落点居中并夹紧；无视口回退有限坐标；meta.viewport 变更后跟随新视口可见区域");
+
+      // 46.3 near + placement + AABB 避让
+      const writeRel = "编排/46-Write.canvas";
+      const writeAbs = path.join(root, "编排", "46-Write.canvas");
+      await fs.writeFile(writeAbs, JSON.stringify({
+        nodes: [
+          { id: "p-near", type: "text", x: 80, y: 80, width: 360, height: 200, text: "### 问题卡：落点基准\n\n连续写卡的目标" },
+          { id: "near-blocker", type: "text", x: 472, y: 80, width: 300, height: 160, text: "### 占位卡\n\n挡住右侧第一槽位" },
+        ],
+        edges: [],
+      }, null, 2), "utf8");
+      await fs.writeFile(`${writeAbs}.meta.json`, JSON.stringify({
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: { "p-near": { role: "problem" }, "near-blocker": { role: "claim" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      }, null, 2), "utf8");
+      const nearOps = [];
+      for (let i = 1; i <= 5; i += 1) {
+        nearOps.push(i === 5
+          ? { op: "addConclusion", id: `near-${i}`, near: "p-near", text: `### 邻近卡 ${i}\n\n自动避让`, width: 300, height: 160 }
+          : { op: "addCard", id: `near-${i}`, near: "p-near", text: `### 邻近卡 ${i}\n\n自动避让`, width: 300, height: 160 });
+      }
+      const nearRes = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: writeRel,
+          viewport: { zoom: 1, x: 0, y: 0, w: 1600, h: 1000 },
+          ops: nearOps,
+        },
+      });
+      assert.equal(nearRes.isError, undefined, `near 连续写 5 张失败：${JSON.stringify(nearRes)}`);
+      const writeCanvasNear = await readJson(writeAbs);
+      const nearIds = ["p-near", "near-blocker", "near-1", "near-2", "near-3", "near-4", "near-5"];
+      const nearNodes = nearIds.map((id) => writeCanvasNear.nodes.find((node) => node.id === id));
+      for (const node of nearNodes) assert.ok(node, `near 测试缺少节点 ${node && node.id}`);
+      const overlap46 = (a, b) => !(
+        a.x + a.width <= b.x
+        || b.x + b.width <= a.x
+        || a.y + a.height <= b.y
+        || b.y + b.height <= a.y
+      );
+      for (let i = 0; i < nearNodes.length; i += 1) {
+        for (let j = i + 1; j < nearNodes.length; j += 1) {
+          assert.equal(
+            overlap46(nearNodes[i], nearNodes[j]),
+            false,
+            `near 卡片发生重叠：${nearNodes[i].id} 与 ${nearNodes[j].id}`,
+          );
+        }
+      }
+      const targetNode46 = nearNodes.find((node) => node.id === "p-near");
+      for (const id of ["near-1", "near-2", "near-3", "near-4", "near-5"]) {
+        const node = nearNodes.find((item) => item.id === id);
+        assert.equal(node.x % 8, 0, `${id} x 未落 8px 栅格`);
+        assert.equal(node.y % 8, 0, `${id} y 未落 8px 栅格`);
+        assert.ok(
+          node.x >= 0 && node.y >= 0 && node.x + node.width <= 1600 && node.y + node.height <= 1000,
+          `${id} 没尽量落在视口可见范围内：(${node.x}, ${node.y})`,
+        );
+        assert.ok(
+          node.x >= targetNode46.x - 900 && node.y >= targetNode46.y - 900
+          && node.x + node.width <= targetNode46.x + targetNode46.width + 900
+          && node.y + node.height <= targetNode46.y + targetNode46.height + 900,
+          `${id} 离目标节点太远：(${node.x}, ${node.y})`,
+        );
+      }
+      const leftRes = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: writeRel,
+          ops: [{ op: "addCard", id: "near-left", near: "p-near", placement: "left", width: 280, height: 140, text: "### 左侧卡" }],
+        },
+      });
+      assert.equal(leftRes.isError, undefined, `placement: left 写入失败：${JSON.stringify(leftRes)}`);
+      const writeCanvasLeft = await readJson(writeAbs);
+      const nearLeftNode = writeCanvasLeft.nodes.find((node) => node.id === "near-left");
+      const targetAfterLeft = writeCanvasLeft.nodes.find((node) => node.id === "p-near");
+      assert.ok(nearLeftNode, "placement: left 新卡没落盘");
+      assert.ok(
+        nearLeftNode.x + nearLeftNode.width <= targetAfterLeft.x - 32,
+        `placement: left 没放在目标左侧并留 32px 间距：${nearLeftNode.x + nearLeftNode.width} vs ${targetAfterLeft.x - 32}`,
+      );
+      for (const other of writeCanvasLeft.nodes) {
+        if (other.id === "near-left") continue;
+        assert.equal(overlap46(nearLeftNode, other), false, `near-left 与 ${other.id} 重叠`);
+      }
+      const moveNearRes = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: writeRel,
+          ops: [{ op: "moveNode", nodeId: "near-left", near: "p-near", placement: "below" }],
+        },
+      });
+      assert.equal(moveNearRes.isError, undefined, `moveNode 复用 near 失败：${JSON.stringify(moveNearRes)}`);
+      const writeCanvasMoved = await readJson(writeAbs);
+      const movedNode46 = writeCanvasMoved.nodes.find((node) => node.id === "near-left");
+      assert.notDeepEqual([movedNode46.x, movedNode46.y], [nearLeftNode.x, nearLeftNode.y], "moveNode near 后坐标没变");
+      for (const other of writeCanvasMoved.nodes) {
+        if (other.id === "near-left") continue;
+        assert.equal(overlap46(movedNode46, other), false, `moveNode 后 near-left 与 ${other.id} 重叠`);
+      }
+      ok("near + placement：5 张连续新卡（含 addConclusion）与目标/占位/彼此零重叠且落在视口；left 与 moveNode 复用通过");
+
+      // 46.4 search_canvas：canvas / folder / viewport 三 scope + 空结果 + 只读
+      const searchRel = "编排/46-Search.canvas";
+      const searchAbs = path.join(root, "编排", "46-Search.canvas");
+      const searchMetaAbs = `${searchAbs}.meta.json`;
+      const searchNodes = [
+        { id: "s-title", type: "text", x: 520, y: 80, width: 280, height: 140, text: "### 部署 Checklist\n\n检查内容与 ViewportNeedle 近处" },
+        { id: "s-both", type: "text", x: 840, y: 80, width: 280, height: 140, text: "### Alpha 计划\n\nalpha 在正文里再出现一次" },
+        { id: "s-body-only", type: "text", x: 520, y: 300, width: 300, height: 140, text: "### 数据库备份\n\n每日执行 mysqldump 与校验" },
+        { id: "out-view", type: "text", x: 2600, y: 80, width: 300, height: 140, text: "### 远处卡片\n\nViewportNeedle 在远处独有" },
+        { id: "f-search", type: "text", x: 80, y: 320, width: 340, height: 160, text: "资料文件夹" },
+        { id: "m-one", type: "text", x: 520, y: 520, width: 260, height: 120, text: "### 成员一\n\nFolderNeedle 文件夹内命中" },
+        { id: "m-two", type: "text", x: 800, y: 520, width: 260, height: 120, text: "### 成员二\n\n普通内容" },
+        { id: "s-free", type: "text", x: 1120, y: 520, width: 260, height: 120, text: "### 游离卡\n\nFolderNeedle 文件夹外命中" },
+      ];
+      await fs.writeFile(searchAbs, JSON.stringify({ nodes: searchNodes, edges: [] }, null, 2), "utf8");
+      await fs.writeFile(searchMetaAbs, JSON.stringify({
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: {
+          "s-title": { role: "claim" },
+          "s-both": { role: "claim" },
+          "s-body-only": { role: "claim" },
+          "out-view": { role: "claim" },
+          "f-search": { role: "claim", container: "folder", stackTitle: "资料文件夹", memberIds: ["m-one", "m-two"], collapsed: false, fanLayout: "list" },
+          "m-one": { role: "material", stackId: "f-search", stackOrder: 0 },
+          "m-two": { role: "material", stackId: "f-search", stackOrder: 1, locked: true },
+          "s-free": { role: "claim" },
+        },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      }, null, 2), "utf8");
+      const callSearch46 = (extra = {}) => client.callTool({
+        name: "search_canvas",
+        arguments: { canvasPath: searchRel, ...extra },
+      });
+
+      const searchTitleHit = await callSearch46({ query: "CHECKLIST" });
+      assert.equal(searchTitleHit.isError, undefined, `search_canvas 标题搜索失败：${JSON.stringify(searchTitleHit)}`);
+      const scTitle = searchTitleHit.structuredContent;
+      assert.equal(scTitle.query, "CHECKLIST", "search_canvas 没回显去空白后的 query");
+      assert.equal(scTitle.scope, "canvas", "默认 scope 不是 canvas");
+      assert.equal(scTitle.total, 1, "标题命中数量不对");
+      assert.equal(scTitle.hits[0].id, "s-title", "标题命中的节点不对");
+      assert.equal(scTitle.hits[0].matchIn, "title", "标题命中未标 title");
+      assert.equal(scTitle.hits[0].role, "claim");
+      assert.equal(scTitle.hits[0].locked, false);
+      for (const key of ["id", "title", "role", "snippet", "x", "y", "w", "h", "locked", "matchIn"]) {
+        assert.ok(Object.prototype.hasOwnProperty.call(scTitle.hits[0], key), `search_canvas 命中项缺字段 ${key}`);
+      }
+
+      const searchBodyHit = await callSearch46({ query: "检查内容" });
+      assert.equal(searchBodyHit.isError, undefined);
+      assert.equal(searchBodyHit.structuredContent.total, 1);
+      assert.equal(searchBodyHit.structuredContent.hits[0].id, "s-title");
+      assert.equal(searchBodyHit.structuredContent.hits[0].matchIn, "body", "正文命中未标 body");
+
+      const searchBothHit = await callSearch46({ query: "alpha" });
+      assert.equal(searchBothHit.isError, undefined);
+      assert.equal(searchBothHit.structuredContent.total, 1, "大小写不敏感的同词双命中数量不对");
+      assert.equal(searchBothHit.structuredContent.hits[0].id, "s-both");
+      assert.equal(searchBothHit.structuredContent.hits[0].matchIn, "both", "标题与正文同时命中未标 both");
+
+      const searchChineseTitle = await callSearch46({ query: "数据库备份" });
+      assert.equal(searchChineseTitle.structuredContent.total, 1, "中文标题搜索数量不对");
+      assert.equal(searchChineseTitle.structuredContent.hits[0].id, "s-body-only");
+      assert.equal(searchChineseTitle.structuredContent.hits[0].matchIn, "title");
+
+      const searchChineseBody = await callSearch46({ query: "MYSQLDUMP" });
+      assert.equal(searchChineseBody.structuredContent.total, 1, "英文大小写不敏感正文搜索数量不对");
+      assert.equal(searchChineseBody.structuredContent.hits[0].id, "s-body-only");
+      assert.equal(searchChineseBody.structuredContent.hits[0].matchIn, "body");
+
+      const searchEmpty = await callSearch46({ query: "   " });
+      assert.equal(searchEmpty.isError, undefined, "空 query 不应报错");
+      assert.deepEqual(searchEmpty.structuredContent, { query: "", scope: "canvas", total: 0, hits: [] }, "空 query 返回结构不对");
+
+      const searchNoHit = await callSearch46({ query: "绝无仅有的关键词" });
+      assert.equal(searchNoHit.isError, undefined, "无命中不应报错");
+      assert.deepEqual(
+        searchNoHit.structuredContent,
+        { query: "绝无仅有的关键词", scope: "canvas", total: 0, hits: [] },
+        "无命中返回结构不对",
+      );
+
+      const folderOne = await callSearch46({ query: "FolderNeedle", scope: "folder", folderId: "f-search" });
+      assert.equal(folderOne.isError, undefined);
+      assert.equal(folderOne.structuredContent.scope, "folder");
+      assert.equal(folderOne.structuredContent.total, 1, "指定文件夹搜索结果数量不对");
+      assert.equal(folderOne.structuredContent.hits[0].id, "m-one");
+      assert.equal(folderOne.structuredContent.hits[0].folderId, "f-search", "文件夹成员命中没带所属 folderId");
+
+      const folderAll = await callSearch46({ query: "FolderNeedle", scope: "folder" });
+      assert.equal(folderAll.structuredContent.total, 1, "不传 folderId 应只搜文件夹内成员");
+      assert.equal(folderAll.structuredContent.hits[0].id, "m-one");
+      assert.equal(folderAll.structuredContent.hits[0].folderId, "f-search");
+
+      const canvasBothFolders = await callSearch46({ query: "FolderNeedle", scope: "canvas" });
+      assert.equal(canvasBothFolders.structuredContent.total, 2, "canvas 范围应同时命中成员与游离卡");
+      const folderHitIds = canvasBothFolders.structuredContent.hits.map((hit) => hit.id).sort();
+      assert.deepEqual(folderHitIds, ["m-one", "s-free"]);
+      const memberHit = canvasBothFolders.structuredContent.hits.find((hit) => hit.id === "m-one");
+      const freeHit = canvasBothFolders.structuredContent.hits.find((hit) => hit.id === "s-free");
+      assert.equal(memberHit.folderId, "f-search");
+      assert.equal(Object.prototype.hasOwnProperty.call(freeHit, "folderId"), false, "非文件夹成员不该带 folderId");
+
+      const folderTitleHit = await callSearch46({ query: "资料文件夹", scope: "folder", folderId: "f-search" });
+      assert.ok(
+        folderTitleHit.structuredContent.hits.some((hit) => hit.id === "f-search" && hit.role === "folder"),
+        "指定 folderId 时应能搜到文件夹代表卡",
+      );
+
+      const viewportNone = await callSearch46({ query: "ViewportNeedle", scope: "viewport" });
+      assert.equal(viewportNone.isError, undefined, "无视口时 viewport 搜索不应报错");
+      assert.deepEqual(
+        viewportNone.structuredContent,
+        { query: "ViewportNeedle", scope: "viewport", total: 0, hits: [] },
+        "无视口时 viewport 搜索应返回合法空结构",
+      );
+
+      const viewportNear = await callSearch46({
+        query: "ViewportNeedle",
+        scope: "viewport",
+        viewport: { zoom: 1, x: 0, y: 0, w: 1600, h: 700 },
+      });
+      assert.equal(viewportNear.isError, undefined);
+      assert.equal(viewportNear.structuredContent.total, 1, "视口内搜索数量不对");
+      assert.equal(viewportNear.structuredContent.hits[0].id, "s-title", "视口内命中节点不对");
+
+      const viewportFar = await callSearch46({
+        query: "ViewportNeedle",
+        scope: "viewport",
+        viewport: { zoom: 1, x: -2400, y: 0, w: 800, h: 400 },
+      });
+      assert.equal(viewportFar.structuredContent.total, 1, "平移后的视口搜索数量不对");
+      assert.equal(viewportFar.structuredContent.hits[0].id, "out-view", "负数平移量的视口坐标换算不对");
+
+      const searchLimited = await callSearch46({ query: "ViewportNeedle", scope: "canvas", limit: 1 });
+      assert.equal(searchLimited.structuredContent.total, 2, "limit 不应影响 total");
+      assert.equal(searchLimited.structuredContent.hits.length, 1, "limit 没截断 hits");
+
+      const searchCanvasSrc = await fs.readFile(searchAbs, "utf8");
+      const searchMetaSrc = await fs.readFile(searchMetaAbs, "utf8");
+      const logLinesBeforeSearch = await countLogLines(logPath);
+      const readonlySearch = await callSearch46({ query: "Checklist" });
+      assert.equal(readonlySearch.isError, undefined);
+      assert.equal(await fs.readFile(searchAbs, "utf8"), searchCanvasSrc, "search_canvas 改动了 .canvas");
+      assert.equal(await fs.readFile(searchMetaAbs, "utf8"), searchMetaSrc, "search_canvas 改动了 .meta.json");
+      assert.equal(await countLogLines(logPath), logLinesBeforeSearch, "search_canvas 写了侦探日志");
+
+      const saveSearchVp = await client.callTool({
+        name: "app_save_canvas",
+        arguments: {
+          canvasPath: searchRel,
+          uiStateOnly: true,
+          viewport: { zoom: 1, x: -2400, y: 0, w: 800, h: 400 },
+          appToken: APP_TOKEN,
+        },
+      });
+      assert.equal(saveSearchVp.isError, undefined, `保存搜索画布视口失败：${JSON.stringify(saveSearchVp)}`);
+      const viewportMetaFallback = await callSearch46({ query: "ViewportNeedle", scope: "viewport" });
+      assert.equal(viewportMetaFallback.structuredContent.total, 1, "scope viewport 没回退到 meta.viewport");
+      assert.equal(viewportMetaFallback.structuredContent.hits[0].id, "out-view", "meta.viewport 回退命中节点不对");
+      ok("search_canvas：canvas / folder / viewport 三 scope、中文与大小写不敏感、title / body / both 区分、空结构合法、零写盘零日志");
+
+      // 46.5 extension_read / extension_write：往返、其他键不丢、权限与原型污染防护、mtime 冲突
+      const extRel = "编排/46-Ext.canvas";
+      const extAbs = path.join(root, "编排", "46-Ext.canvas");
+      const extMetaAbs = `${extAbs}.meta.json`;
+      await fs.writeFile(extAbs, JSON.stringify({
+        nodes: [{ id: "ext-card", type: "text", x: 80, y: 80, width: 300, height: 140, text: "### 扩展测试卡\n\n普通内容" }],
+        edges: [],
+      }, null, 2), "utf8");
+      await fs.writeFile(extMetaAbs, JSON.stringify({
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: { "ext-card": { role: "claim" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      }, null, 2), "utf8");
+
+      const stateNoExt = await client.callTool({ name: "canvas_state", arguments: { canvasPath: extRel } });
+      assert.equal(stateNoExt.isError, undefined);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(stateNoExt.structuredContent, "extensions"),
+        false,
+        "没有扩展时 canvas_state.extensions 应缺省",
+      );
+      const readMissing = await client.callTool({
+        name: "extension_read",
+        arguments: { canvasPath: extRel, key: "ext-a" },
+      });
+      assert.equal(readMissing.isError, undefined, `extension_read 不存在键失败：${JSON.stringify(readMissing)}`);
+      assert.deepEqual(readMissing.structuredContent, { key: "ext-a", exists: false, data: null }, "不存在键返回结构不对");
+
+      const robotConfirm = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { version: 1, mode: "probe" } },
+      });
+      assert.equal(robotConfirm.isError, true, "confirm 档下机器人直接写扩展竟然过审");
+      assert.ok(String(robotConfirm.content[0].text).includes("需确认"), "confirm 机器人拦截提示没写清需确认档");
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(await readJson(extMetaAbs), "extensions"),
+        false,
+        "被拦截后磁盘仍出现 extensions",
+      );
+
+      const humanWriteA = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { version: 1, mode: "probe" }, appToken: APP_TOKEN },
+      });
+      assert.equal(humanWriteA.isError, undefined, `人类带凭证写扩展失败：${JSON.stringify(humanWriteA)}`);
+      assert.equal(humanWriteA.structuredContent.saved, true);
+      assert.equal(humanWriteA.structuredContent.key, "ext-a");
+      assert.deepEqual(humanWriteA.structuredContent.data, { version: 1, mode: "probe" });
+      const readA = await client.callTool({
+        name: "extension_read",
+        arguments: { canvasPath: extRel, key: "ext-a" },
+      });
+      assert.equal(readA.isError, undefined);
+      assert.deepEqual(readA.structuredContent, { key: "ext-a", exists: true, data: { version: 1, mode: "probe" } });
+
+      const humanWriteB = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-b", patch: { name: "乙", nested: { ok: true } }, appToken: APP_TOKEN },
+      });
+      assert.equal(humanWriteB.isError, undefined, `写第二个扩展键失败：${JSON.stringify(humanWriteB)}`);
+      const readA2 = await client.callTool({
+        name: "extension_read",
+        arguments: { canvasPath: extRel, key: "ext-a" },
+      });
+      assert.deepEqual(readA2.structuredContent.data, { version: 1, mode: "probe" }, "写 ext-b 破坏或改动了 ext-a");
+      const diskMetaExt = await readJson(extMetaAbs);
+      assert.deepEqual(diskMetaExt.extensions["ext-a"], { version: 1, mode: "probe" });
+      assert.deepEqual(diskMetaExt.extensions["ext-b"], { name: "乙", nested: { ok: true } });
+      assert.equal(diskMetaExt.permissionMode, "confirm", "写扩展改动了权限档");
+      assert.equal(diskMetaExt.nodesMeta["ext-card"].role, "claim", "写扩展改动了 nodesMeta");
+      const diskCanvasExt = await readJson(extAbs);
+      hasOnlyOfficialKeys(diskCanvasExt);
+      assert.equal(Object.prototype.hasOwnProperty.call(diskCanvasExt, "extensions"), false, ".canvas 被写入 extensions 私有键");
+
+      const shallowWrite = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { mode: "merged", extra: true }, appToken: APP_TOKEN },
+      });
+      assert.equal(shallowWrite.isError, undefined, `shallow 合并失败：${JSON.stringify(shallowWrite)}`);
+      assert.deepEqual(shallowWrite.structuredContent.data, { version: 1, mode: "merged", extra: true }, "shallow 合并结果不对");
+      const replaceWrite = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { fresh: 1 }, merge: "replace", appToken: APP_TOKEN },
+      });
+      assert.equal(replaceWrite.isError, undefined, `replace 写入失败：${JSON.stringify(replaceWrite)}`);
+      assert.deepEqual(replaceWrite.structuredContent.data, { fresh: 1 }, "replace 没有整键替换");
+      const readBAfter = await client.callTool({
+        name: "extension_read",
+        arguments: { canvasPath: extRel, key: "ext-b" },
+      });
+      assert.deepEqual(readBAfter.structuredContent.data, { name: "乙", nested: { ok: true } }, "替换 ext-a 波及了 ext-b");
+      const badMerge = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { x: 1 }, merge: "deep", appToken: APP_TOKEN },
+      });
+      assert.equal(badMerge.isError, true, "非法 merge 没被拦截");
+      assert.ok(String(badMerge.content[0].text).includes("shallow / replace"), "非法 merge 提示不清楚");
+
+      const toAuto46 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: extRel, actor: "human", appToken: APP_TOKEN, ops: [{ op: "setPermission", mode: "auto" }] },
+      });
+      assert.equal(toAuto46.isError, undefined, `切到 auto 失败：${JSON.stringify(toAuto46)}`);
+      const robotAuto = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-c", patch: { by: "robot" } },
+      });
+      assert.equal(robotAuto.isError, undefined, `auto 档机器人写扩展被误拒：${JSON.stringify(robotAuto)}`);
+      assert.deepEqual(robotAuto.structuredContent.data, { by: "robot" });
+      const readC = await client.callTool({
+        name: "extension_read",
+        arguments: { canvasPath: extRel, key: "ext-c" },
+      });
+      assert.deepEqual(readC.structuredContent, { key: "ext-c", exists: true, data: { by: "robot" } });
+      const toConfirm46 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: extRel, actor: "human", appToken: APP_TOKEN, ops: [{ op: "setPermission", mode: "confirm" }] },
+      });
+      assert.equal(toConfirm46.isError, undefined, `切回 confirm 失败：${JSON.stringify(toConfirm46)}`);
+      const robotWrongToken = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-d", patch: { by: "robot" }, appToken: "wrong-token" },
+      });
+      assert.equal(robotWrongToken.isError, true, "confirm 档下错误凭证竟然写入了扩展");
+      assert.ok(String(robotWrongToken.content[0].text).includes("需确认"), "错误凭证拦截提示没写清需确认档");
+
+      for (const dangerousKey of ["__proto__", "prototype", "constructor"]) {
+        const badRead = await client.callTool({
+          name: "extension_read",
+          arguments: { canvasPath: extRel, key: dangerousKey },
+        });
+        assert.equal(badRead.isError, true, `extension_read 允许了危险键 ${dangerousKey}`);
+        assert.ok(String(badRead.content[0].text).includes(dangerousKey), `extension_read 危险键提示没点名 ${dangerousKey}`);
+        const badWrite = await client.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: extRel, key: dangerousKey, patch: { x: 1 }, appToken: APP_TOKEN },
+        });
+        assert.equal(badWrite.isError, true, `extension_write 允许了危险键 ${dangerousKey}`);
+        assert.ok(String(badWrite.content[0].text).includes(dangerousKey), `extension_write 危险键提示没点名 ${dangerousKey}`);
+      }
+      const pollutedPatch = JSON.parse('{"__proto__":{"polluted":true}}');
+      const badPatchProto = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: pollutedPatch, appToken: APP_TOKEN },
+      });
+      assert.equal(badPatchProto.isError, true, "patch 内的 __proto__ 没被拦截");
+      assert.ok(String(badPatchProto.content[0].text).includes("__proto__"), "patch 原型污染键提示没点名 __proto__");
+      assert.equal(({}).polluted, undefined, "发生原型污染");
+      assert.deepEqual((await readJson(extMetaAbs)).extensions["ext-a"], { fresh: 1 }, "原型污染拦截前已改动磁盘");
+      const emptyKey = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "   ", patch: { x: 1 }, appToken: APP_TOKEN },
+      });
+      assert.equal(emptyKey.isError, true, "空 key 没被拦截");
+      assert.ok(String(emptyKey.content[0].text).includes("key"), "空 key 提示没点名 key");
+      for (const [label, badPatch] of [["null", null], ["数组", [1, 2]], ["字符串", "bad"], ["数字", 3]]) {
+        const badPatchCall = await client.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: extRel, key: "ext-a", patch: badPatch, appToken: APP_TOKEN },
+        });
+        assert.equal(badPatchCall.isError, true, `patch 为 ${label} 时没被拦截`);
+        assert.ok(String(badPatchCall.content[0].text).includes("patch"), `patch 为 ${label} 提示没点名 patch`);
+      }
+
+      const metaBeforeStale = await fs.readFile(extMetaAbs, "utf8");
+      const staleWrite = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: extRel, key: "ext-a", patch: { stale: true }, expectedMtimeMs: 1, appToken: APP_TOKEN },
+      });
+      assert.equal(staleWrite.isError, true, "过期 expectedMtimeMs 没被拦截");
+      assert.ok(String(staleWrite.content[0].text).includes("外部改动"), "mtime 冲突提示不清楚");
+      assert.equal(await fs.readFile(extMetaAbs, "utf8"), metaBeforeStale, "mtime 冲突后磁盘被改动");
+      const stateAfterExt = await client.callTool({ name: "canvas_state", arguments: { canvasPath: extRel } });
+      assert.deepEqual(stateAfterExt.structuredContent.extensions["ext-b"], { name: "乙", nested: { ok: true } }, "canvas_state 读回 extensions 不完整");
+      ok("extension_read/write：ext-a 与 ext-b 互不破坏、shallow/replace 正确、原型污染与非法 patch 拦截、auto 机器人可写 / confirm 机器人拦截且人类带凭证可写、mtime 冲突拒写");
+
+      // 46.6 回环 MCP：listTools 解析 / 实时视口转发 / 扩展权限边界
+      const { pathToFileURL } = await import("node:url");
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+      const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+      const loopRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xh-v03-loop-"));
+      const loopDir = path.join(loopRoot, "回环");
+      await fs.mkdir(loopDir, { recursive: true });
+      const loopRel = "回环/46-回环.canvas";
+      const loopAbs = path.join(loopDir, "46-回环.canvas");
+      await fs.writeFile(loopAbs, JSON.stringify({
+        nodes: [{ id: "p-loop", type: "text", x: 100, y: 100, width: 300, height: 160, text: "### 回环基准卡\n\n视口落点基准" }],
+        edges: [],
+      }, null, 2), "utf8");
+      await fs.writeFile(`${loopAbs}.meta.json`, JSON.stringify({
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: { "p-loop": { role: "problem" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      }, null, 2), "utf8");
+      let inst3 = null;
+      let mcp3 = null;
+      let tr3 = null;
+      try {
+        inst3 = await startStandaloneServer({
+          root: loopRoot,
+          port: 0,
+          host: "127.0.0.1",
+          logPath: path.join(loopRoot, "watch-log.jsonl"),
+          quiet: true,
+        });
+        mcp3 = new Client({ name: "v03-loop-client", version: "1.0.0" }, { capabilities: {} });
+        tr3 = new StreamableHTTPClientTransport(new URL(inst3.mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${inst3.mcpToken}` } },
+        });
+        await mcp3.connect(tr3);
+        const listed46 = await mcp3.listTools();
+        const names46 = listed46.tools.map((tool) => tool.name);
+        for (const name of ["apply_layout_ops", "search_canvas", "extension_read", "extension_write"]) {
+          assert.ok(names46.includes(name), `回环 listTools 缺少 ${name}`);
+        }
+        const applyJson = listed46.tools.find((tool) => tool.name === "apply_layout_ops");
+        assert.ok(
+          applyJson && applyJson.inputSchema && applyJson.inputSchema.properties && applyJson.inputSchema.properties.ops,
+          "StreamableHTTP 回环客户端无法解析 apply_layout_ops 的 JSON schema",
+        );
+        const extReadJson = listed46.tools.find((tool) => tool.name === "extension_read");
+        assert.equal(extReadJson.annotations && extReadJson.annotations.readOnlyHint, true, "回环工具列表丢了 extension_read 只读标注");
+
+        const liveVp = { zoom: 1, x: -200, y: -100, w: 1200, h: 800 };
+        const uiPost46 = await fetch(`${inst3.url}api/ui-state`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": inst3.appToken },
+          body: JSON.stringify({ canvasPath: loopRel, viewport: liveVp, selection: [] }),
+        });
+        assert.equal(uiPost46.status, 200, "回环 /api/ui-state 上报失败");
+        const loopAdd = await mcp3.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: loopRel,
+            ops: [{ op: "addCard", id: "loop-vc", at: "viewport-center", width: 360, height: 200, text: "### 回环视口中心卡\n\n实时视口落点" }],
+          },
+        });
+        assert.equal(loopAdd.isError, undefined, `回环 /mcp 视口中心写入失败：${JSON.stringify(loopAdd)}`);
+        const loopNode = (await readJson(loopAbs)).nodes.find((node) => node.id === "loop-vc");
+        assert.ok(loopNode, "回环写入的节点没落盘");
+        assert.ok(Math.abs(loopNode.x + loopNode.width / 2 - 800) <= 8, `回环实时视口中心 x 偏了：${loopNode.x}`);
+        assert.ok(Math.abs(loopNode.y + loopNode.height / 2 - 500) <= 8, `回环实时视口中心 y 偏了：${loopNode.y}`);
+        assert.ok(
+          loopNode.x >= 200 && loopNode.y >= 100 && loopNode.x + loopNode.width <= 1400 && loopNode.y + loopNode.height <= 900,
+          "回环实时视口落点没夹紧在可见区域",
+        );
+        const loopSearch = await mcp3.callTool({
+          name: "search_canvas",
+          arguments: { canvasPath: loopRel, query: "回环视口", scope: "viewport" },
+        });
+        assert.equal(loopSearch.isError, undefined, `回环 search_canvas 失败：${JSON.stringify(loopSearch)}`);
+        assert.equal(loopSearch.structuredContent.total, 1, "回环 viewport 搜索没命中刚写的卡");
+        assert.equal(loopSearch.structuredContent.hits[0].id, "loop-vc");
+        const loopExtWrite = await mcp3.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: loopRel, key: "loop-ext", patch: { ok: true }, appToken: inst3.appToken },
+        });
+        assert.equal(loopExtWrite.isError, true, "回环 /mcp 自带宿主凭证竟然通过扩展写入");
+        assert.ok(String(loopExtWrite.content[0].text).includes("需确认"), "回环 /mcp 剥掉凭证后的拦截提示不清楚");
+        const loopExtRead = await mcp3.callTool({
+          name: "extension_read",
+          arguments: { canvasPath: loopRel, key: "loop-ext" },
+        });
+        assert.deepEqual(loopExtRead.structuredContent, { key: "loop-ext", exists: false, data: null });
+        ok("回环 MCP：listTools 解析 21 op 工具无报错；实时视口透传给 apply_layout_ops / search_canvas；/mcp 剥掉 appToken 后 confirm 扩展写入被拦截");
+      } finally {
+        if (mcp3) await mcp3.close().catch(() => {});
+        if (tr3) await tr3.close().catch(() => {});
+        if (inst3) await inst3.close().catch(() => {});
+        await fs.rm(loopRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    console.log("47) V04：文件夹收走 / 顶部圆钮掰卡 / 内部吸附画布 / 临时文件摞 / 幽灵与目标交融吸入");
+    {
+      const {
+        FOLDER_SNAP_RADIUS,
+        computeFolderSlots,
+        findNearestSlot,
+        applySlotSnapAndSwap,
+        classifyFolderDropError,
+      } = await import("../src/core/folder-spatial.js");
+      const uiDir47 = path.join(HERE, "..", "src", "ui");
+      const coreDir47 = path.join(HERE, "..", "src", "core");
+      const spatialSrc47 = await fs.readFile(path.join(coreDir47, "folder-spatial.js"), "utf8");
+      const stackNode47 = await fs.readFile(path.join(uiDir47, "StackNode.jsx"), "utf8");
+      const sheet47 = await fs.readFile(path.join(uiDir47, "StackSheet.jsx"), "utf8");
+      const fileStack47 = await fs.readFile(path.join(uiDir47, "FileStackNode.jsx"), "utf8");
+      const app47 = await fs.readFile(path.join(uiDir47, "App.jsx"), "utf8");
+      const model47 = await fs.readFile(path.join(uiDir47, "canvas-model.js"), "utf8");
+      const store47 = await fs.readFile(path.join(coreDir47, "canvas-store.js"), "utf8");
+      const css47 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const cssClean47 = css47.replace(/\/\*[\s\S]*?\*\//g, "");
+
+      // 47.1 纯空间模块：零 React / 零 DOM，至少 4 个槽位居中一行、按真实比例占位。
+      assert.equal(FOLDER_SNAP_RADIUS, 54, "内部磁吸半径不是 54px");
+      assert.equal(/from\s+["']react/.test(spatialSrc47), false, "folder-spatial.js 不该依赖 React");
+      assert.equal(/\b(document|window)\./.test(spatialSrc47), false, "folder-spatial.js 不该依赖 DOM");
+      const slots47 = computeFolderSlots(3, 1040, 560, {
+        sizes: [{ width: 320, height: 200 }, { width: 200, height: 200 }, { width: 320, height: 200 }],
+      });
+      assert.equal(slots47.length, 4, "少于 4 个成员也应摆出 4 个对齐槽位");
+      for (const slot of slots47) {
+        for (const key of ["index", "cx", "cy", "x", "y", "width", "height"]) {
+          assert.equal(typeof slot[key], "number", `槽位缺少数值字段 ${key}`);
+        }
+        assert.ok(Math.abs(slot.cx - (slot.x + slot.width / 2)) <= 2, "槽位中心与盒子横向误差超过 2px");
+        assert.ok(Math.abs(slot.cy - (slot.y + slot.height / 2)) <= 2, "槽位中心与盒子纵向误差超过 2px");
+      }
+      assert.equal(new Set(slots47.map((slot) => Math.round(slot.cy * 100))).size, 1, "4 个槽位没有排在同一水平中线上");
+      assert.ok(Math.abs((slots47[0].cx + slots47[3].cx) / 2 - 520) <= 2, "一排槽位没有相对画布居中");
+      for (let i = 0; i < slots47.length - 1; i += 1) {
+        assert.ok(slots47[i].x + slots47[i].width <= slots47[i + 1].x + 0.5, "相邻槽位互相重叠");
+      }
+      assert.ok(Math.abs(slots47[0].width / slots47[0].height - 1.6) < 0.03, "宽卡槽位没保持 1.6 的真实比例");
+      assert.ok(Math.abs(slots47[1].width / slots47[1].height - 1) < 0.03, "正方卡槽位没保持 1:1 的真实比例");
+      const slots5 = computeFolderSlots(5, 960, 520, {});
+      assert.equal(slots5.length, 5, "5 个成员应生成 5 个槽位");
+      assert.ok(slots5[4].cy > slots5[0].cy, "第 5 个槽位应换到下一行");
+      ok("V04 槽位计算 computeFolderSlots：零 React / 零 DOM、至少 4 槽位居中一行、按成员真实比例占位、超出 4 个换行居中");
+
+      // 47.2 54px 磁吸边界。
+      const base47 = computeFolderSlots(4, 1000, 500, {});
+      const first47 = base47[0];
+      const onEdge47 = findNearestSlot({ x: first47.cx + 54, y: first47.cy }, base47);
+      assert.ok(onEdge47 && onEdge47.index === 0, "距离 54px 整应命中最近槽位");
+      assert.ok(onEdge47 && Math.abs(onEdge47.distance - 54) < 1e-6, "最近槽位应带回真实距离");
+      assert.ok(onEdge47 && onEdge47.slot && onEdge47.slot.index === 0, "返回值应同时能取到 slot");
+      assert.equal(findNearestSlot({ x: first47.cx + 54.01, y: first47.cy }, base47), null, "超过 54px 应返回 null");
+      assert.equal(findNearestSlot({ x: 5, y: 5 }, base47), null, "远离槽位应返回 null");
+      const pick47 = findNearestSlot({ x: base47[2].cx + 8, y: base47[2].cy - 6 }, base47);
+      assert.equal(pick47 && pick47.index, 2, "多槽位靠近时应返回最近的那个");
+      ok("V04 findNearestSlot：54px 边界内命中最近槽位并带距离，超出 54px 返回 null");
+
+      // 47.3 吸附与交换。
+      const order47 = ["a", "b", "c", "d"];
+      const swap47 = applySlotSnapAndSwap(order47, "a", 2);
+      assert.deepEqual(swap47.orderIds, ["c", "b", "a", "d"], "目标槽位已有卡时应两者交换");
+      assert.equal(swap47.swappedWith, "c", "swappedWith 应记下被换走的那张卡");
+      assert.equal(swap47.snapped, true, "吸附成功应返回 snapped: true");
+      assert.deepEqual(order47, ["a", "b", "c", "d"], "applySlotSnapAndSwap 不该改动旧数组");
+      const stay47 = applySlotSnapAndSwap(order47, "b", 1);
+      assert.deepEqual(stay47.orderIds, ["a", "b", "c", "d"], "已在目标槽位时顺序应保持不变");
+      assert.equal(stay47.swappedWith, null, "没交换时 swappedWith 应为 null");
+      const hole47 = applySlotSnapAndSwap(["a", "b", null, null], "a", 3);
+      assert.deepEqual(hole47.orderIds, [null, "b", null, "a"], "拖进空槽位应落在目标槽并留空原槽");
+      assert.equal(hole47.swappedWith, null, "落进空槽位不应报交换对象");
+      assert.equal(applySlotSnapAndSwap(order47, "not-member", 1).snapped, false, "不在顺序里的成员不应被吸附");
+      ok("V04 槽位吸附/交换 applySlotSnapAndSwap：目标有卡互换槽位、空槽直接落位留空、已在原槽不动、不改旧数组");
+
+      // 47.4 4 类非法拖入统一拦截。
+      const meta47 = createEmptyMeta();
+      meta47.nodesMeta = {
+        "g-47": {},
+        "p-47": { role: "problem" },
+        "l-47": { locked: true },
+        "f-47": { role: "stack", container: "folder", stackTitle: "旧夹", collapsed: true, memberIds: [] },
+        "f2-47": { role: "stack", collapsed: true, memberIds: [] },
+        "ok-47": {},
+      };
+      const canvas47 = {
+        nodes: [
+          { id: "g-47", type: "group", x: 0, y: 0, width: 240, height: 120, label: "分组框" },
+          { id: "p-47", type: "text", x: 0, y: 0, width: 220, height: 100, text: "### 问题起点" },
+          { id: "l-47", type: "text", x: 0, y: 0, width: 220, height: 100, text: "### 锁定卡" },
+          { id: "f-47", type: "text", x: 0, y: 0, width: 220, height: 120, text: "旧夹" },
+          { id: "f2-47", type: "text", x: 0, y: 0, width: 220, height: 120, text: "旧夹二" },
+          { id: "ok-47", type: "text", x: 0, y: 0, width: 220, height: 100, text: "### 普通卡" },
+        ],
+        edges: [],
+      };
+      const dropOpts47 = { folderId: "f-47" };
+      const errGroup47 = classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "g-47" });
+      const errProblem47 = classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "p-47" });
+      const errLocked47 = classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "l-47" });
+      const errFolder47 = classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "f-47" });
+      const errFolder47b = classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "f2-47" });
+      assert.equal(errGroup47, "分组框不能放进文件夹", "分组框没被拦下或中文原因不对");
+      assert.equal(errProblem47, "问题卡是画布起点，不能放进文件夹", "问题卡没被拦下或中文原因不对");
+      assert.equal(errLocked47, "已锁定的卡片不能放进文件夹，请先解锁", "锁定卡没被拦下或中文原因不对");
+      assert.equal(errFolder47, "文件夹不能再嵌套进另一个文件夹", "container:folder 的另一文件夹没被拦下");
+      assert.equal(errFolder47b, "文件夹不能再嵌套进另一个文件夹", "role:stack 的另一文件夹没被拦下");
+      assert.equal(classifyFolderDropError(canvas47, meta47, { ...dropOpts47, nodeId: "ok-47" }), null, "合法普通卡应返回 null");
+      // 界面渲染态的 frame / stack 节点也按同一口径识别。
+      const flowNodeErr47 = classifyFolderDropError(
+        { nodes: [{ id: "frame-47", type: "frame", data: {} }, { id: "stk-47", type: "stack", data: {} }] },
+        createEmptyMeta(),
+        { folderId: "f-x", nodeId: "frame-47" },
+      );
+      assert.equal(flowNodeErr47, "分组框不能放进文件夹", "渲染态 frame 节点没按分组框拦截");
+      const flowFolderErr47 = classifyFolderDropError(
+        { nodes: [{ id: "stk-47", type: "stack", data: {} }] },
+        createEmptyMeta(),
+        { folderId: "f-x", nodeId: "stk-47" },
+      );
+      assert.equal(flowFolderErr47, "文件夹不能再嵌套进另一个文件夹", "渲染态 stack 节点没按另一文件夹拦截");
+      ok("V04 非法拖入 classification：分组框 / 问题卡 / 锁定卡 / 另一文件夹 4 类全部精准拦截并返回可读中文原因，合法卡放行");
+
+      // 47.5 planAddToStack / requirePlainMember 锁定卡物理拒写。
+      const metaLock47 = JSON.parse(JSON.stringify(meta47));
+      const beforeLock47 = JSON.stringify(metaLock47);
+      let lockThrown47 = "";
+      try {
+        planAddToStack(canvas47, metaLock47, { stackId: "f-47", nodeId: "l-47" });
+      } catch (err) {
+        lockThrown47 = String(err && err.message ? err.message : err);
+      }
+      assert.ok(lockThrown47.includes("已锁定") && lockThrown47.includes("解锁"), `planAddToStack 没拦住锁定卡：${lockThrown47}`);
+      assert.equal(JSON.stringify(metaLock47), beforeLock47, "锁定卡拒写后元数据不该被改动");
+      assert.ok(store47.includes("entry.locked === true"), "requirePlainMember 缺 locked === true 保护");
+      // 锁定文件夹本身也拒收新成员。
+      const metaLockFolder47 = JSON.parse(JSON.stringify(meta47));
+      metaLockFolder47.nodesMeta["f-47"].locked = true;
+      assert.throws(
+        () => planAddToStack(canvas47, metaLockFolder47, { stackId: "f-47", nodeId: "ok-47" }),
+        /锁定/,
+        "锁定的文件夹不应再收新成员",
+      );
+      ok("V04 锁定卡保护：planAddToStack / requirePlainMember 物理拒写 locked === true 成员与锁定文件夹，元数据原样不动");
+
+      // 47.6 组件静态契约：圆钮掰卡与本体进入内部严格分离。
+      assert.ok(stackNode47.includes('aria-label={fanOpen ? "收回预览卡片" : "展开预览卡片"}'), "StackNode 缺顶部圆形箭头钮的中文 aria-label");
+      assert.ok(stackNode47.includes("setFanOpen") && stackNode47.includes("ff-fan") && stackNode47.includes("toggleFan"), "StackNode 缺 ff-fan 状态切换");
+      assert.equal(stackNode47.includes("ff-stage-inside"), false, "StackNode 不得带 ff-stage-inside（掰卡绝不能进入内部画布）");
+      assert.ok(stackNode47.includes("event.stopPropagation()") && stackNode47.includes("onPointerDown={(event) => event.stopPropagation()}"), "圆钮点击没有 stopPropagation 隔离");
+      assert.ok(stackNode47.includes('data-drop-over={dropOver && !dropInvalid ? "true" : undefined}'), "StackNode 缺 data-drop-over 落点标记");
+      assert.ok(stackNode47.includes('data-drop-invalid={dropInvalid ? "true" : undefined}'), "StackNode 缺 data-drop-invalid 非法标记");
+      assert.ok(stackNode47.includes("松手放入文件夹"), "StackNode 缺「松手放入文件夹」上方标签");
+      assert.ok(stackNode47.includes("stack-drop-tag") && stackNode47.includes("role=\"alert\""), "StackNode 缺非法拒绝原因标签");
+      assert.ok(stackNode47.includes("ff-ink-wash") && stackNode47.includes("data-inhaling") && stackNode47.includes("clearInhale"), "StackNode 缺吸入墨晕 / 吸入态标记");
+      assert.ok(stackNode47.includes("stack-peek"), "StackNode 缺顶部 peek 封口元素");
+      assert.ok(stackNode47.includes("expandStack"), "StackNode 本体点击没调用 expandStack 进入内部吸附画布");
+
+      assert.ok(sheet47.includes("stack-sheet ff-stage-inside"), "StackSheet 缺 ff-stage-inside 容器类");
+      assert.ok(sheet47.includes('aria-label="返回外部画布"') && sheet47.includes("↑"), "StackSheet 左上缺 ↑ 退出按钮");
+      assert.ok(sheet47.includes('event.key !== "Escape"'), "StackSheet 缺 Esc 退出");
+      assert.ok(sheet47.includes("FOLDER_SNAP_RADIUS") && sheet47.includes("findNearestSlot") && sheet47.includes("applySlotSnapAndSwap"), "StackSheet 没复用 54px 磁吸与槽位交换纯函数");
+      assert.ok(sheet47.includes("computeFolderSlots"), "StackSheet 没复用 computeFolderSlots 排对齐槽位");
+      assert.ok(sheet47.includes("已吸附对齐"), "StackSheet 缺「已吸附对齐」状态文案");
+      assert.ok(sheet47.includes("setStackOrder") && sheet47.includes("stackOrder"), "StackSheet 没把交换结果写回 stackOrder");
+      assert.ok(sheet47.includes("SNAP_MAX_ERROR_PX = 2"), "StackSheet 缺吸附误差 <= 2px 约束");
+      assert.ok(sheet47.includes("screenToFlowPoint") && sheet47.includes("removeFromStack(node.id, stackId") && sheet47.includes("highlightedMemberId"), "StackSheet 丢了拖出落点 / 搜索高亮 / 移出成员既有契约");
+      assert.equal(sheet47.includes("fitView") || sheet47.includes("setViewport") || sheet47.includes("<iframe"), false, "StackSheet 不得使用 fitView / setViewport / iframe");
+
+      // 47.7 临时文件摞（Stack）独立语义与检测。
+      assert.ok(fileStack47.includes("pile-badge") && fileStack47.includes("pile-edge") && fileStack47.includes("data-count={count}"), "FileStackNode 缺数量角标或底层错位边");
+      assert.ok(fileStack47.includes('data-selected={selected ? "true" : undefined}'), "FileStackNode 缺选中态呈现");
+      assert.equal(/folderId|stackTitle|expandStack|ff-stage-inside|stack-badge|stack-backing/.test(fileStack47), false, "FileStackNode 不得进入内部、不得写文件夹归属或复用文件夹标题 / 染色类");
+      assert.equal(/onClick/.test(fileStack47), false, "FileStackNode 不该自己响应点击进入任何视图，只由画布切换选中");
+      assert.ok(model47.includes("detectFileStacks") && model47.includes("isFileStackMember"), "canvas-model 缺临时文件摞检测函数");
+      assert.ok(model47.includes('node.type === "media" || node.type === "fileStack"'), "toCanvas 没把临时文件摞封面按 file 节点写回，会丢文件字段");
+      const detected47 = detectFileStacks([
+        { id: "pdf-1", type: "media", position: { x: 100, y: 100 }, data: { file: "资料/一.pdf" } },
+        { id: "pdf-2", type: "media", position: { x: 132, y: 132 }, data: { file: "资料/二.pdf" } },
+        { id: "pdf-3", type: "media", position: { x: 164, y: 164 }, data: { file: "资料/三.pdf" } },
+        { id: "pdf-far", type: "media", position: { x: 900, y: 900 }, data: { file: "资料/四.pdf" } },
+        { id: "img-near", type: "media", position: { x: 100, y: 100 }, data: { file: "资料/图.png" } },
+        { id: "folder-near", type: "stack", position: { x: 100, y: 100 }, data: { file: "资料/夹.pdf" } },
+      ]);
+      assert.equal(detected47.length, 1, "重叠的 3 份 PDF 应被识别为 1 摞临时文件摞");
+      assert.equal(detected47[0].count, 3, "临时文件摞份数不对");
+      assert.equal(detected47[0].coverId, "pdf-1", "临时文件摞封面应是最先落下的那份");
+      assert.deepEqual(detected47[0].memberIds, ["pdf-1", "pdf-2", "pdf-3"], "临时文件摞成员列表不对");
+      assert.equal(detectFileStacks([{ id: "alone-47", type: "media", position: { x: 0, y: 0 }, data: { file: "a.pdf" } }]).length, 0, "单独一份文件不该成摞");
+      assert.ok(app47.includes("FileStackNode") && app47.includes("fileStack: FileStackNode"), "App 没注册 fileStack 节点类型");
+      assert.ok(app47.includes("detectFileStacks") && app47.includes('type: "fileStack"'), "App 视图层没把重叠文件切到临时文件摞视图");
+      const fsDragBody47 = (app47.match(/function handleNodeDragStart\(event, node\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(fsDragBody47.includes('node.type === "fileStack"') && fsDragBody47.includes("childIds"), "临时文件摞起拖时没把成员算进整摞拖动");
+      const fsSerialized47 = toCanvas(
+        [{ id: "pdf-1", type: "fileStack", position: { x: 10, y: 20 }, width: 220, height: 140, data: { file: "资料/一.pdf", files: [], count: 3 } }],
+        [],
+      );
+      assert.equal(fsSerialized47.nodes[0].type, "file", "临时文件摞封面保存时应保持官方 file 节点");
+      assert.equal(fsSerialized47.nodes[0].file, "资料/一.pdf", "临时文件摞封面的 file 字段不能丢");
+      assert.equal("folderId" in fsSerialized47.nodes[0], false, "临时文件摞不应往 .canvas 写私有归属字段");
+      ok("V04 临时文件摞 Stack：重叠 PDF 自动成摞、封面最上 / 底层 2 层错位边 / 数量角标、点击只选中不进入、整摞可拖、不写 folderId 与文件夹染色");
+
+      // 47.8 拖放幽灵预告、交融吸入、toast 与撤销接入。
+      assert.ok(app47.includes("classifyFolderDropError") && app47.includes("folderDropAt"), "App 拖放没接统一 4 类非法判定");
+      assert.ok(app47.includes("dropInvalid") && app47.includes("data-drop-invalid") === false, "App 缺 dropInvalid 状态");
+      assert.ok(app47.includes("const rect = el.getBoundingClientRect();") && app47.includes("rect.left - 8") && app47.includes("rect.right + 8"), "文件夹拖放热区没有外扩 8px");
+      assert.ok(app47.includes('notify("已吸入 · 幽灵与目标交融")'), "App 缺「已吸入 · 幽灵与目标交融」toast");
+      assert.ok(app47.includes("playInhale") && app47.includes("inhaleGhost") && app47.includes("moveDragGhost"), "App 缺吸入幽灵 / 1:1 跟手幽灵实现");
+      assert.ok(app47.includes("ghostRef") && app47.includes("el.style.transform = `translate3d("), "被拖幽灵没有直接写 transform 跟手");
+      const addStackBody47 = (app47.match(/async function addToStack\(nodeId, stackId, options = \{\}\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(addStackBody47.includes("if (!options.silentHistory) pushHistory();"), "addToStack 没把合法吸入记入撤销栈");
+      const dragStopBody47 = (app47.match(/function handleNodeDragStop\(event, node\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(dragStopBody47.includes('addToStack(node.id, hit.stackId, { silentNotify: true })') && dragStopBody47.includes("playInhale("), "合法松手没有走 addToStack 撤销路径并触发吸入动画");
+      assert.ok(dragStopBody47.includes("if (!hit || hit.error || stackLocked(hit.stackId)) return;"), "非法落点松手没有直接返回（数据应保持不变）");
+      assert.ok(app47.includes('data-visible={dragGhost && (dropStackId || dropInvalid) ? "true" : "false"}'), "拖离热区时幽灵没有清除");
+      assert.ok(app47.includes("clearDropTargets()"), "App 缺拖离 / 松手清空 drop 状态");
+      ok("V04 拖放幽灵与交融吸入：8px 外扩热区、合法/非法双态、1:1 幽灵 opacity 0.82、松手缩小吸入 + 墨晕 + 重鼓、toast 与一步撤销接入");
+
+      // 47.9 V10 令牌纪律与红线（只看新增 V04 样式块 + 新增/改动文件）。
+      const v04Start47 = css47.indexOf("Issue 19 · V04");
+      assert.ok(v04Start47 > 0, "styles.css 缺少 Issue 19 · V04 样式段");
+      const v04Css47 = css47.slice(v04Start47).replace(/\/\*[\s\S]*?\*\//g, "");
+      assert.equal(/\b(?:340|360|420)ms\b/.test(v04Css47), false, "V04 样式仍裸写 340/360/420ms");
+      const v04OverBudget47 = [...v04Css47.matchAll(/\b(\d+(?:\.\d+)?)ms\b/g)].map((m) => Number(m[1])).filter((value) => value > 300);
+      assert.deepEqual(v04OverBudget47, [], `V04 仍有超过 300ms 的裸写时长：${v04OverBudget47.join(", ")}`);
+      for (const token47 of ["var(--dur-blend)", "var(--dur-capsule)", "var(--dur-space)", "var(--dur-ink)", "var(--ease-viscous)"]) {
+        assert.ok(v04Css47.includes(token47), `V04 样式没引用 V10 令牌 ${token47}`);
+      }
+      const v04Transitions47 = v04Css47.match(/transition\s*:[^;]+;/g) || [];
+      assert.ok(v04Transitions47.length > 0, "V04 样式缺少过渡声明");
+      for (const decl47 of v04Transitions47) {
+        assert.equal(/\b(left|width)\b/.test(decl47), false, `V04 仍有 left/width 几何过渡：${decl47.replace(/\s+/g, " ")}`);
+      }
+      const v04Animations47 = [...v04Css47.matchAll(/animation\s*:\s*([^;]+);/g)].map((m) => m[1].trim()).filter((value) => value !== "none");
+      assert.ok(v04Animations47.length >= 3, "V04 样式缺少动效声明");
+      for (const anim47 of v04Animations47) {
+        assert.ok(anim47.includes("var(--dur-") && anim47.includes("var(--ease-"), `V04 动画未引用 V10 时长 / 缓动令牌：${anim47}`);
+      }
+      const v04HoverStack47 = [];
+      const v04HoverOutside47 = [];
+      for (const line47 of v04Css47.split("\n")) {
+        const trimmed47 = line47.trim();
+        if (trimmed47.includes(":hover") && !v04HoverStack47.some(Boolean)) v04HoverOutside47.push(trimmed47);
+        for (const ch47 of line47) {
+          if (ch47 === "{") v04HoverStack47.push(trimmed47.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch47 === "}") v04HoverStack47.pop();
+        }
+      }
+      assert.deepEqual(v04HoverOutside47, [], `V04 有 :hover 没包进悬停能力媒体查询：${v04HoverOutside47[0] || ""}`);
+      assert.equal(v04HoverStack47.length, 0, "V04 样式块花括号不平衡");
+      assert.ok(v04Css47.includes("translateY(-3px) scale(1.018)"), "V04 缺悬停轻抬 translateY(-3px) scale(1.018)");
+      assert.ok(/\.stack-shell\[data-drop-over="true"\]\s+\.stack-card\s*\{[^}]*border-color:\s*var\(--accent\)/s.test(v04Css47), "V04 合法落点缺 2px 暖橙边框 var(--accent)");
+      assert.ok(/\.stack-shell\[data-drop-over="true"\]\s+\.stack-card\s*\{[^}]*scale\(1\.035\)/s.test(v04Css47), "V04 合法落点缺轻鼓 scale(1.035)");
+      assert.ok(/\.stack-shell\[data-drop-invalid="true"\]\s+\.stack-card\s*\{[^}]*border-color:\s*var\(--danger\)/s.test(v04Css47), "V04 非法落点缺 clear 拒绝边框");
+      assert.ok(v04Css47.includes("opacity: 0.82") && v04Css47.includes("opacity: .82"), "V04 被拖幽灵缺 opacity: .82");
+      assert.ok(/radial-gradient\([^)]*var\(--accent\)/.test(v04Css47), "V04 墨晕缺暖橙 radial-gradient");
+      const inkPeak47 = v04Css47.match(/@keyframes ff-ink-wash \{[\s\S]*?32% \{ opacity: ([0-9.]+); \}/);
+      assert.ok(inkPeak47 && Number(inkPeak47[1]) <= 0.34, "V04 墨晕峰值透明度超过 .34");
+      assert.ok(/@keyframes ff-inhale-fall[\s\S]*scale\((?:0)?\.2\) rotate\(7deg\)[\s\S]*opacity: 0;/.test(v04Css47), "V04 吸入幽灵缺 scale(.2) rotate(7deg) opacity(0)");
+      assert.ok(/@keyframes ff-folder-gulp[\s\S]*scale\(1\.05\)[\s\S]*scale\(1\)/.test(v04Css47), "V04 文件夹缺 scale(1.05 -> 1) 轻收");
+      assert.ok(v04Css47.includes("ff-fan-card") && v04Css47.includes("rotate(180deg)"), "V04 掰卡缺扇形缩略或箭头翻转");
+      assert.equal(/filter:\s*(?:drop-shadow|blur)\(/.test(v04Css47), false, "V04 动效不应使用发光滤镜");
+      assert.ok(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.ff-fan-card[\s\S]*transition:\s*none/.test(v04Css47), "V04 缺减动效兜底");
+      assert.equal(/backdrop-filter\s*:/.test(v04Css47), false, "V04 不应新增磨砂");
+      // 矮旧文件夹防裁切：合理 min-height 与可收缩摘要区。
+      assert.ok(/\.stack-card\s*\{[^}]*min-height:\s*\d+px/s.test(v04Css47), "V04 没给 .stack-card 设置合理 min-height");
+      assert.ok(/\.stack-summary\s*\{[^}]*flex:\s*0 1 auto[^}]*min-height:\s*0/s.test(v04Css47), "V04 摘要区不能弹性收缩，矮旧卡会裁掉标题 / 计数");
+      assert.ok(/\.ff-slot-card\s*\{[^}]*position:\s*absolute/s.test(v04Css47), "V04 内部成员卡没按槽位绝对定位");
+      void cssClean47;
+
+      const banned47 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite47 = /#(?:f{3}|f{6})(?![0-9a-f])/i;
+      const whiteSource47 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name47, src47] of [
+        ["folder-spatial.js", spatialSrc47],
+        ["StackNode.jsx", stackNode47],
+        ["StackSheet.jsx", sheet47],
+        ["FileStackNode.jsx", fileStack47],
+        ["App.jsx", app47],
+        ["canvas-model.js", model47],
+        ["canvas-store.js", store47],
+        ["styles.css", css47],
+      ]) {
+        for (const word47 of banned47) assert.equal(src47.includes(word47), false, `${name47} 命中禁用词`);
+        assert.equal(pureWhite47.test(src47) || whiteSource47.test(src47), false, `${name47} 出现纯白字面量`);
+      }
+      const selfSrc47 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      for (const word47 of banned47) assert.equal(selfSrc47.includes(word47), false, "smoke.test.mjs 命中禁用词");
+      ok("V04 红线与 V10 复用：全部动效走令牌、无 340/360/420 裸写、无 left/width 过渡、hover 全包媒体查询、减动效兜底、矮卡防裁切、零纯白、零禁用词");
+    }
+
+    console.log("48) V05：新建文件夹与就地改名 / 分组可逆 / Eject All · 清空 · 删除确认撤销 / 窄屏 2 列");
+    {
+      const { computeFolderSlots } = await import("../src/core/folder-spatial.js");
+      const uiDir48 = path.join(HERE, "..", "src", "ui");
+      const coreDir48 = path.join(HERE, "..", "src", "core");
+      const app48 = await fs.readFile(path.join(uiDir48, "App.jsx"), "utf8");
+      const stackNode48 = await fs.readFile(path.join(uiDir48, "StackNode.jsx"), "utf8");
+      const sheet48 = await fs.readFile(path.join(uiDir48, "StackSheet.jsx"), "utf8");
+      const dock48 = await fs.readFile(path.join(uiDir48, "Dock.jsx"), "utf8");
+      const store48 = await fs.readFile(path.join(coreDir48, "canvas-store.js"), "utf8");
+      const spatial48 = await fs.readFile(path.join(coreDir48, "folder-spatial.js"), "utf8");
+      const css48 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+
+      // 48.1 窄屏 2 列：480 宽自动 2 列且单卡宽 >= 180px；1280 仍 4 列居中一行。
+      const sizes48 = Array.from({ length: 4 }, () => ({ width: 320, height: 200 }));
+      const slots480 = computeFolderSlots(4, 480, 800, { sizes: sizes48 });
+      assert.equal(slots480.length, 4, "480 宽应仍生成 4 个槽位");
+      assert.ok(Math.abs(slots480[0].cy - slots480[1].cy) <= 1, "480 宽第 1、2 张应排在同一行");
+      assert.ok(slots480[2].cy > slots480[0].cy + 10, "480 宽第 3 张应换到第二行");
+      assert.ok(Math.abs(slots480[0].x - slots480[2].x) <= 1 && Math.abs(slots480[1].x - slots480[3].x) <= 1, "480 宽应稳定两列对齐");
+      assert.ok(slots480.every((slot) => slot.width >= 180), `480 宽单卡宽度跌破 180px：${slots480.map((slot) => slot.width).join(",")}`);
+      assert.ok(slots480.every((slot) => slot.height >= 90), "480 宽单卡高度过矮，标题与按钮会裁切");
+      assert.ok(Math.abs((slots480[0].cx + slots480[1].cx) / 2 - 240) <= 2, "480 宽两列应相对舞台居中");
+      const slots480Explicit = computeFolderSlots(4, 480, 800, { sizes: sizes48, columns: 4 });
+      assert.equal(new Set(slots480Explicit.map((slot) => Math.round(slot.cy))).size, 1, "显式指定 4 列时不应强行切成 2 列");
+      const slots1280 = computeFolderSlots(4, 1280, 800, { sizes: sizes48 });
+      assert.equal(new Set(slots1280.map((slot) => Math.round(slot.cy))).size, 1, "1280 宽应保持 4 列同一行");
+      assert.ok(Math.abs((slots1280[0].cx + slots1280[3].cx) / 2 - 640) <= 2, "1280 宽一行应相对舞台居中");
+      for (let i = 0; i < slots1280.length - 1; i += 1) {
+        assert.ok(slots1280[i].x + slots1280[i].width <= slots1280[i + 1].x + 0.5, "1280 宽相邻槽位重叠");
+      }
+      assert.ok(sheet48.includes("computeFolderSlots(order.length, stage.width, stage.height, { sizes, gap: 18, padding: 30 })"), "StackSheet 没把列数交给窄屏自动规则");
+      assert.equal(sheet48.includes("columns: 4"), false, "StackSheet 仍显式传 columns: 4");
+      assert.ok(spatial48.includes("FOLDER_NARROW_WIDTH = 640") && spatial48.includes("FOLDER_NARROW_COLUMNS = 2"), "folder-spatial 缺窄屏阈值或 2 列常量");
+      ok("V05 窄屏槽位：480×800 自动 2 列、单卡 202×126（宽 >= 180px）不裁切；1280×800 仍 4 列居中一行；显式列数优先");
+
+      // 48.2 新建空文件夹持久化：新建 → 改名（含空名回退）→ 存盘重读 → 拖入 2 张 → 拖出 1 张。
+      const rel48 = "编排/48-空夹.canvas";
+      const abs48 = path.join(root, "编排", "48-空夹.canvas");
+      await fs.mkdir(path.dirname(abs48), { recursive: true });
+      await fs.writeFile(abs48, `${JSON.stringify({ nodes: [], edges: [] }, null, 2)}\n`, "utf8");
+      const opened48 = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: rel48 } });
+      assert.equal(opened48.isError, undefined, `空画布读取失败：${JSON.stringify(opened48)}`);
+      const baseCanvas48 = opened48.structuredContent.canvas;
+      const baseMeta48 = opened48.structuredContent.meta;
+      const createPlan48 = planCreateFolder(baseCanvas48, baseMeta48, {
+        folderId: "v05-empty",
+        x: 120,
+        y: 140,
+        width: 320,
+        height: 200,
+      });
+      assert.equal(createPlan48.title, DEFAULT_FOLDER_TITLE, "新建文件夹默认标题没回退「新建文件夹」");
+      assert.equal(createPlan48.node.type, "text", "新建文件夹代表必须是官方 text 节点");
+      assert.deepEqual(Object.keys(createPlan48.node).filter((key) => !NODE_KEYS.includes(key)), [], "新建文件夹代表节点带进了非官方键");
+      assert.equal(createPlan48.nodesMeta["v05-empty"].explicitEmpty, true, "新建空夹没标记 explicitEmpty");
+      assert.deepEqual(createPlan48.nodesMeta["v05-empty"].memberIds, [], "新建空夹成员表应为空");
+      const renamed48 = planRenameStack({ nodesMeta: createPlan48.nodesMeta }, { stackId: "v05-empty", title: "读后资料" });
+      assert.equal(renamed48.title, "读后资料");
+      assert.equal(renamed48.nodesMeta["v05-empty"].stackTitle, "读后资料", "改名没写进 stackTitle");
+      const blankRename48 = planRenameStack({ nodesMeta: renamed48.nodesMeta }, { stackId: "v05-empty", title: "  \t " });
+      assert.equal(blankRename48.title, DEFAULT_FOLDER_TITLE, "空名没回退「新建文件夹」");
+      assert.equal(blankRename48.nodesMeta["v05-empty"].stackTitle, DEFAULT_FOLDER_TITLE, "空名回退没落到元数据");
+      const finalRename48 = planRenameStack({ nodesMeta: blankRename48.nodesMeta }, { stackId: "v05-empty", title: "读后资料" });
+      assert.deepEqual(
+        Object.keys(finalRename48.nodesMeta["v05-empty"]).sort(),
+        ["collapsed", "container", "explicitEmpty", "fanLayout", "memberIds", "stackTitle"],
+        "改名顺手改坏或污染了文件夹元数据字段",
+      );
+      const saved48 = await client.callTool({
+        name: "app_save_canvas",
+        arguments: {
+          canvasPath: rel48,
+          canvas: { nodes: [{ ...createPlan48.node, text: finalRename48.title }], edges: [] },
+          meta: { ...baseMeta48, nodesMeta: finalRename48.nodesMeta },
+          expectedMtimeMs: opened48.structuredContent.mtimeMs,
+          appToken: APP_TOKEN,
+        },
+      });
+      assert.equal(saved48.isError, undefined, `新建空夹保存失败：${JSON.stringify(saved48)}`);
+      assert.equal(saved48.structuredContent.saved, true, "新建空夹未成功写盘");
+      const diskCanvas48 = await readJson(abs48);
+      const diskMeta48 = await readJson(`${abs48}.meta.json`);
+      assert.equal(diskCanvas48.nodes.length, 1, "空夹代表没写进 .canvas");
+      assert.equal(diskCanvas48.nodes[0].id, "v05-empty");
+      assert.equal(diskCanvas48.nodes[0].type, "text");
+      assert.equal(diskCanvas48.nodes[0].text, "读后资料", "改后的标题没进官方正文");
+      assert.deepEqual(Object.keys(diskCanvas48.nodes[0]).filter((key) => !NODE_KEYS.includes(key)), [], "存盘时往 .canvas 注入了私有键");
+      assert.equal(diskMeta48.nodesMeta["v05-empty"].explicitEmpty, true, "存盘后 explicitEmpty 丢了");
+      assert.equal(diskMeta48.nodesMeta["v05-empty"].stackTitle, "读后资料", "存盘后 stackTitle 丢了");
+      assert.deepEqual(diskMeta48.nodesMeta["v05-empty"].memberIds, []);
+      const reopened48 = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: rel48 } });
+      assert.equal(reopened48.isError, undefined, `空夹重开失败：${JSON.stringify(reopened48)}`);
+      const reopenedCanvas48 = reopened48.structuredContent.canvas;
+      const reopenedMeta48 = reopened48.structuredContent.meta;
+      assert.ok(reopenedCanvas48.nodes.some((node) => node.id === "v05-empty"), "刷新重开后空文件夹代表卡丢了");
+      assert.ok(isStackEntry(reopenedMeta48, "v05-empty"), "刷新重开后空文件夹元数据丢了");
+      assert.equal(reopenedMeta48.nodesMeta["v05-empty"].explicitEmpty, true, "刷新重开后 explicitEmpty 丢了");
+      assert.equal(reopenedMeta48.nodesMeta["v05-empty"].stackTitle, "读后资料", "刷新重开后改名结果丢了");
+      assert.deepEqual(pruneGhostStackNodes(reopenedCanvas48, reopenedMeta48, reopenedMeta48).removedIds, [], "空文件夹被幽灵清理误删");
+      const ghostCanvas48 = { nodes: [card("ghost-old48", 0, 0, "旧空叠"), createPlan48.node], edges: [] };
+      const ghostRawMeta48 = {
+        nodesMeta: {
+          "ghost-old48": { container: "folder", stackTitle: "旧空叠", memberIds: [] },
+          "v05-empty": finalRename48.nodesMeta["v05-empty"],
+        },
+      };
+      const ghostReconciled48 = reconcileMeta(ghostCanvas48, ghostRawMeta48);
+      assert.equal(ghostReconciled48.nodesMeta["ghost-old48"], undefined, "旧版无成员幽灵代表没被清理");
+      assert.ok(isStackEntry(ghostReconciled48, "v05-empty"), "reconcileMeta 误删了显式空夹");
+      assert.deepEqual(pruneGhostStackNodes(ghostCanvas48, ghostRawMeta48, ghostReconciled48).removedIds, ["ghost-old48"], "幽灵节点清理名单不对");
+
+      const m1Card48 = card("v05-m1", 44, 66, "成员一：先有根", 210, 110);
+      const m2Card48 = card("v05-m2", 304, 92, "成员二：再长叶", 220, 120);
+      const dragCanvas48 = {
+        nodes: [...reopenedCanvas48.nodes, m1Card48, m2Card48],
+        edges: [{ id: "e-v05-m", fromNode: "v05-m1", toNode: "v05-m2" }],
+      };
+      const dragMeta0 = reconcileMeta(dragCanvas48, reopenedMeta48);
+      const addOne48 = planAddToStack(dragCanvas48, dragMeta0, { stackId: "v05-empty", nodeId: "v05-m1" });
+      const addTwo48 = planAddToStack(dragCanvas48, { ...dragMeta0, nodesMeta: addOne48.nodesMeta }, { stackId: "v05-empty", nodeId: "v05-m2" });
+      const dragMeta2 = reconcileMeta(dragCanvas48, { ...dragMeta0, nodesMeta: addTwo48.nodesMeta });
+      assert.deepEqual(dragMeta2.nodesMeta["v05-empty"].memberIds, ["v05-m1", "v05-m2"], "拖入 2 张后成员表或计数不对");
+      assert.equal(dragMeta2.nodesMeta["v05-empty"].memberIds.length, 2, "拖入 2 张后计数不是 2");
+      assert.equal(dragMeta2.nodesMeta["v05-empty"].explicitEmpty, true, "拖入成员后空夹长期留存标记丢了");
+      assert.deepEqual(dragCanvas48.nodes.find((node) => node.id === "v05-m1"), m1Card48, "拖入后成员原生坐标 / 宽高被改");
+      assert.deepEqual(dragCanvas48.nodes.find((node) => node.id === "v05-m2"), m2Card48, "拖入后成员原生坐标 / 宽高被改");
+      assert.deepEqual(dragCanvas48.edges, [{ id: "e-v05-m", fromNode: "v05-m1", toNode: "v05-m2" }], "拖入后成员连线被改");
+      assert.deepEqual(dragMeta2.nodesMeta["v05-m1"].originPos, { x: 44, y: 66, width: 210, height: 110 }, "归位参照没记住原生坐标");
+      const collapsedView48 = toFlowNodes(dragCanvas48, dragMeta2);
+      const collapsedById48 = new Map(collapsedView48.map((node) => [node.id, node]));
+      assert.equal(collapsedById48.get("v05-empty").type, "stack", "新建文件夹没渲染成 stack");
+      assert.equal(collapsedById48.get("v05-empty").data.memberIds.length, 2, "收起态计数或成员表不对");
+      assert.equal(collapsedById48.get("v05-m1").hidden, true, "收起态成员没收进代表卡");
+      assert.equal(collapsedById48.get("v05-m2").hidden, true, "收起态成员没收进代表卡");
+      const expandedMeta48 = {
+        ...dragMeta2,
+        nodesMeta: { ...dragMeta2.nodesMeta, "v05-empty": { ...dragMeta2.nodesMeta["v05-empty"], collapsed: false } },
+      };
+      const expandedView48 = toFlowNodes(dragCanvas48, expandedMeta48);
+      const expandedById48 = new Map(expandedView48.map((node) => [node.id, node]));
+      assert.equal(expandedById48.get("v05-empty").hidden, true, "展开后代表卡应退场让位给成员");
+      assert.equal(expandedById48.get("v05-m1").hidden, false, "展开后成员一应可见可操作");
+      assert.equal(expandedById48.get("v05-m2").hidden, false, "展开后成员二应可见可操作");
+      assert.equal(expandedById48.get("v05-m1").data.text, "成员一：先有根");
+      assert.equal(expandedById48.get("v05-m2").data.text, "成员二：再长叶");
+      const removeOne48 = planRemoveFromStack(dragCanvas48, dragMeta2, { stackId: "v05-empty", nodeId: "v05-m1", dropPos: { x: 520, y: 280 } });
+      assert.deepEqual(removeOne48.memberIds, ["v05-m2"], "拖出 1 张后成员表不对");
+      assert.deepEqual(removeOne48.dropPos, { x: 520, y: 280 }, "拖出后的落点没透传");
+      assert.equal(removeOne48.removedNodeIds, undefined, "显式空夹拖出成员后不该退场");
+      assert.equal(removeOne48.nodesMeta["v05-empty"].explicitEmpty, true, "拖出后显式空夹标记丢了");
+      assert.equal(removeOne48.nodesMeta["v05-m1"].stackId, undefined, "拖出的卡仍挂着 stackId");
+      assert.equal(removeOne48.nodesMeta["v05-m1"].originPos, undefined, "拖出的卡仍挂着 originPos");
+      assert.equal(removeOne48.nodesMeta["v05-m2"].stackId, "v05-empty", "留下的卡归属丢了");
+      const afterRemoveMeta48 = reconcileMeta(dragCanvas48, { ...dragMeta2, nodesMeta: removeOne48.nodesMeta });
+      assert.ok(isStackEntry(afterRemoveMeta48, "v05-empty"), "拖出 1 张后文件夹本体丢了");
+      assert.equal(afterRemoveMeta48.nodesMeta["v05-empty"].memberIds.length, 1, "拖出 1 张后计数没变 1");
+      assert.ok(dragCanvas48.nodes.some((node) => node.id === "v05-m1"), "拖出的卡不见了");
+      assert.ok(dragCanvas48.nodes.some((node) => node.id === "v05-m2"), "留下的卡不见了");
+      ok("V05 新建空文件夹：默认名与空名回退「新建文件夹」、改写入 meta.stackTitle 且 .canvas 零私有键、存盘重读仍在、显式空夹不被幽灵清理误删；拖入 2 张不挪原生坐标与连线、展开成员可操作、拖出 1 张不丢卡");
+
+      // 48.3 分组框 ↔ 文件夹双向可逆（originGroup 快照、精确还原、同一撤销栈快照往返）。
+      const groupNode48 = group("g-v05", "V05 原分组", 80, 90, 640, 420);
+      const gm1 = card("g-m1", 110, 130, "组内卡一", 220, 120);
+      const gm2 = card("g-m2", 360, 150, "组内卡二", 240, 110);
+      const gm3 = card("g-m3", 120, 320, "组内卡三", 200, 130);
+      const groupCanvas48 = {
+        nodes: [groupNode48, gm1, gm2, gm3],
+        edges: [{ id: "e-g48", fromNode: "g-m1", toNode: "g-m2" }],
+      };
+      const groupMeta0 = reconcileMeta(groupCanvas48, createEmptyMeta());
+      const packPlan48 = planPackGroupToFolder(groupCanvas48, groupMeta0, { groupId: "g-v05", stackId: "f-v05", stackTitle: "V05 分组夹" });
+      const expectedGroupSnap48 = { id: "g-v05", label: "V05 原分组", x: 80, y: 90, width: 640, height: 420, color: "#A49E96" };
+      assert.deepEqual(packPlan48.memberIds, ["g-m1", "g-m2", "g-m3"], "分组收成文件夹成员数量不对");
+      assert.deepEqual(packPlan48.removedNodeIds, ["g-v05"], "分组收成文件夹后原分组节点没退场");
+      assert.equal(packPlan48.nodesMeta["f-v05"].packedFromGroup, true, "收成文件夹没记 packedFromGroup");
+      assert.deepEqual(packPlan48.nodesMeta["f-v05"].originGroup, expectedGroupSnap48, "原分组快照不完整");
+      const packedCanvas48 = {
+        nodes: [...groupCanvas48.nodes.filter((node) => node.id !== "g-v05"), ...packPlan48.nodes],
+        edges: groupCanvas48.edges,
+      };
+      const packedMeta48 = reconcileMeta(packedCanvas48, { ...groupMeta0, nodesMeta: packPlan48.nodesMeta, annotations: packPlan48.annotations });
+      assert.equal(packedMeta48.nodesMeta["f-v05"].packedFromGroup, true, "存读校正后 packedFromGroup 丢了");
+      assert.deepEqual(packedMeta48.nodesMeta["f-v05"].originGroup, expectedGroupSnap48, "存读校正后原分组快照丢了");
+      assert.deepEqual(packedMeta48.nodesMeta["f-v05"].memberIds, ["g-m1", "g-m2", "g-m3"], "存读校正后成员数量变了");
+      assert.deepEqual(packedCanvas48.nodes.find((node) => node.id === "g-m1"), gm1, "收成文件夹时改了成员原生坐标或连线");
+      assert.deepEqual(packedCanvas48.edges, groupCanvas48.edges, "收成文件夹时动了成员连线");
+      const unpackPlan48 = planUnpackFolderToGroup(packedCanvas48, packedMeta48, { stackId: "f-v05" });
+      assert.equal(unpackPlan48.groupId, "g-v05");
+      assert.deepEqual(unpackPlan48.memberIds, ["g-m1", "g-m2", "g-m3"], "还原分组时成员数量变了");
+      assert.deepEqual(unpackPlan48.removedNodeIds, ["f-v05"], "还原分组时文件夹代表没退场");
+      assert.equal(unpackPlan48.keptFolder, false, "还原分组后不该留下文件夹");
+      assert.equal(unpackPlan48.group.type, "group");
+      assert.deepEqual(
+        {
+          id: unpackPlan48.group.id,
+          label: unpackPlan48.group.label,
+          x: unpackPlan48.group.x,
+          y: unpackPlan48.group.y,
+          width: unpackPlan48.group.width,
+          height: unpackPlan48.group.height,
+          color: unpackPlan48.group.color,
+        },
+        expectedGroupSnap48,
+        "还原出的分组 id / 标题 / 坐标 / 尺寸 / 颜色与原分组不一致",
+      );
+      for (const original of [gm1, gm2, gm3]) {
+        const home = unpackPlan48.members.find((member) => member.id === original.id);
+        assert.ok(home, `还原分组时归位清单缺了 ${original.id}`);
+        assert.ok(Math.abs(home.x - original.x) <= 1 && Math.abs(home.y - original.y) <= 1, `还原分组时成员 ${original.id} 坐标偏了`);
+        assert.equal(home.width, original.width, "还原分组时成员宽度变了");
+        assert.equal(home.height, original.height, "还原分组时成员高度变了");
+      }
+      const homeMap48 = new Map(unpackPlan48.members.map((member) => [member.id, member]));
+      const restoredMembers48 = groupCanvas48.nodes.filter((node) => node.id !== "g-v05").map((node) => {
+        const home = homeMap48.get(node.id);
+        return home ? { ...node, x: home.x, y: home.y, width: home.width, height: home.height } : node;
+      });
+      const unpackedCanvas48 = { nodes: [unpackPlan48.group, ...restoredMembers48], edges: groupCanvas48.edges };
+      const unpackedMeta48 = reconcileMeta(unpackedCanvas48, { ...packedMeta48, nodesMeta: unpackPlan48.nodesMeta });
+      const unpackedGroups48 = unpackedCanvas48.nodes.filter((node) => node.type === "group");
+      assert.equal(unpackedGroups48.length, 1, "还原后出现残留空分组或重复分组");
+      assert.equal(unpackedCanvas48.nodes.some((node) => node.id === "f-v05" || node.type === "stack"), false, "还原后残留文件夹代表卡");
+      assert.equal(isStackEntry(unpackedMeta48, "f-v05"), false, "还原后残留文件夹元数据");
+      assert.equal("f-v05" in unpackedMeta48.nodesMeta, false, "还原后元数据仍留着 f-v05");
+      assert.equal(unpackedMeta48.nodesMeta["g-v05"].archiveTier, "open", "还原后的分组元数据不对");
+      for (const original of [gm1, gm2, gm3]) {
+        const restored = unpackedCanvas48.nodes.find((node) => node.id === original.id);
+        assert.ok(restored, `还原后成员 ${original.id} 不见了`);
+        assert.equal(restored.x, original.x, "还原后成员坐标没回到原值");
+        assert.equal(restored.y, original.y, "还原后成员坐标没回到原值");
+        assert.equal(restored.width, original.width, "还原后成员宽度变了");
+        assert.equal(restored.height, original.height, "还原后成员高度变了");
+        assert.equal(unpackedMeta48.nodesMeta[original.id].stackId, undefined, "还原后成员仍挂着 stackId");
+        assert.equal(unpackedMeta48.nodesMeta[original.id].originPos, undefined, "还原后成员仍挂着 originPos");
+      }
+      assert.deepEqual(unpackedCanvas48.edges, groupCanvas48.edges, "还原分组后成员连线丢了");
+      const baseSnap48 = JSON.stringify({ canvas: groupCanvas48, meta: groupMeta0 });
+      const packedSnap48 = JSON.stringify({ canvas: packedCanvas48, meta: packedMeta48 });
+      const unpackedSnap48 = JSON.stringify({ canvas: unpackedCanvas48, meta: unpackedMeta48 });
+      const timeline48 = {
+        past: [baseSnap48, packedSnap48],
+        future: [],
+        current: unpackedSnap48,
+        undo() {
+          const prev = this.past.pop();
+          this.future.push(this.current);
+          this.current = prev;
+          return prev;
+        },
+        redo() {
+          const next = this.future.pop();
+          this.past.push(this.current);
+          this.current = next;
+          return next;
+        },
+      };
+      assert.equal(timeline48.undo(), packedSnap48, "撤销一次没回到收成文件夹的中间态");
+      assert.equal(timeline48.undo(), baseSnap48, "再撤销一次没回到原分组状态");
+      assert.equal(timeline48.redo(), packedSnap48, "重做一次没回到文件夹状态");
+      assert.equal(timeline48.redo(), unpackedSnap48, "再重做一次没回到还原分组状态");
+      ok("V05 分组框双向可逆：originGroup 快照随存读保留、还原后原组 id/标题/坐标/尺寸/颜色与 3 张成员数量及原坐标完全一致、无残留空分组或代表卡、撤销重做往返一致");
+
+      // 48.4 三动作分离：Eject All / 清空文件夹 / 删除文件夹（确认 + 一步撤销）与同一撤销栈。
+      const actCanvas48 = {
+        nodes: [
+          card("f-act", 400, 300, "动作夹", 320, 200),
+          card("act-a", 412, 312, "动作成员一", 210, 110),
+          card("act-b", 432, 332, "动作成员二", 220, 120),
+        ],
+        edges: [{ id: "e-act48", fromNode: "act-a", toNode: "act-b" }],
+      };
+      const actMetaRaw48 = {
+        ...createEmptyMeta(),
+        nodesMeta: {
+          "f-act": { container: "folder", stackTitle: "动作夹", collapsed: true, memberIds: ["act-a", "act-b"], fanLayout: "grid", explicitEmpty: true },
+          "act-a": { stackId: "f-act", stackOrder: 0, originPos: { x: 52, y: 64, width: 210, height: 110 } },
+          "act-b": { stackId: "f-act", stackOrder: 1, originPos: { x: 310, y: 120, width: 220, height: 120 } },
+        },
+        annotations: [{ id: "ann-act48", tool: "pen", color: "#BC5215", width: 2, opacity: 1, points: [[10, 10], [70, 60]], stackId: "f-act" }],
+      };
+      const actMeta48 = reconcileMeta(actCanvas48, actMetaRaw48);
+      assert.deepEqual(actMeta48.nodesMeta["f-act"].memberIds, ["act-a", "act-b"], "三动作测试夹具的成员表不成立");
+      assert.equal(actMeta48.annotations[0].stackId, "f-act", "三动作测试夹具的笔画归属不成立");
+      const expectedHomes48 = {
+        "act-a": { x: 52, y: 64, width: 210, height: 110 },
+        "act-b": { x: 310, y: 120, width: 220, height: 120 },
+      };
+      const ejectAll48 = planEjectAll(actCanvas48, actMeta48, { stackId: "f-act" });
+      assert.equal(ejectAll48.action, "ejectAll");
+      assert.equal(ejectAll48.keptFolder, true, "Eject All 后文件夹本体应留作空夹");
+      assert.deepEqual(ejectAll48.removedNodeIds, [], "Eject All 不该删除代表卡");
+      assert.deepEqual(ejectAll48.memberIds, ["act-a", "act-b"], "Eject All 成员清单不对");
+      for (const member of ejectAll48.members) {
+        const want = expectedHomes48[member.id];
+        assert.ok(Math.abs(member.x - want.x) <= 1 && Math.abs(member.y - want.y) <= 1, `Eject All 成员 ${member.id} 回到 originPos 误差超过 1px`);
+        assert.equal(member.width, want.width, "Eject All 改坏了成员宽度");
+        assert.equal(member.height, want.height, "Eject All 改坏了成员高度");
+      }
+      assert.equal(ejectAll48.nodesMeta["f-act"].memberIds.length, 0, "Eject All 后成员表没清空");
+      assert.equal(ejectAll48.nodesMeta["f-act"].explicitEmpty, true, "Eject All 后显式空夹标记丢了");
+      for (const id of ["act-a", "act-b"]) {
+        assert.equal(ejectAll48.nodesMeta[id].stackId, undefined, `Eject All 后 ${id} 仍挂着 stackId`);
+        assert.equal(ejectAll48.nodesMeta[id].stackOrder, undefined, `Eject All 后 ${id} 仍挂着 stackOrder`);
+        assert.equal(ejectAll48.nodesMeta[id].originPos, undefined, `Eject All 后 ${id} 仍挂着 originPos`);
+      }
+      assert.equal(ejectAll48.annotations[0].stackId, undefined, "Eject All 后笔画归属没松绑");
+      assert.deepEqual(ejectAll48.annotations[0].points, [[10, 10], [70, 60]], "Eject All 改坏了笔画点列");
+      const afterEjectMeta48 = reconcileMeta(actCanvas48, { ...actMeta48, nodesMeta: ejectAll48.nodesMeta, annotations: ejectAll48.annotations });
+      assert.ok(isStackEntry(afterEjectMeta48, "f-act"), "Eject All 后显式空夹被误删");
+      assert.equal(afterEjectMeta48.nodesMeta["f-act"].memberIds.length, 0, "Eject All 后计数不是 0");
+
+      const clearPlan48 = planClearFolder(actCanvas48, actMeta48, { stackId: "f-act" });
+      assert.equal(clearPlan48.action, "clear");
+      assert.equal(clearPlan48.keptFolder, true, "清空文件夹应保留空文件夹本体");
+      assert.deepEqual(clearPlan48.removedNodeIds, [], "清空文件夹不该删除代表卡");
+      assert.deepEqual(clearPlan48.memberIds, ["act-a", "act-b"]);
+      assert.equal(clearPlan48.members, undefined, "清空文件夹不该搬动成员坐标");
+      assert.equal(clearPlan48.nodesMeta["f-act"].memberIds.length, 0, "清空后成员表没归零");
+      assert.equal(clearPlan48.nodesMeta["f-act"].explicitEmpty, true, "清空后显式空夹标记丢了");
+      for (const id of ["act-a", "act-b"]) {
+        assert.equal(clearPlan48.nodesMeta[id].stackId, undefined, `清空后 ${id} 仍挂着 stackId`);
+        assert.equal(clearPlan48.nodesMeta[id].originPos, undefined, `清空后 ${id} 仍挂着 originPos`);
+      }
+      assert.equal(clearPlan48.annotations[0].stackId, undefined, "清空后笔画归属没松绑");
+      const clearReconcile48 = reconcileMeta(actCanvas48, { ...actMeta48, nodesMeta: clearPlan48.nodesMeta, annotations: clearPlan48.annotations });
+      assert.ok(isStackEntry(clearReconcile48, "f-act"), "清空文件夹后空夹本体丢了");
+      assert.equal(clearReconcile48.nodesMeta["f-act"].memberIds.length, 0, "清空校正后计数不是 0");
+      assert.equal(actCanvas48.nodes.find((node) => node.id === "act-a").x, 412, "清空文件夹偷改了成员当前坐标");
+      assert.equal(actCanvas48.nodes.find((node) => node.id === "act-b").x, 432, "清空文件夹偷改了成员当前坐标");
+
+      const deletePlan48 = planDeleteFolder(actCanvas48, actMeta48, { stackId: "f-act" });
+      assert.equal(deletePlan48.action, "delete");
+      assert.equal(deletePlan48.keptFolder, false, "删除文件夹后不该保留代表卡");
+      assert.deepEqual(deletePlan48.removedNodeIds, ["f-act"], "删除文件夹退场清单不对");
+      assert.deepEqual(deletePlan48.memberIds, ["act-a", "act-b"], "删除文件夹成员清单不对");
+      for (const member of deletePlan48.members) {
+        const want = expectedHomes48[member.id];
+        assert.ok(Math.abs(member.x - want.x) <= 1 && Math.abs(member.y - want.y) <= 1, `删除文件夹时成员 ${member.id} 回原位误差超过 1px`);
+        assert.equal(member.width, want.width);
+        assert.equal(member.height, want.height);
+      }
+      assert.equal("f-act" in deletePlan48.nodesMeta, false, "删除文件夹后元数据仍留着 f-act");
+      assert.equal(deletePlan48.nodesMeta["act-a"].stackId, undefined, "删除后成员一仍挂着 stackId");
+      assert.equal(deletePlan48.nodesMeta["act-b"].stackId, undefined, "删除后成员二仍挂着 stackId");
+      assert.equal(deletePlan48.annotations[0].stackId, undefined, "删除后笔画归属没松绑");
+      const deleteHomeMap48 = new Map(deletePlan48.members.map((member) => [member.id, member]));
+      const deletedNodes48 = actCanvas48.nodes
+        .filter((node) => !deletePlan48.removedNodeIds.includes(node.id))
+        .map((node) => {
+          const home = deleteHomeMap48.get(node.id);
+          return home ? { ...node, x: home.x, y: home.y, width: home.width, height: home.height } : node;
+        });
+      const deletedCanvas48 = { nodes: deletedNodes48, edges: actCanvas48.edges };
+      const deletedMeta48 = reconcileMeta(deletedCanvas48, { ...actMeta48, nodesMeta: deletePlan48.nodesMeta, annotations: deletePlan48.annotations });
+      assert.equal(deletedCanvas48.nodes.some((node) => node.id === "f-act"), false, "删除后文件夹代表卡还在");
+      assert.equal("f-act" in deletedMeta48.nodesMeta, false, "删除后文件夹元数据还在");
+      assert.equal(deletedCanvas48.nodes.length, 2, "删除文件夹误删了成员");
+      assert.equal(deletedCanvas48.nodes.find((node) => node.id === "act-a").x, 52, "删除后成员一没回到 originPos");
+      assert.equal(deletedCanvas48.nodes.find((node) => node.id === "act-a").y, 64, "删除后成员一没回到 originPos");
+      assert.equal(deletedCanvas48.nodes.find((node) => node.id === "act-b").x, 310, "删除后成员二没回到 originPos");
+      assert.equal(deletedCanvas48.nodes.find((node) => node.id === "act-b").y, 120, "删除后成员二没回到 originPos");
+      assert.deepEqual(deletedCanvas48.edges, actCanvas48.edges, "删除文件夹动了成员连线");
+      const beforeDeleteSnap48 = JSON.stringify({ canvas: actCanvas48, meta: actMeta48 });
+      const deletedSnap48 = JSON.stringify({ canvas: deletedCanvas48, meta: deletedMeta48 });
+      assert.notEqual(beforeDeleteSnap48, deletedSnap48, "删除后快照没有变化");
+      const undoneDelete48 = JSON.parse(beforeDeleteSnap48);
+      assert.deepEqual(undoneDelete48.meta.nodesMeta["f-act"].memberIds, ["act-a", "act-b"], "撤销删除后成员关系没还原");
+      assert.deepEqual(undoneDelete48.meta.nodesMeta["act-a"].originPos, expectedHomes48["act-a"], "撤销删除后成员归位参照没还原");
+      assert.deepEqual(undoneDelete48.meta.nodesMeta["act-b"].originPos, expectedHomes48["act-b"], "撤销删除后成员归位参照没还原");
+      assert.equal(undoneDelete48.meta.annotations[0].stackId, "f-act", "撤销删除后笔画归属没还原");
+      assert.deepEqual(undoneDelete48.canvas, actCanvas48, "撤销删除后画布结构没完整还原");
+
+      assert.ok(app48.includes('role="alertdialog"') && app48.includes('className="confirm-scrim"'), "删除文件夹缺确认弹窗");
+      assert.ok(app48.includes("确认删除文件夹") && app48.includes("仅移除文件夹本身"), "确认弹窗没说清只删文件夹、成员回画布");
+      assert.ok(app48.includes("Eject All（全部弹出回原位）") && app48.includes("清空文件夹") && app48.includes("删除文件夹…"), "文件夹菜单三动作没分开");
+      assert.ok(app48.includes("还原为原分组"), "文件夹菜单缺还原为原分组入口");
+      assert.ok(app48.includes("requestDeleteFolder(id)") && app48.includes("requestDeleteFolder(folderIds[0])") && app48.includes("requestDeleteFolder(folderRemoves[0].id)"), "文件夹删除未经过确认入口");
+      assert.ok(app48.includes("onClick={() => deleteFolderConfirmed()}"), "确认弹窗按钮没接 deleteFolderConfirmed");
+      assert.ok(app48.includes("function requestDeleteFolder(") && app48.includes("function deleteFolderConfirmed(") && app48.includes("function cancelDeleteFolder("), "删除确认状态机缺环节");
+      assert.ok(app48.includes("问题卡是画布起点：受保护，不能删除"), "问题卡删除保护缺失");
+      assert.ok(app48.includes("已锁定卡片不能删除：先解锁"), "锁卡删除保护缺失");
+      for (const label48 of ["Eject All · 全部弹出回原位", "清空文件夹", "删除文件夹…", "还原为原分组"]) {
+        assert.ok(sheet48.includes(label48), `StackSheet 操作区缺：${label48}`);
+      }
+      assert.ok(sheet48.includes('aria-label="重命名文件夹"'), "StackSheet 缺重命名按钮");
+      assert.ok(dock48.includes('aria-label="新建文件夹"') && dock48.includes("onClick={onAddFolder}"), "Dock 缺新建文件夹按钮或未接线");
+      for (const handlerName48 of [
+        "function packGroupToFolder(",
+        "function addFolder(",
+        "function renameStack(",
+        "function ejectAllFromStack(",
+        "function clearFolder(",
+        "function deleteFolderConfirmed(",
+        "function unpackFolderToGroup(",
+      ]) {
+        const start48 = app48.indexOf(handlerName48);
+        assert.ok(start48 >= 0, `App.jsx 缺处理函数 ${handlerName48}`);
+        const nextFn48 = app48.indexOf("\n  function ", start48 + handlerName48.length);
+        const body48 = app48.slice(start48, nextFn48 > start48 ? nextFn48 : start48 + 5000);
+        assert.ok(body48.includes("pushHistory()"), `${handlerName48} 没进同一撤销栈`);
+      }
+      ok("V05 三动作分离：Eject All 回 originPos 误差 <= 1px 且留空夹、清空只清归属且成员不动、删除必须走 alertdialog 确认且删除前快照可一步撤销完整还原；右键菜单与操作区三键分开、7 个处理函数全接同一撤销栈");
+
+      // 48.5 键盘可达性、旧数据兼容、V10 动效令牌与零纯白 / 零禁用词。
+      const dKeyStart48 = app48.indexOf('if (key === "d")');
+      assert.ok(dKeyStart48 > 0, "App.jsx 缺 Ctrl/⌘+D 快捷键");
+      const dKeyBody48 = app48.slice(dKeyStart48, dKeyStart48 + 260);
+      assert.ok(dKeyBody48.includes("event.preventDefault()") && dKeyBody48.includes("addFolder()"), "Ctrl/⌘+D 没走新建文件夹并阻止浏览器书签");
+      assert.ok(dKeyBody48.includes("typing"), "Ctrl/⌘+D 没避开输入框 / 可编辑区");
+      assert.ok(app48.includes('if (key === "f2")') && app48.includes("beginRenameStack(candidate)"), "F2 快捷键没进入就地改名");
+      assert.ok(app48.includes("if (event.defaultPrevented) return;"), "Esc 联动缺 defaultPrevented 保护");
+      assert.ok(sheet48.includes('document.querySelector(".confirm-scrim")'), "文件夹吸附画布 Esc 没避开删除确认弹窗");
+      assert.ok(stackNode48.includes('className="stack-title-input nodrag nopan"') && stackNode48.includes('aria-label="文件夹名称"') && stackNode48.includes('placeholder="新建文件夹"'), "就地改名输入框缺可读标签或占位");
+      assert.ok(stackNode48.includes('event.key === "Enter"') && stackNode48.includes('event.key === "Escape"'), "改名输入框缺 Enter / Esc 处理");
+      assert.ok(stackNode48.includes("finishRename(true)") && stackNode48.includes("finishRename(false)") && stackNode48.includes("onBlur={() => finishRename(false)}"), "改名输入框缺确认 / 取消 / 失焦确认");
+      assert.ok(stackNode48.includes("onDoubleClick={onTitleDoubleClick}"), "双击标题没进入就地改名");
+      assert.ok(stackNode48.includes('event.key === "F2"') && stackNode48.includes('event.key === "Delete"'), "StackNode 缺 F2 / Delete 键盘处理");
+      assert.ok(stackNode48.includes("api.requestDeleteFolder(id)"), "StackNode Delete 没走删除确认入口");
+      assert.ok(stackNode48.includes("event.key !== \"Enter\" && event.key !== \" \""), "StackNode 缺 Enter / 空格展开");
+      assert.ok(app48.includes("DEFAULT_FOLDER_TITLE"), "App.jsx 改空名时没引用统一回退标题常量");
+
+      const legacyCanvas48 = { nodes: [card("old-rep48", 10, 10, "旧叠", 300, 180), card("old-m48", 30, 30, "旧成员")], edges: [] };
+      const legacyMeta48 = {
+        version: 1,
+        nodesMeta: {
+          "old-rep48": { role: "stack", stackTitle: "旧叠", memberIds: ["old-m48"], collapsed: false },
+          "old-m48": { role: "claim", stackId: "old-rep48", stackOrder: 0, originPos: { x: 30, y: 30, width: 200, height: 100 } },
+        },
+      };
+      const legacyReconciled48 = reconcileMeta(legacyCanvas48, legacyMeta48);
+      assert.equal(legacyReconciled48.nodesMeta["old-rep48"].container, "folder", "旧 role: stack 读入没迁成 container: folder");
+      assert.equal("role" in legacyReconciled48.nodesMeta["old-rep48"], false, "旧 stack 读入仍留 role");
+      assert.equal(legacyReconciled48.nodesMeta["old-m48"].stackId, "old-rep48", "旧 stack 成员归属丢了");
+      const legacyFlow48 = toFlowNodes(legacyCanvas48, legacyReconciled48);
+      assert.equal(legacyFlow48.find((node) => node.id === "old-rep48").type, "stack", "旧 stack 没渲染成文件夹");
+      const legacyView48 = collectStackView(legacyReconciled48);
+      assert.ok(legacyView48.expanded.has("old-rep48") && legacyView48.hiddenIds.has("old-rep48") && !legacyView48.hiddenIds.has("old-m48"), "旧 stack 展开态视图读入不对");
+      const plainOldFolder48 = reconcileMeta(
+        { nodes: [card("old-f48", 0, 0, "旧文件夹", 300, 180)], edges: [] },
+        { nodesMeta: { "old-f48": { container: "folder", stackTitle: "旧空夹", memberIds: [], explicitEmpty: true } } },
+      );
+      assert.ok(isStackEntry(plainOldFolder48, "old-f48"), "旧 folder 数据读入崩溃或丢失");
+      assert.equal(reconcileMeta({ nodes: [], edges: [] }, null).version, 2, "空画布 + null 元数据兜底崩溃");
+
+      const v05Start48 = css48.indexOf("Issue 20 · V05");
+      assert.ok(v05Start48 > 0, "styles.css 缺 V05 分节");
+      const v05Css48 = css48.slice(v05Start48);
+      assert.ok(v05Css48.includes("@keyframes ff-folder-enter"), "缺新建文件夹入场动效");
+      const entryFrames48 = v05Css48.match(/@keyframes ff-folder-enter\s*\{([\s\S]*?)\n\}/);
+      assert.ok(entryFrames48 && entryFrames48[1].includes("opacity: 0") && entryFrames48[1].includes("scale(.96)") && entryFrames48[1].includes("opacity: 1") && entryFrames48[1].includes("scale(1)"), "入场动效不是 scale(.96 -> 1) + opacity(0 -> 1)");
+      assert.ok(v05Css48.includes("var(--dur-capsule, 160ms)") && v05Css48.includes("var(--ease-viscous)"), "入场动效没引用 V10 时长 / 缓动令牌");
+      assert.ok(/\.stack-title-input:focus,\s*\.stack-title-input:focus-visible\s*\{[^}]*border-color:\s*var\(--accent\)[^}]*outline:\s*2px solid var\(--accent\)/s.test(v05Css48), "改名输入框焦点环不是克制橙色单点 var(--accent)");
+      assert.ok(v05Css48.includes("@media (prefers-reduced-motion: reduce)") && /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*animation:\s*none[\s\S]*transition:\s*none/.test(v05Css48), "V05 缺减动效即时兜底");
+      assert.equal(/filter:\s*(?:drop-shadow|blur)\(/.test(v05Css48), false, "V05 不应使用发光滤镜");
+      assert.equal(/backdrop-filter\s*:/.test(v05Css48), false, "V05 不应新增磨砂");
+      const v05Animations48 = [...v05Css48.matchAll(/animation\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.ok(v05Animations48.length >= 1, "V05 缺入场动画声明");
+      for (const anim48 of v05Animations48) {
+        assert.ok(anim48.includes("var(--dur-") && anim48.includes("var(--ease-"), `V05 动画未引用 V10 令牌：${anim48}`);
+      }
+
+      const banned48 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite48 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name48, src48] of [
+        ["folder-spatial.js", spatial48],
+        ["canvas-store.js", store48],
+        ["StackNode.jsx", stackNode48],
+        ["StackSheet.jsx", sheet48],
+        ["Dock.jsx", dock48],
+        ["App.jsx", app48],
+        ["styles.css", css48],
+      ]) {
+        for (const word48 of banned48) assert.equal(src48.includes(word48), false, `${name48} 命中禁用词`);
+        assert.equal(pureWhite48.test(src48), false, `${name48} 出现纯白字面量`);
+      }
+      const selfSrc48 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      for (const word48 of banned48) assert.equal(selfSrc48.includes(word48), false, "smoke.test.mjs 命中禁用词");
+      const selfV05Start48 = selfSrc48.indexOf('console.log("48) V05');
+      const selfV05End48 = selfSrc48.indexOf("console.log(`\\n全部", selfV05Start48);
+      assert.ok(selfV05Start48 > 0 && selfV05End48 > selfV05Start48, "smoke.test.mjs 第 48 节定位失败");
+      const selfV05Src48 = selfSrc48.slice(selfV05Start48, selfV05End48);
+      assert.equal(pureWhite48.test(selfV05Src48), false, "smoke.test.mjs 第 48 节出现纯白字面量");
+      ok("V05 键盘与红线：Ctrl/⌘+D 阻止书签且避开输入区、F2 / Delete / Enter / Esc / 失焦全可达；旧 stack / folder 数据读入零崩溃；入场动效走 var(--dur-capsule) 令牌、焦点环橙色单点、减动效即时、零纯白、零禁用词");
+    }
+
+    console.log("49) V06：长文笔记卡原地单一编辑面 / 三条自动保存收起 / IME · 锁卡 · 空文本 · 一步撤销");
+    {
+      const uiDir49 = path.join(HERE, "..", "src", "ui");
+      const coreDir49 = path.join(HERE, "..", "src", "core");
+      const app49 = await fs.readFile(path.join(uiDir49, "App.jsx"), "utf8");
+      const card49 = await fs.readFile(path.join(uiDir49, "CardNode.jsx"), "utf8");
+      const sheet49 = await fs.readFile(path.join(uiDir49, "SheetModal.jsx"), "utf8");
+      const css49 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const rules49 = await fs.readFile(path.join(coreDir49, "inline-note.js"), "utf8");
+
+      // 49.1 纯函数规则：锁卡拦截 / 空文本回退 / 未改动不压历史 / 有改动压一步 / 长文零截断。
+      const lockedVerdict49 = guardInlineEdit(true);
+      assert.equal(lockedVerdict49.allowed, false, "锁卡仍被允许进入编辑");
+      assert.equal(lockedVerdict49.notice, "已锁定，请先解锁再编辑", "锁卡轻提示文案不对");
+      assert.equal(INLINE_LOCKED_NOTICE, "已锁定，请先解锁再编辑");
+      assert.deepEqual(planInlineEntry({ text: "### 正文", locked: true }), { route: "blocked", notice: INLINE_LOCKED_NOTICE });
+      assert.equal(planInlineEntry({ text: "短文本", title: "", locked: false }).route, "inline", "短文本卡双击没走原地编辑");
+      const longLine49 = "长文笔记".repeat(1200);
+      assert.equal(planInlineEntry({ text: `### 长文\n\n${longLine49}`, title: "长文", locked: false }).route, "inline", "长文卡双击仍被分流去右侧栏");
+      assert.equal(planInlineEntry({ text: "   \n  ", title: "", locked: false }).route, "title", "空白卡第一次双击应先写标题");
+      assert.equal(planInlineEntry({ text: "<svg viewBox=\"0 0 10 10\"><rect /></svg>", title: "", locked: false }).route, "sheet", "蓝图卡（含 <svg>）没留在右侧读写栏");
+      assert.equal(planInlineEntry({ text: "### 无框\n\n正文", display: "frameless-media", locked: false }).route, "sheet", "无框媒体卡没留在右侧读写栏");
+      assert.equal(isBlueprintLikeText("普通 markdown 文本", ""), false);
+
+      const original49 = "### 标题行\n\n旧正文第一段\n旧正文第二段";
+      const emptyLegacy49 = planInlineCommit({ originalText: original49, draft: "   \n\t ", hasOwnTitle: false });
+      assert.equal(emptyLegacy49.action, "empty", "空文本没有触发回退保护");
+      assert.equal(emptyLegacy49.changed, false);
+      assert.equal(emptyLegacy49.pushHistory, false, "空文本回退不该压撤销栈");
+      assert.equal(emptyLegacy49.text, original49, "空文本回退没有保留原标题行与正文");
+      assert.equal(emptyLegacy49.notice, INLINE_EMPTY_NOTICE);
+      assert.ok(INLINE_EMPTY_NOTICE.includes("保留原内容"), "空文本提示不可读");
+      const emptyOwn49 = planInlineCommit({ originalText: "原来的长文正文", draft: "", hasOwnTitle: true });
+      assert.equal(emptyOwn49.action, "empty", "有独立标题的卡清空正文时没有回退保护");
+      assert.equal(emptyOwn49.text, "原来的长文正文", "有独立标题的卡清空后被覆盖");
+      assert.equal(emptyOwn49.pushHistory, false);
+
+      const unchanged49 = planInlineCommit({ originalText: original49, draft: "旧正文第一段\n旧正文第二段\n\n", hasOwnTitle: false });
+      assert.equal(unchanged49.action, "unchanged", "没改字却判定成有改动");
+      assert.equal(unchanged49.changed, false);
+      assert.equal(unchanged49.pushHistory, false, "未改动仍压出了多余历史帧");
+      const changed49 = planInlineCommit({ originalText: original49, draft: "新正文第一段\n新正文第二段", hasOwnTitle: false });
+      assert.equal(changed49.action, "save");
+      assert.equal(changed49.changed, true);
+      assert.equal(changed49.pushHistory, true, "有改动却没把这一步压入撤销栈");
+      assert.equal(changed49.text, "### 标题行\n\n新正文第一段\n新正文第二段", "老卡首行标题被改动或换行结构不对");
+      const ownChanged49 = planInlineCommit({ originalText: "旧正文", draft: "新正文  \n", hasOwnTitle: true });
+      assert.equal(ownChanged49.action, "save");
+      assert.equal(ownChanged49.text, "新正文", "有独立标题的卡没有按全文保存");
+      const stack49 = ["snap-0"];
+      for (const plan49 of [unchanged49, emptyLegacy49, changed49]) {
+        if (plan49.pushHistory) stack49.push("snap-edit");
+      }
+      assert.equal(stack49.length, 2, "一次完整编辑应只压一步撤销，未改动与空文本都不压");
+
+      const longOriginal49 = `# 长文标题\n\n${"第一段很长。".repeat(900)}\n\n尾段保留`;
+      const draftLong49 = inlineDraftOf(longOriginal49, false);
+      assert.equal(draftLong49.startsWith("第一段很长。"), true, "老长文草稿丢了正文开头");
+      assert.equal(draftLong49.endsWith("尾段保留"), true, "老长文草稿丢了正文结尾");
+      const savedLong49 = planInlineCommit({ originalText: longOriginal49, draft: `${draftLong49}\n新增一行`, hasOwnTitle: false });
+      assert.equal(savedLong49.action, "save");
+      assert.equal(savedLong49.text.startsWith("# 长文标题\n"), true, "长文保存丢了标题行");
+      assert.equal(savedLong49.text.endsWith("尾段保留\n新增一行"), true, "长文保存截断了尾部");
+      assert.equal(savedLong49.text.length, longOriginal49.length + "\n新增一行".length, "长文保存出现字数丢失");
+      const longOwn49 = "长".repeat(6000);
+      const savedOwnLong49 = planInlineCommit({ originalText: longOwn49, draft: `${longOwn49}尾`, hasOwnTitle: true });
+      assert.equal(savedOwnLong49.action, "save");
+      assert.equal(savedOwnLong49.text.length, 6001, "有独立标题的超长正文被截断");
+
+      assert.equal(clampInlineEditorHeight(40), INLINE_EDITOR_MIN_HEIGHT);
+      assert.equal(clampInlineEditorHeight(99999), INLINE_EDITOR_MAX_HEIGHT);
+      assert.equal(clampInlineEditorHeight(240), 240);
+      assert.ok(INLINE_EDITOR_MIN_HEIGHT >= 120 && INLINE_EDITOR_MAX_HEIGHT <= 480, "编辑面高度上下界失控");
+      ok("V06 纯函数规则：锁卡禁止进入编辑（已锁定，请先解锁再编辑）、蓝图走右侧栏、空文本回退原文并提示、未改动不压撤销栈、有改动只压一步撤销、长文零截断、编辑面高度夹紧");
+
+      // 49.2 界面契约：双击原地单一编辑面、无预览/源码/完成/遮罩、三条收起路径、IME 守卫、Markdown 回归。
+      const startEditAt49 = card49.indexOf("const startEdit = () =>");
+      assert.ok(startEditAt49 > 0, "CardNode 缺 startEdit");
+      const startEditBody49 = card49.slice(startEditAt49, card49.indexOf("const commitTitle", startEditAt49));
+      assert.ok(startEditBody49.includes("planInlineEntry("), "startEdit 没走统一进入判定");
+      assert.equal(startEditBody49.includes("isLongFormText"), false, "长文卡双击仍按长度分流");
+      assert.equal([...startEditBody49.matchAll(/api\.openSheet\(/g)].length, 1, "startEdit 里只保留蓝图一条右侧栏分支");
+      assert.ok(/verdict\.route === "sheet"\)\s*\{\s*api\.openSheet\(id\);/.test(startEditBody49), "openSheet 不在蓝图分支里");
+      assert.equal(/isLongFormText\([^)]*\)\s*\)\s*\{\s*api\.openSheet/.test(card49), false, "长文判断仍直接打开 SheetModal");
+      assert.ok(/onDoubleClick=\{\(event\) => \{\s*event\.stopPropagation\(\);\s*startEdit\(\);\s*\}\}/.test(card49), "卡面双击没接 startEdit");
+      assert.ok(card49.includes("<textarea"), "缺原地单一编辑面 textarea");
+      assert.ok(card49.includes('className="card-editor card-editor-inline nodrag nopan nowheel"'), "原地编辑面缺样式类");
+      assert.ok(card49.includes('data-inline-editor="true"'), "原地编辑面缺单一编辑面标记");
+      assert.ok(card49.includes('aria-label="卡片正文（原地单一编辑面）"'), "原地编辑面缺可读标签");
+      assert.ok(card49.includes('data-inline-editing={editor === "body" ? "true" : undefined}'), "卡壳没挂原地编辑态标记");
+      for (const bannedUi49 of ["预览", "源码", "完成", "createPortal", "sheet-layer", "sheet-scrim", "SheetModal"]) {
+        assert.equal(card49.includes(bannedUi49), false, `CardNode 原地编辑面混入不该出现的控件 / 弹层：${bannedUi49}`);
+      }
+      assert.ok(card49.includes("onBlur={onBodyBlur}"), "失焦没接自动保存收起");
+      const blurBody49 = card49.slice(card49.indexOf("const onBodyBlur ="), card49.indexOf("const onBodyKeyDown ="));
+      assert.ok(blurBody49.includes("bodyDraftRef.current = event.target.value") && blurBody49.includes("finishBodyEdit();"), "失焦没有先同步最新草稿再保存收起");
+      assert.ok(card49.includes("document.addEventListener(\"pointerdown\", onPointerDown, true)"), "点旁边没挂捕获阶段指针监听");
+      const outside49 = card49.slice(card49.indexOf("const onPointerDown ="), card49.indexOf("document.addEventListener(\"pointerdown\""));
+      assert.ok(outside49.includes("root.contains(event.target)") && outside49.includes("finishBodyRef.current()"), "点旁边判定没排除卡内点击或没走保存收起");
+      const escAt49 = card49.indexOf('if (event.key === "Escape") {', card49.indexOf("const onBodyKeyDown"));
+      assert.ok(escAt49 > 0, "原地编辑面缺 Esc 处理");
+      const escBody49 = card49.slice(escAt49, card49.indexOf('if (event.key === "Enter")', escAt49));
+      assert.ok(escBody49.includes("if (composingNow) return;"), "IME 组词中按 Esc 没被拦住");
+      assert.ok(escBody49.includes("event.stopPropagation();"), "Esc 没阻止冒泡");
+      assert.ok(escBody49.includes("finishBodyEdit();"), "Esc 没有自动保存并退出");
+      assert.equal(escBody49.includes("cancel"), false, "Esc 仍走丢弃取消，没有自动保存");
+      assert.ok(escBody49.indexOf("stopPropagation") < escBody49.indexOf("finishBodyEdit"), "Esc 没先拦住冒泡再退出");
+      const finish49 = card49.slice(card49.indexOf("const finishBodyEdit ="), card49.indexOf("finishBodyRef.current = finishBodyEdit"));
+      assert.ok(finish49.includes("if (!bodyOpenRef.current) return;") && finish49.includes("bodyOpenRef.current = false;"), "三条收起路径缺同步去重守卫");
+      assert.ok(finish49.includes("planInlineCommit({") && finish49.includes("originalText: rawText") && finish49.includes("draft: bodyDraftRef.current"), "退出时没按规则算提交决策");
+      assert.ok(finish49.includes('plan.action === "save"') && finish49.includes('plan.action === "empty"') && finish49.includes("api.notify(plan.notice)"), "提交决策三态没接全");
+      assert.ok(finish49.indexOf("api.updateText(id, plan.text)") > 0 && finish49.indexOf("api.updateText(id, plan.text)") < finish49.indexOf('setEditor("")'), "退出前没有先把改动落盘");
+      assert.ok(app49.includes("if (event.defaultPrevented) return;"), "App Esc 联动缺 defaultPrevented 保护");
+      const appEsc49 = app49.slice(app49.indexOf("const onEsc = (event) =>"), app49.indexOf("const onDragOver", app49.indexOf("const onEsc = (event) =>")));
+      assert.ok(appEsc49.includes("isTypingTarget(event.target)") && appEsc49.includes("event.defaultPrevented"), "App Esc 处理缺输入区 / 已处理保护");
+
+      assert.ok(card49.includes("onCompositionStart={onBodyCompositionStart}") && card49.includes("onCompositionEnd={onBodyCompositionEnd}"), "原地编辑面没接 compositionstart / compositionend");
+      const compStart49 = card49.slice(card49.indexOf("const onBodyCompositionStart"), card49.indexOf("const onBodyCompositionEnd"));
+      assert.ok(compStart49.includes("composing.current = true;"), "组词开始没立标记");
+      const compEnd49 = card49.slice(card49.indexOf("const onBodyCompositionEnd"), card49.indexOf("const onBodyBlur"));
+      assert.ok(compEnd49.includes("composing.current = false;") && compEnd49.includes("bodyDraftRef.current = value;"), "组词结束没复位或没同步草稿");
+      const key49 = card49.slice(card49.indexOf("const onBodyKeyDown ="), card49.indexOf("const cancelTitle ="));
+      assert.ok(key49.includes("composing.current || native.isComposing === true"), "缺 isComposing 守卫");
+      assert.equal((key49.match(/if \(composingNow\) return;/g) || []).length, 2, "Esc / Enter 两条分支都应先过 isComposing 守卫");
+      assert.ok(card49.includes("composing.current || event.nativeEvent.isComposing"), "标题输入框的 IME 守卫被误删");
+      assert.ok(card49.includes("field.focus()") && card49.includes("field.setSelectionRange(field.value.length, field.value.length)"), "进入编辑面后没自动聚焦并把光标落到正文末尾");
+      assert.ok(card49.includes("autoSizeInlineEditor(field)") && card49.includes("clampInlineEditorHeight(field.scrollHeight)"), "编辑面没按内容高度夹紧舒展");
+
+      assert.ok(card49.includes("import { MarkdownView } from \"./MarkdownView.jsx\""), "CardNode 没接回 Markdown 渲染");
+      assert.ok(card49.includes("<MarkdownView text={bodyText} />"), "退出编辑面后没切回 Markdown 渲染视图");
+      assert.ok(card49.includes("const bodyText = inlineDraftOf(rawText, Boolean(ownTitle))"), "Markdown 正文没按标题 / 老卡规则取稿");
+      assert.ok(card49.includes('data-inline-exit={bodyExited ? "true" : undefined}') && card49.includes("onAnimationEnd={() => setBodyExited(false)}"), "退出编辑面缺收束动效标记或清理");
+      assert.ok(card49.includes("setBodyExited(true)"), "退出后没触发退场动效");
+
+      for (const sheetNeedle49 of ["预览", "源码（等宽）", "合上右侧栏", "sheet-preview", "isPdf", "isCodeDoc"]) {
+        assert.ok(sheet49.includes(sheetNeedle49), `SheetModal 既有能力被破坏：${sheetNeedle49}`);
+      }
+      assert.ok(app49.includes("SheetModal") && app49.includes("sheetId"), "App 仍保留 SheetModal 挂载与状态");
+      assert.ok(app49.includes("card: CardNode") && app49.includes("media: MediaNode") && app49.includes("blueprint: BlueprintNode"), "文件卡 / 蓝图卡节点类型路由被改坏");
+
+      const updStart49 = app49.indexOf("function updateText(");
+      const updBody49 = app49.slice(updStart49, app49.indexOf("function fitNodeHeight(", updStart49));
+      assert.ok(updBody49.includes("if (nextText === beforeText) return;"), "updateText 缺无改动不压历史守卫");
+      assert.ok(updBody49.includes("if (!nextText.trim() && beforeText.trim())") && updBody49.includes("notify(INLINE_EMPTY_NOTICE)"), "updateText 缺空文本数据层兜底");
+      assert.equal((updBody49.match(/pushHistory\(\)/g) || []).length, 1, "updateText 应只压一步撤销");
+      assert.ok(updBody49.indexOf("if (nextText === beforeText) return;") < updBody49.indexOf("pushHistory()"), "无改动守卫应在 pushHistory 之前");
+      assert.ok(updBody49.indexOf("INLINE_EMPTY_NOTICE") < updBody49.indexOf("pushHistory()"), "空文本兜底应在 pushHistory 之前");
+      ok("V06 界面契约：双击文本 / 长文卡原地展开单一编辑面，无预览 / 源码 / 完成 / 遮罩；onBlur / 点外 / Esc 三条保存收起；IME isComposing 守卫；一次编辑一步撤销；退出切回 Markdown；SheetModal 文件卡 / 蓝图能力原样保留");
+
+      // 49.3 样式与动效契约：橙色光标、V10 令牌、减动效即时、高度夹紧不撑破画布。
+      const v06Start49 = css49.indexOf("Issue 21 · V06");
+      assert.ok(v06Start49 > 0, "styles.css 缺 V06 分节");
+      const v06Css49 = css49.slice(v06Start49);
+      assert.ok(css49.includes("--dur-blend: 140ms"), "V10 进入时长令牌不是 140ms");
+      assert.ok(css49.includes("--dur-close: 120ms"), "V10 退出时长令牌不是 120ms");
+      assert.ok(v06Css49.includes("caret-color: var(--accent)"), "原地编辑面缺橙色光标 caret-color");
+      assert.ok(v06Css49.includes(".card-editor-inline"), "缺原地编辑面样式类");
+      assert.ok(v06Css49.includes("max-height: 420px") && v06Css49.includes("overflow-y: auto"), "编辑面缺高度上限或内部滚动");
+      assert.ok(v06Css49.includes("min-height: 150px"), "编辑面缺最小高度");
+      assert.ok(/\.card-node\[data-inline-editing="true"\]\s*\{[^}]*height:\s*auto[^}]*max-height:\s*min\(640px,\s*76vh\)/s.test(v06Css49), "原地编辑时卡壳没有随内容舒展并封顶");
+      assert.ok(/animation:\s*ff-inline-editor-in\s+var\(--dur-blend\)\s+var\(--ease-viscous\)/.test(v06Css49), "进入动效没用 var(--dur-blend) 140ms / var(--ease-viscous)");
+      assert.ok(/\.card-body\[data-inline-exit="true"\]\s*\{[^}]*animation:\s*ff-inline-editor-out\s+var\(--dur-close\)\s+var\(--ease-exit\)/s.test(v06Css49), "退场动效没用 var(--dur-close) 120ms / var(--ease-exit)");
+      const v06Reduced49 = v06Css49.slice(v06Css49.indexOf("@media (prefers-reduced-motion: reduce)"));
+      assert.ok(v06Reduced49.includes("animation: none") && v06Reduced49.includes("transition: none"), "V06 缺减动效即时切换");
+      for (const sel49 of [".card-editor-inline", ".card-body[data-inline-exit=\"true\"]", ".card-node[data-inline-editing=\"true\"]"]) {
+        assert.ok(v06Reduced49.includes(sel49), `减动效兜底漏了 ${sel49}`);
+      }
+      const v06Keyframes49 = [...v06Css49.matchAll(/@keyframes\s+([\w-]+)\s*\{([\s\S]*?)\n\}/g)];
+      assert.ok(v06Keyframes49.length >= 2, "V06 缺入退场关键帧");
+      for (const [, name49, body49] of v06Keyframes49) {
+        assert.equal(/height\s*:/.test(body49), false, `${name49} 不应做高度过渡，减动效下应即时切换`);
+        assert.equal(/(opacity|transform)\s*:/.test(body49), true, `${name49} 缺淡入或位移变化`);
+      }
+      assert.equal(/backdrop-filter\s*:/.test(v06Css49), false, "原地编辑面不应加磨砂");
+      assert.equal(/position:\s*fixed/.test(v06Css49), false, "原地编辑面不应出现全屏遮罩 / 浮层");
+      assert.equal(/\.card-editor-inline[^{]*:hover/.test(v06Css49), false, "原地编辑面不应依赖 hover");
+      const v06BadTransitions49 = [...v06Css49.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1]).filter((value) => /\b(left|width)\b/.test(value));
+      assert.equal(v06BadTransitions49.length, 0, `V06 过渡不应动 left / width：${v06BadTransitions49.join(" | ")}`);
+      const v06Anims49 = [...v06Css49.matchAll(/animation\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.equal(v06Anims49.length, 2, "V06 应有进入 / 退场两条动画声明");
+      for (const anim49 of v06Anims49) {
+        assert.ok(anim49.includes("var(--dur-") && anim49.includes("var(--ease-"), `V06 动画未引用 V10 令牌：${anim49}`);
+      }
+      ok("V06 样式契约：进入 var(--dur-blend) 140ms / 退出 var(--dur-close) 120ms、橙色光标 var(--accent)、高度夹在 150–420px 内部滚动、不撑破画布、prefers-reduced-motion 即时切换、零遮罩零磨砂");
+
+      // 49.4 红线：零纯白、零禁用词。
+      const banned49 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite49 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name49, src49] of [
+        ["inline-note.js", rules49],
+        ["CardNode.jsx", card49],
+        ["App.jsx", app49],
+        ["styles.css", css49],
+      ]) {
+        for (const word49 of banned49) assert.equal(src49.includes(word49), false, `${name49} 命中禁用词`);
+        assert.equal(pureWhite49.test(src49), false, `${name49} 出现纯白字面量`);
+      }
+      const selfSrc49 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfV06Start49 = selfSrc49.indexOf('console.log("49) V06');
+      const selfV06End49 = selfSrc49.indexOf("console.log(`\\n全部", selfV06Start49);
+      assert.ok(selfV06Start49 > 0 && selfV06End49 > selfV06Start49, "smoke.test.mjs 第 49 节定位失败");
+      const selfV06Src49 = selfSrc49.slice(selfV06Start49, selfV06End49);
+      for (const word49 of banned49) assert.equal(selfV06Src49.includes(word49), false, "smoke.test.mjs 第 49 节命中禁用词");
+      assert.equal(pureWhite49.test(selfV06Src49), false, "smoke.test.mjs 第 49 节出现纯白字面量");
+      ok("V06 红线：原地单一编辑面零遮罩零弹窗、动效全走 V10 令牌、减动效即时、长文零截断、锁卡 / 空文本 / 一步撤销 / 零纯白 / 零禁用词");
+    }
+
+    console.log("50) V11 可选 Harness 壳（Issue #26）：纯协议 / 渲染原语 / extension_write 持久化 / 先澄清后方案...");
+    {
+      const { pathToFileURL } = await import("node:url");
+      const {
+        HARNESS_KEY,
+        HARNESS_VERSION,
+        readHarnessExtension,
+        visibleStagesForMode,
+        switchHarnessMode,
+        activeGateOf,
+        hasUnclarifiedSkip,
+        confirmHarnessGate,
+        skipHarnessGate,
+        shouldClarifyFirst,
+        buildClarifyFirstResponse,
+      } = await import(pathToFileURL(path.join(HERE, "..", "src", "core", "harness-shell.js")).href);
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+
+      // —— 50.1 纯协议模块：无扩展返回 null；任意 3 / 5 阶段都能渲染；三档切换；确认 / 跳过留痕；先澄清回应 ——
+      const harnessExports = {
+        readHarnessExtension,
+        visibleStagesForMode,
+        switchHarnessMode,
+        activeGateOf,
+        hasUnclarifiedSkip,
+        confirmHarnessGate,
+        skipHarnessGate,
+        shouldClarifyFirst,
+        buildClarifyFirstResponse,
+      };
+      for (const [fnName, fn] of Object.entries(harnessExports)) {
+        assert.equal(typeof fn, "function", `harness-shell.js 缺导出函数 ${fnName}`);
+      }
+      assert.equal(readHarnessExtension(null), null, "无 meta 时 readHarnessExtension 应为 null");
+      assert.equal(readHarnessExtension({}), null, "空 meta 时 readHarnessExtension 应为 null");
+      assert.equal(readHarnessExtension({ extensions: {} }), null, "空 extensions 时 readHarnessExtension 应为 null");
+      assert.equal(readHarnessExtension({ extensions: { [HARNESS_KEY]: {} } }), null, "空扩展对象不应被当成有效扩展");
+      assert.equal(readHarnessExtension({ extensions: { [HARNESS_KEY]: { version: 1, stages: [] } } }), null, "stages 为空返回 null");
+      assert.equal(readHarnessExtension({ extensions: { [HARNESS_KEY]: { version: 2, stages: [{ id: "x", label: "未知版本" }] } } }), null, "非 version 1 返回 null");
+      assert.equal(readHarnessExtension({ extensions: { [HARNESS_KEY]: "bad" } }), null, "非法扩展值返回 null");
+      assert.deepEqual(visibleStagesForMode(null), [], "无扩展时不注入假阶段");
+      assert.equal(activeGateOf(null), null, "无扩展时没有当前关卡");
+      assert.equal(hasUnclarifiedSkip(null), false, "无扩展时没有未澄清印章");
+      assert.equal(shouldClarifyFirst(null), false, "无扩展时不触发先澄清");
+      assert.equal(buildClarifyFirstResponse({ question: "给我答案", ext: null }), null, "无扩展时不生成先澄清回应");
+
+      const ext3 = {
+        version: HARNESS_VERSION,
+        mode: "standard",
+        stages: [
+          { id: "s-ask", label: "问清目标", kind: "clarify" },
+          { id: "s-draft", label: "试做一版", kind: "work" },
+          { id: "s-check", label: "复盘收口", kind: "review" },
+        ],
+        currentStage: "s-ask",
+        gates: [
+          { id: "g-ask", label: "先问清场景", stageId: "s-ask", kind: "clarify", status: "open", required: true, prompt: "你想解决的具体场景是什么？" },
+          { id: "g-note", label: "可选补充", stageId: "s-ask", kind: "confirm", status: "open", required: false },
+          { id: "g-check", label: "复盘确认", stageId: "s-check", kind: "confirm", status: "open", required: true },
+        ],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      };
+      const norm3 = readHarnessExtension({ extensions: { [HARNESS_KEY]: ext3 } });
+      assert.ok(norm3, "合法 3 阶段扩展应可读");
+      assert.equal(norm3.stages.length, 3, "3 阶段数量不对");
+      assert.equal(norm3.mode, "standard");
+      assert.equal(norm3.currentStage, "s-ask");
+      assert.equal(norm3.gates.length, 3);
+      assert.deepEqual(norm3.stages.map((item) => item.id), ["s-ask", "s-draft", "s-check"], "自定义阶段 id 被改写");
+      assert.deepEqual(visibleStagesForMode(norm3).map((item) => item.id), ["s-ask", "s-draft", "s-check"], "standard 应按声明渲染全部 3 阶段");
+      assert.deepEqual(visibleStagesForMode(norm3, "deep").map((item) => item.id), ["s-ask", "s-draft", "s-check"], "deep 应按声明渲染全部 3 阶段");
+      assert.equal(activeGateOf(norm3).id, "g-ask", "当前阶段应取到 open 的 g-ask");
+      assert.equal(shouldClarifyFirst(norm3), true, "存在未确认澄清关时应先澄清");
+      assert.equal(hasUnclarifiedSkip(norm3), false, "没有跳过时不应有未澄清印章");
+
+      const ext5 = {
+        version: HARNESS_VERSION,
+        mode: "light",
+        stages: [
+          { id: "p-probe", label: "探一探" },
+          { id: "p-frame", label: "定框", kind: "clarify" },
+          { id: "p-build", label: "动手", kind: "work" },
+          { id: "p-test", label: "试跑", kind: "work" },
+          { id: "p-polish", label: "收尾", kind: "review" },
+        ],
+        currentStage: "p-frame",
+        gates: [{ id: "g-frame", label: "框定问题", stageId: "p-frame", kind: "clarify", status: "open", required: true }],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      };
+      const norm5 = readHarnessExtension({ extensions: { [HARNESS_KEY]: ext5 } });
+      assert.ok(norm5, "合法 5 阶段扩展应可读");
+      assert.equal(norm5.stages.length, 5, "5 阶段数量不对");
+      const light5 = visibleStagesForMode(norm5);
+      assert.ok(light5.length <= 3, `light 档阶段数应不超过 3，实际 ${light5.length}`);
+      assert.deepEqual(light5.map((item) => item.id), ["p-probe", "p-frame", "p-polish"], "light 应只保留首阶段 + 澄清 + 末阶段");
+      assert.equal(visibleStagesForMode(norm5, "standard").length, 5, "standard 应渲染全部 5 阶段");
+      assert.equal(visibleStagesForMode(norm5, "deep").length, 5, "deep 应渲染全部 5 阶段");
+      const ext5LightMarked = { ...ext5, stages: ext5.stages.map((item) => (item.id === "p-test" ? { ...item, light: true } : item)) };
+      assert.deepEqual(visibleStagesForMode(ext5LightMarked).map((item) => item.id), ["p-probe", "p-frame", "p-test"], "显式声明 light 的阶段应优先进入轻量档");
+
+      const switched = switchHarnessMode(norm5, "deep", "2026-12-20T01:00:00.000Z");
+      assert.equal(switched.mode, "deep");
+      assert.equal(norm5.mode, "light", "switchHarnessMode 不应改动原对象");
+      assert.equal(switched.currentStage, "p-frame", "升降档不应丢失当前阶段");
+      assert.equal(switched.gates.length, 1, "升降档不应丢失关卡");
+      assert.equal(switched.updatedAt, "2026-12-20T01:00:00.000Z");
+      assert.deepEqual(visibleStagesForMode(switched).map((item) => item.id), ["p-probe", "p-frame", "p-build", "p-test", "p-polish"], "升到 deep 后应显示全部阶段");
+      const down = switchHarnessMode(switched, "light");
+      assert.equal(down.mode, "light");
+      assert.equal(down.currentStage, "p-frame", "降档不应丢失当前阶段");
+      assert.deepEqual(visibleStagesForMode(down).map((item) => item.id), ["p-probe", "p-frame", "p-polish"], "中途降档回到轻量最小子集");
+
+      const confirmed = confirmHarnessGate(norm3, "g-ask", "场景是课程作业统计", "2026-12-20T02:00:00.000Z");
+      assert.equal(ext3.gates[0].status, "open", "confirmHarnessGate 不应改动原对象");
+      assert.equal(confirmed.gates.find((item) => item.id === "g-ask").status, "confirmed");
+      assert.equal(confirmed.clarifyAnswers["g-ask"], "场景是课程作业统计", "确认时没记录回答");
+      assert.equal(confirmed.currentStage, "s-draft", "当前阶段无未关必填关时应推进到下一阶段（非必填的 g-note 不挡路）");
+      assert.equal(activeGateOf(confirmed), null, "推进后新阶段没有 open 关卡时应返回 null");
+      assert.equal(shouldClarifyFirst(confirmed), false, "澄清关确认后不再拦截");
+      assert.equal(hasUnclarifiedSkip(confirmed), false, "确认过关不应盖未澄清印章");
+      const futureConfirm = confirmHarnessGate(confirmed, "g-check", "复盘确认");
+      assert.equal(futureConfirm.gates.find((item) => item.id === "g-check").status, "confirmed");
+      assert.equal(futureConfirm.currentStage, "s-draft", "确认后面阶段的关卡不应把当前阶段往回拨");
+      const lastStageExt = {
+        version: HARNESS_VERSION,
+        mode: "standard",
+        stages: [{ id: "z-a", label: "甲" }, { id: "z-b", label: "乙" }],
+        currentStage: "z-b",
+        gates: [{ id: "gz-b", label: "最后确认", stageId: "z-b", kind: "confirm", status: "open", required: true }],
+      };
+      const lastConfirmed = confirmHarnessGate(lastStageExt, "gz-b", "好");
+      assert.equal(lastConfirmed.currentStage, "z-b", "末阶段确认不应越界推进");
+
+      const skippedExt = skipHarnessGate(norm3, "g-ask", "先跳过，赶时间", "2026-12-20T03:00:00.000Z");
+      assert.equal(ext3.skipped.length, 0, "skipHarnessGate 不应改动原对象");
+      assert.equal(skippedExt.gates.find((item) => item.id === "g-ask").status, "skipped", "跳过关卡应标为 skipped，不能伪造成 confirmed");
+      assert.equal(Object.prototype.hasOwnProperty.call(skippedExt.clarifyAnswers, "g-ask"), false, "跳过不应伪造澄清回答");
+      assert.equal(skippedExt.skipped.length, 1, "跳过应追加一条痕迹");
+      const skipEntry = skippedExt.skipped[0];
+      assert.equal(skipEntry.stageId, "s-ask");
+      assert.equal(skipEntry.gateId, "g-ask");
+      assert.equal(skipEntry.reason, "先跳过，赶时间");
+      assert.equal(skipEntry.at, "2026-12-20T03:00:00.000Z", "跳过痕迹应带 at 时间");
+      assert.equal(skippedExt.currentStage, "s-draft", "跳过后应推进到下一阶段");
+      assert.equal(hasUnclarifiedSkip(skippedExt), true, "跳过澄清关应点亮未澄清印章");
+      assert.equal(shouldClarifyFirst(skippedExt), false, "跳过澄清关后不再拦截提问");
+      const skipConfirmOnly = skipHarnessGate(norm3, "g-check");
+      assert.equal(skipConfirmOnly.gates.find((item) => item.id === "g-check").status, "skipped");
+      assert.equal(hasUnclarifiedSkip(skipConfirmOnly), false, "跳过普通确认关不应盖未澄清印章");
+      const skipViaArray = readHarnessExtension({ extensions: { [HARNESS_KEY]: { ...ext3, skipped: [{ stageId: "s-ask", gateId: "g-ask", reason: "手动留痕", at: "2026-12-20T03:30:00.000Z" }] } } });
+      assert.equal(hasUnclarifiedSkip(skipViaArray), true, "skipped 数组里指向澄清关的痕迹也应驱动印章");
+
+      const clarify = buildClarifyFirstResponse({
+        question: "给我答案",
+        nodeTitle: "要不要先做最小验证？",
+        nodeText: "这张问题卡还没有写清场景。",
+        ext: norm3,
+      });
+      assert.ok(clarify, "有未澄清关时应生成先澄清回应");
+      assert.equal(clarify.kind, "clarify-first");
+      assert.equal(clarify.clarifyFirst, true);
+      assert.equal(clarify.gateId, "g-ask");
+      assert.ok(clarify.restatement.includes("给我答案") && clarify.restatement.includes("要不要先做最小验证？"), "回应应先复述用户问题与卡片标题");
+      assert.ok(clarify.text.startsWith(clarify.restatement), "回应正文应先复述用户问题");
+      assert.ok(Array.isArray(clarify.questions) && clarify.questions.length >= 1 && clarify.questions.length <= 3, `澄清问题应为 1–3 个，实际 ${clarify.questions.length}`);
+      assert.ok(clarify.questions.every((item) => /[？?]$/.test(item)), "澄清问题应都是问句");
+      assert.ok(clarify.questions[0].includes("你想解决的具体场景是什么"), "关卡 prompt 应作为第一问");
+      assert.ok(clarify.text.includes("确认过关") && clarify.text.includes("跳过此关"), "回应应提示可回答确认或显式跳过");
+      assert.ok(clarify.text.includes("尚未澄清"), "回应应明确当前关卡尚未澄清");
+      assert.equal(clarify.text.includes("这张卡现在的内容是"), false, "先澄清回应不得直接抛方案答案");
+      assert.equal(clarify.text.includes("本轮由本地 mock 生成"), false, "先澄清回应不得混入普通答复");
+      assert.equal(buildClarifyFirstResponse({ question: "给我答案", ext: confirmed }), null, "澄清关确认后不再生成先澄清回应");
+      assert.equal(buildClarifyFirstResponse({ question: "给我答案", ext: skippedExt }), null, "跳过澄清关后不再生成先澄清回应");
+      const clarifyNoPrompt = buildClarifyFirstResponse({
+        question: "直接给结论",
+        nodeTitle: "",
+        nodeText: "",
+        ext: { ...ext3, gates: [{ id: "g-a", label: "澄清", stageId: "s-ask", kind: "clarify", status: "open" }] },
+      });
+      assert.equal(clarifyNoPrompt.questions.length, 3, "关卡未写 prompt 时也应给出 1–3 个兜底问句");
+      assert.equal(
+        shouldClarifyFirst({ ...ext3, gates: [{ id: "g-c", label: "确认", stageId: "s-ask", kind: "confirm", status: "open" }] }),
+        false,
+        "只有确认关没有澄清关时不触发先澄清",
+      );
+      ok("V11 纯协议：无扩展 / 空扩展 / 非法扩展均返回 null 不注入假阶段；自定义 3 阶段与 5 阶段均可渲染（核心不认 0–6 编号）；light / standard / deep 升降档保留进度；confirmHarnessGate 推进且不越界；skipHarnessGate 留 skipped 痕迹并点亮未澄清；shouldClarifyFirst 与 buildClarifyFirstResponse 只复述 + 1–3 问不抛方案");
+
+      // —— 50.2 extension_write 真实写入 / 刷新重读 / 清空，以及用户卡零受损 ——
+      const h50Dir = path.join(root, "50-harness");
+      await fs.mkdir(h50Dir, { recursive: true });
+      const h50Rel = "50-harness/50-壳测试.canvas";
+      const h50Abs = path.join(h50Dir, "50-壳测试.canvas");
+      const h50MetaAbs = `${h50Abs}.meta.json`;
+      const h50ProblemText = "### 要不要先做最小验证？\n\n问题卡原文：先弄清场景再动手。";
+      const h50ClaimText = "### 普通判断卡\n\n这张卡在卸载扩展后必须原样保留。";
+      await fs.writeFile(h50Abs, JSON.stringify({
+        nodes: [
+          { id: "h50-problem", type: "text", x: 80, y: 80, width: 360, height: 180, text: h50ProblemText },
+          { id: "h50-claim", type: "text", x: 500, y: 80, width: 300, height: 150, text: h50ClaimText },
+        ],
+        edges: [{ id: "h50-edge", fromNode: "h50-problem", fromSide: "right", toNode: "h50-claim", toSide: "left" }],
+      }, null, 2), "utf8");
+      await fs.writeFile(h50MetaAbs, JSON.stringify({
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: { "h50-problem": { role: "problem" }, "h50-claim": { role: "claim" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      }, null, 2), "utf8");
+
+      const h50StateBefore = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      assert.equal(h50StateBefore.isError, undefined);
+      assert.equal(Object.prototype.hasOwnProperty.call(h50StateBefore.structuredContent, "extensions"), false, "写入前 canvas_state.extensions 应缺省");
+      const h50LoadBefore = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: h50Rel } });
+      assert.equal(h50LoadBefore.isError, undefined);
+      assert.equal(readHarnessExtension(h50LoadBefore.structuredContent.meta), null, "未加载扩展时读取应为 null");
+      let h50Mtime = h50LoadBefore.structuredContent.mtimeMs;
+      assert.ok(Number.isFinite(h50Mtime) && h50Mtime > 0, "app_load_canvas 应返回 mtimeMs");
+
+      const extV11 = {
+        version: HARNESS_VERSION,
+        mode: "standard",
+        stages: [
+          { id: "v11-probe", label: "探一探" },
+          { id: "v11-ask", label: "问清场景", kind: "clarify" },
+          { id: "v11-draft", label: "试做一版", kind: "work" },
+          { id: "v11-check", label: "复盘收口", kind: "review" },
+          { id: "v11-done", label: "交付", kind: "review" },
+        ],
+        currentStage: "v11-ask",
+        gates: [
+          { id: "v11-gate-ask", label: "先问清场景", stageId: "v11-ask", kind: "clarify", status: "open", required: true, prompt: "你要解决的真实场景是什么？" },
+          { id: "v11-gate-bound", label: "确认边界", stageId: "v11-draft", kind: "clarify", status: "open", required: true, prompt: "哪些边界和限制必须先说明？" },
+          { id: "v11-gate-check", label: "复盘确认", stageId: "v11-check", kind: "confirm", status: "open", required: true },
+        ],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      };
+      const h50Write1 = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: extV11, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50Write1.isError, undefined, `V11 扩展写入失败：${JSON.stringify(h50Write1)}`);
+      assert.equal(h50Write1.structuredContent.saved, true, "extension_write 未确认保存");
+      assert.deepEqual(h50Write1.structuredContent.data, extV11, "extension_write 写入内容与提交不一致");
+      h50Mtime = h50Write1.structuredContent.mtimeMs;
+      const h50State1 = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      assert.deepEqual(h50State1.structuredContent.extensions[HARNESS_KEY], extV11, "canvas_state.extensions 读不回写入的 problem-harness");
+      const h50Read1 = await client.callTool({ name: "extension_read", arguments: { canvasPath: h50Rel, key: HARNESS_KEY } });
+      assert.equal(h50Read1.structuredContent.exists, true, "extension_read 读不到已写入的扩展");
+      const h50Load1 = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: h50Rel } });
+      const h50Norm1 = readHarnessExtension(h50Load1.structuredContent.meta);
+      assert.ok(h50Norm1, "app_load_canvas 重读后应能解析 problem-harness");
+      assert.equal(h50Norm1.mode, "standard");
+      assert.equal(h50Norm1.currentStage, "v11-ask");
+      assert.equal(h50Norm1.gates.length, 3);
+      assert.equal(h50Norm1.skipped.length, 0);
+
+      // 模拟人类在关卡卡里确认第一关并切到轻量档，再显式跳过第二关（都走纯函数后经 extension_write 落盘）。
+      const h50AfterConfirm = confirmHarnessGate(h50Norm1, "v11-gate-ask", "场景是课程作业的统计面板", "2026-12-20T04:00:00.000Z");
+      assert.equal(h50AfterConfirm.currentStage, "v11-draft");
+      assert.equal(h50AfterConfirm.clarifyAnswers["v11-gate-ask"], "场景是课程作业的统计面板");
+      const h50AfterMode = switchHarnessMode(h50AfterConfirm, "light", "2026-12-20T04:05:00.000Z");
+      assert.equal(h50AfterMode.mode, "light");
+      assert.equal(visibleStagesForMode(h50AfterMode).length, 3, "5 阶段在 light 档应压到 3 个可见阶段");
+      const h50AfterSkip = skipHarnessGate(h50AfterMode, "v11-gate-bound", "边界已经写清，先跳过", "2026-12-20T04:10:00.000Z");
+      assert.equal(h50AfterSkip.currentStage, "v11-check");
+      assert.equal(h50AfterSkip.gates.find((item) => item.id === "v11-gate-bound").status, "skipped");
+      assert.equal(h50AfterSkip.skipped.length, 1);
+      assert.equal(hasUnclarifiedSkip(h50AfterSkip), true);
+
+      const h50Write2 = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: h50AfterSkip, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50Write2.isError, undefined, `确认 / 跳过后的扩展写盘失败：${JSON.stringify(h50Write2)}`);
+      h50Mtime = h50Write2.structuredContent.mtimeMs;
+      const h50State2 = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      const h50Stored2 = h50State2.structuredContent.extensions[HARNESS_KEY];
+      assert.equal(h50Stored2.mode, "light", "重读后 mode 丢失");
+      assert.equal(h50Stored2.currentStage, "v11-check", "重读后 currentStage 丢失");
+      assert.equal(h50Stored2.gates.find((item) => item.id === "v11-gate-ask").status, "confirmed", "重读后 confirmed 关卡丢失");
+      assert.equal(h50Stored2.clarifyAnswers["v11-gate-ask"], "场景是课程作业的统计面板", "重读后回答记录丢失");
+      assert.equal(h50Stored2.skipped.length, 1, "重读后 skipped 痕迹丢失");
+      assert.equal(h50Stored2.skipped[0].gateId, "v11-gate-bound");
+      assert.equal(h50Stored2.skipped[0].reason, "边界已经写清，先跳过");
+      assert.equal(h50Stored2.skipped[0].at, "2026-12-20T04:10:00.000Z");
+      assert.equal(hasUnclarifiedSkip(h50Stored2), true, "重读后未澄清痕迹应仍在");
+      assert.equal(visibleStagesForMode(h50Stored2).length, 3, "重读后 light 档仍只显示 3 个阶段");
+      const h50Reload2 = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: h50Rel } });
+      const h50NormReload2 = readHarnessExtension(h50Reload2.structuredContent.meta);
+      assert.equal(h50NormReload2.mode, "light");
+      assert.equal(h50NormReload2.currentStage, "v11-check");
+      assert.equal(h50NormReload2.skipped.length, 1);
+      const h50DiskCanvasAfterExt = await readJson(h50Abs);
+      assert.equal(Object.prototype.hasOwnProperty.call(h50DiskCanvasAfterExt, "extensions"), false, ".canvas 被注入私有扩展字段");
+      assert.equal(h50DiskCanvasAfterExt.nodes.length, 2, "写扩展改动了 .canvas 节点");
+      const h50DiskMetaAfter = await readJson(h50MetaAbs);
+      assert.equal(h50DiskMetaAfter.permissionMode, "confirm", "写扩展改动了权限档");
+      assert.equal(h50DiskMetaAfter.nodesMeta["h50-problem"].role, "problem", "写扩展改动了 nodesMeta");
+
+      // extension_write 只能把键替换成空对象；先确认空对象被优雅当成未加载。
+      const h50WriteEmpty = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: {}, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50WriteEmpty.isError, undefined, `extension_write 写空对象失败：${JSON.stringify(h50WriteEmpty)}`);
+      h50Mtime = h50WriteEmpty.structuredContent.mtimeMs;
+      const h50StateEmpty = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      assert.equal(readHarnessExtension(h50StateEmpty.structuredContent), null, "扩展被清空为空对象后应按未加载处理");
+      assert.equal(shouldClarifyFirst(h50StateEmpty.structuredContent.extensions[HARNESS_KEY]), false, "清空后不应再触发先澄清");
+      // 真正摘掉扩展键经人类通道 app_save_canvas（meta.extensions 传空对象会被 reconcileMeta 收掉）。
+      const h50LoadClear = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: h50Rel } });
+      const h50MetaClear = { ...h50LoadClear.structuredContent.meta, extensions: {} };
+      const h50SaveClear = await client.callTool({
+        name: "app_save_canvas",
+        arguments: { canvasPath: h50Rel, canvas: h50LoadClear.structuredContent.canvas, meta: h50MetaClear, expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50SaveClear.isError, undefined, `清空扩展保存失败：${JSON.stringify(h50SaveClear)}`);
+      assert.equal(h50SaveClear.structuredContent.saved, true, "清空扩展未保存成功");
+      h50Mtime = h50SaveClear.structuredContent.mtimeMs;
+      const h50StateCleared = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      assert.equal(Object.prototype.hasOwnProperty.call(h50StateCleared.structuredContent, "extensions"), false, "清空后 canvas_state.extensions 应缺省");
+      assert.equal(readHarnessExtension(h50StateCleared.structuredContent), null, "清空后读取扩展应为 null");
+      const h50ReadCleared = await client.callTool({ name: "extension_read", arguments: { canvasPath: h50Rel, key: HARNESS_KEY } });
+      assert.equal(h50ReadCleared.structuredContent.exists, false, "清空后 extension_read 不应再读到键");
+      const h50DiskMetaCleared = await readJson(h50MetaAbs);
+      assert.equal(Object.prototype.hasOwnProperty.call(h50DiskMetaCleared, "extensions"), false, "清空后磁盘 meta 仍残留 extensions");
+      const h50DiskCanvasCleared = await readJson(h50Abs);
+      assert.equal(h50DiskCanvasCleared.nodes.length, 2, "清空扩展误删了节点");
+      assert.equal(h50DiskCanvasCleared.nodes.find((item) => item.id === "h50-problem").text, h50ProblemText, "清空扩展改坏了问题卡正文");
+      assert.equal(h50DiskCanvasCleared.nodes.find((item) => item.id === "h50-claim").text, h50ClaimText, "清空扩展改坏了普通卡正文");
+      assert.equal(h50DiskCanvasCleared.edges.length, 1, "清空扩展误删了连线");
+      assert.equal(h50DiskMetaCleared.nodesMeta["h50-problem"].role, "problem", "清空扩展丢失问题卡角色");
+      assert.equal(h50DiskMetaCleared.nodesMeta["h50-claim"].role, "claim", "清空扩展丢失普通卡角色");
+
+      // 再验证纯 extension_write 清空路径：写回扩展 → remove:true 摘键 → canvas_state.extensions 缺省且用户卡零受损。
+      const h50Rewritten = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: extV11, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50Rewritten.isError, undefined, `remove 清空测试前写回扩展失败：${JSON.stringify(h50Rewritten)}`);
+      let h50RemoveMtime = h50Rewritten.structuredContent.mtimeMs;
+      const h50Removed = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, remove: true, expectedMtimeMs: h50RemoveMtime, appToken: APP_TOKEN },
+      });
+      assert.equal(h50Removed.isError, undefined, `extension_write remove 清空失败：${JSON.stringify(h50Removed)}`);
+      assert.equal(h50Removed.structuredContent.saved, true);
+      assert.equal(h50Removed.structuredContent.removed, true, "remove:true 应返回 removed 标记");
+      assert.equal(h50Removed.structuredContent.exists, false, "remove:true 后 exists 应为 false");
+      assert.equal(h50Removed.structuredContent.data, null, "remove:true 后 data 应为 null");
+      h50RemoveMtime = h50Removed.structuredContent.mtimeMs;
+      const h50StateRemoved = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+      assert.equal(Object.prototype.hasOwnProperty.call(h50StateRemoved.structuredContent, "extensions"), false, "extension_write remove 清空后 canvas_state.extensions 应缺省");
+      assert.equal(readHarnessExtension(h50StateRemoved.structuredContent), null, "extension_write remove 清空后读取扩展应为 null");
+      const h50DiskCanvasRemoved = await readJson(h50Abs);
+      assert.equal(h50DiskCanvasRemoved.nodes.length, 2, "extension_write remove 清空误删了节点");
+      assert.equal(h50DiskCanvasRemoved.nodes.find((item) => item.id === "h50-problem").text, h50ProblemText, "extension_write remove 清空改坏了问题卡正文");
+      assert.equal(h50DiskCanvasRemoved.nodes.find((item) => item.id === "h50-claim").text, h50ClaimText, "extension_write remove 清空改坏了普通卡正文");
+      const h50DiskMetaRemoved = await readJson(h50MetaAbs);
+      assert.equal(Object.prototype.hasOwnProperty.call(h50DiskMetaRemoved, "extensions"), false, "extension_write remove 清空后磁盘 meta 仍残留 extensions");
+      // confirm 档下机器人不带宿主凭证：写入与 remove 都必须被权限检查拦下。
+      const h50WriteBot = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: extV11, merge: "replace", expectedMtimeMs: h50RemoveMtime },
+      });
+      assert.equal(h50WriteBot.isError, true, "confirm 档机器人不带凭证写入扩展没被拦截");
+      const h50RemoveBot = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, remove: true },
+      });
+      assert.equal(h50RemoveBot.isError, true, "confirm 档机器人不带凭证 remove 扩展没被拦截");
+      assert.match(String(h50RemoveBot.content[0].text), /需确认|机器人/, "remove 权限拦截提示不清楚");
+      ok("V11 持久化：经 extension_write（V03）写入 problem-harness 后 canvas_state.extensions 可读；确认 / 切轻量档 / 跳过经 replace 落盘，刷新重读不丢 mode / currentStage / gates / skipped；清空后 canvas_state.extensions 缺省且问题卡 / 普通卡 / 连线零受损；.canvas 无私有字段");
+
+      // —— 50.3 /api/ai：带未澄清关卡时先复述 + 追问；人类确认或跳过后再进入正常答复 ——
+      const extApi = {
+        version: HARNESS_VERSION,
+        mode: "standard",
+        stages: [
+          { id: "api-ask", label: "问清目标", kind: "clarify" },
+          { id: "api-draft", label: "试做一版", kind: "work" },
+          { id: "api-check", label: "复盘收口", kind: "review" },
+        ],
+        currentStage: "api-ask",
+        gates: [
+          { id: "api-gate-ask", label: "先问清场景", stageId: "api-ask", kind: "clarify", status: "open", required: true, prompt: "你要解决的具体场景是什么？" },
+          { id: "api-gate-check", label: "复盘确认", stageId: "api-check", kind: "confirm", status: "open", required: true },
+        ],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T05:00:00.000Z",
+      };
+      const apiWrite1 = await client.callTool({
+        name: "extension_write",
+        arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: extApi, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+      });
+      assert.equal(apiWrite1.isError, undefined, `API 测试扩展写入失败：${JSON.stringify(apiWrite1)}`);
+      h50Mtime = apiWrite1.structuredContent.mtimeMs;
+      let inst50 = null;
+      try {
+        inst50 = await startStandaloneServer({
+          root,
+          port: 0,
+          host: "127.0.0.1",
+          logPath: path.join(root, "50-watch.jsonl"),
+          quiet: true,
+          env: { ...process.env, XH_AI_BASE_URL: "", XH_AI_MODEL: "", XH_AI_API_KEY: "" },
+        });
+        const aiAsk50 = async (question) => {
+          const res = await fetch(`${inst50.url}api/ai`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ nodeId: "h50-problem", nodeTitle: "要不要先做最小验证？", question, canvasPath: h50Rel }),
+            signal: AbortSignal.timeout(20000),
+          });
+          assert.equal(res.status, 200, `POST /api/ai 返回 ${res.status}`);
+          return res.json();
+        };
+        const ai1 = await aiAsk50("给我答案");
+        assert.equal(ai1.clarifyFirst, true, "带未澄清关卡直接问「给我答案」应先澄清");
+        assert.equal(ai1.model, "local-mock");
+        assert.equal(ai1.nodeId, "h50-problem");
+        assert.ok(ai1.nodeTextChars > 0, "先澄清回应也应基于真实卡片正文");
+        assert.equal(ai1.clarify.gateId, "api-gate-ask");
+        assert.ok(Array.isArray(ai1.clarify.questions) && ai1.clarify.questions.length >= 1 && ai1.clarify.questions.length <= 3, "先澄清应给 1–3 个问题");
+        assert.ok(ai1.answer.includes("给我答案"), "先澄清回应应先复述用户问题");
+        assert.ok(ai1.answer.includes("你要解决的具体场景是什么"), "先澄清回应应带上关卡问题");
+        assert.ok(ai1.answer.includes("确认过关") && ai1.answer.includes("跳过此关"), "先澄清回应应提示可确认或显式跳过");
+        assert.equal(ai1.answer.includes("这张卡现在的内容是"), false, "先澄清阶段不得直接给出方案答复");
+        const apiStateAfterAsk = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+        const apiExtAfterAsk = apiStateAfterAsk.structuredContent.extensions[HARNESS_KEY];
+        assert.equal(apiExtAfterAsk.gates.find((item) => item.id === "api-gate-ask").status, "open", "AI 不得替用户确认关卡");
+        assert.equal(apiExtAfterAsk.skipped.length, 0, "AI 不得替用户跳过关卡");
+
+        const apiConfirmed = confirmHarnessGate(extApi, "api-gate-ask", "场景是先验证一次真实运行，再决定要不要继续", "2026-12-20T05:10:00.000Z");
+        assert.equal(apiConfirmed.currentStage, "api-draft");
+        assert.equal(shouldClarifyFirst(apiConfirmed), false, "澄清关确认后不再拦截");
+        const apiWrite2 = await client.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: apiConfirmed, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+        });
+        assert.equal(apiWrite2.isError, undefined, `确认后写盘失败：${JSON.stringify(apiWrite2)}`);
+        h50Mtime = apiWrite2.structuredContent.mtimeMs;
+        const ai2 = await aiAsk50("给我答案");
+        assert.equal(ai2.clarifyFirst, false, "人类确认关卡后再问应进入正常答复");
+        assert.equal(ai2.model, "local-mock");
+        assert.ok(ai2.answer.includes("这张卡现在的内容是"), "确认后应返回正常 mock 答复");
+        assert.equal(ai2.answer.includes("尚未澄清"), false, "确认后答复不应再带未澄清拦截");
+
+        const apiSkipWrite = await client.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: extApi, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+        });
+        assert.equal(apiSkipWrite.isError, undefined, `重置开放关卡失败：${JSON.stringify(apiSkipWrite)}`);
+        h50Mtime = apiSkipWrite.structuredContent.mtimeMs;
+        const ai3 = await aiAsk50("给我答案");
+        assert.equal(ai3.clarifyFirst, true, "重置出未澄清关卡后应再次先澄清");
+        const apiSkipped = skipHarnessGate(extApi, "api-gate-ask", "赶时间，先跳过这一关", "2026-12-20T05:20:00.000Z");
+        assert.equal(hasUnclarifiedSkip(apiSkipped), true);
+        const apiWrite3 = await client.callTool({
+          name: "extension_write",
+          arguments: { canvasPath: h50Rel, key: HARNESS_KEY, patch: apiSkipped, merge: "replace", expectedMtimeMs: h50Mtime, appToken: APP_TOKEN },
+        });
+        assert.equal(apiWrite3.isError, undefined, `跳过留痕写盘失败：${JSON.stringify(apiWrite3)}`);
+        h50Mtime = apiWrite3.structuredContent.mtimeMs;
+        const ai4 = await aiAsk50("给我答案");
+        assert.equal(ai4.clarifyFirst, false, "人类显式跳过后再问应进入正常答复");
+        assert.ok(ai4.answer.includes("这张卡现在的内容是"), "跳过后应返回正常 mock 答复");
+        const apiStateAfterSkip = await client.callTool({ name: "canvas_state", arguments: { canvasPath: h50Rel } });
+        const apiExtAfterSkip = apiStateAfterSkip.structuredContent.extensions[HARNESS_KEY];
+        assert.equal(apiExtAfterSkip.gates.find((item) => item.id === "api-gate-ask").status, "skipped", "跳过痕迹应保留在磁盘扩展里");
+        assert.equal(apiExtAfterSkip.skipped.length, 1, "skipped 数组应持久化一条跳过记录");
+        ok("V11 /api/ai：加载带未澄清关卡的画布后直接问「给我答案」，本地 mock 先复述问题 + 追问 1–3 句、不抛方案；AI 不替用户确认或跳过（磁盘仍为 open）；人类确认或显式跳过后再问返回正常答复");
+      } finally {
+        if (inst50) await inst50.close().catch(() => {});
+      }
+
+      // —— 50.4 静态契约：未加载零渲染、不认 0–6 固定阶段、轨道只用 scaleX、hover 媒体查询、减动效兜底、零纯白零禁用词 ——
+      const srcDir50 = path.join(HERE, "..", "src");
+      const harnessCore50 = await fs.readFile(path.join(srcDir50, "core", "harness-shell.js"), "utf8");
+      const shellUi50 = await fs.readFile(path.join(srcDir50, "ui", "HarnessShell.jsx"), "utf8");
+      const app50 = await fs.readFile(path.join(srcDir50, "ui", "App.jsx"), "utf8");
+      const card50 = await fs.readFile(path.join(srcDir50, "ui", "CardNode.jsx"), "utf8");
+      const bridge50 = await fs.readFile(path.join(srcDir50, "mcp", "bridge.js"), "utf8");
+      const standalone50 = await fs.readFile(STANDALONE, "utf8");
+      const css50 = await fs.readFile(path.join(srcDir50, "styles.css"), "utf8");
+
+      assert.equal(/\bfrom\s+["']react["']|require\(["']react/.test(harnessCore50), false, "harness-shell.js 不应依赖 React");
+      assert.equal(/\buse(State|Effect|Memo|Ref|Callback)\b/.test(harnessCore50), false, "harness-shell.js 不应含 React Hook");
+      assert.equal(/\b(document|window|HTMLElement)\./.test(harnessCore50), false, "harness-shell.js 不应依赖 DOM");
+      assert.equal(/阶段\s*[0-6０-６]|stage\s*[_-]?[0-6]\b|STEP_[0-6]/i.test(harnessCore50), false, "harness-shell.js 不得硬编码 0–6 阶段编号");
+      assert.equal(/读题|审题|破题|列式|作答|第一步.*第二阶段/.test(harnessCore50), false, "harness-shell.js 不得写死固定解题步骤名");
+
+      assert.ok(shellUi50.includes("if (!props || !props.ext) return null;"), "HarnessShell 未加载扩展时必须直接 return null");
+      assert.ok(shellUi50.includes("export function StageRail") && shellUi50.includes("export function GateCard") && shellUi50.includes("export function SkipStamp"), "HarnessShell.jsx 缺通用原语导出");
+      assert.ok(shellUi50.includes("if (!ext) return null;") && shellUi50.includes("if (!ext || !hasUnclarifiedSkip(ext)) return null;"), "原语缺无扩展守卫");
+      assert.equal(shellUi50.includes("推荐方向") || shellUi50.includes("就按推荐"), false, "HarnessShell 不得出现伪参与按钮文案");
+      assert.equal(shellUi50.includes("confirmHarnessGate") || shellUi50.includes("skipHarnessGate"), false, "HarnessShell 不得替用户调用确认或跳过，必须等人类点击后回调");
+      assert.ok(shellUi50.includes("transform: `scaleX(${progress})`"), "StageRail 填充条必须用 transform: scaleX");
+      for (const text50 of ["轻量", "标准", "深度", "确认过关", "跳过此关", "未澄清", "×", "只收起，不清空扩展数据"]) {
+        assert.ok(shellUi50.includes(text50), `HarnessShell.jsx 缺元素：${text50}`);
+      }
+      assert.ok(shellUi50.includes("onModeChange(item)") && shellUi50.includes("onConfirm(gate.id, answer.trim())") && shellUi50.includes("onSkip(gate.id"), "三类人类动作没有分别回调");
+
+      assert.ok(card50.includes("const harnessExt = role === \"problem\" ? (data.harnessExt || null) : null;"), "CardNode 应只在问题卡上接收 harnessExt");
+      assert.ok(card50.includes("{role === \"problem\" && harnessExt ? (") && card50.includes("<HarnessShell"), "CardNode 应在 role === problem 且有 harnessExt 时才渲染 HarnessShell");
+      assert.equal((card50.match(/<HarnessShell/g) || []).length, 1, "HarnessShell 只应有一个条件渲染入口");
+      assert.ok(card50.includes("data-harness={harnessExt ? \"true\" : undefined}") && card50.includes("data-harness-skip={harnessSkip ? \"true\" : undefined}"), "CardNode 缺 Harness 数据标记");
+
+      assert.ok(app50.includes("readHarnessExtension(meta)") && app50.includes("HARNESS_KEY"), "App 没读取 problem-harness 扩展");
+      assert.ok(app50.includes("bridge.callTool(\"extension_write\"") && app50.includes("merge: \"replace\""), "App 人类通道没走 V03 extension_write");
+      assert.ok(app50.includes("confirmHarnessGate(ext, gateId, answerText)") && app50.includes("skipHarnessGate(ext, gateId, reason)") && app50.includes("switchHarnessMode(ext, nextMode)"), "App 缺确认 / 跳过 / 模式切换接入");
+      assert.ok(app50.includes("node.data.role === \"problem\" && harnessExt"), "App 只给问题卡挂 harnessExt");
+      assert.ok(app50.includes("harnessConfirmGate,") && app50.includes("harnessSkipGate,") && app50.includes("harnessSetMode,"), "App 没把 Harness 回调挂到卡节点 API");
+
+      assert.ok(bridge50.includes("\"extension_write\""), "bridge.js 的 TOKEN_TOOLS 缺 extension_write");
+      assert.ok(standalone50.includes("shouldClarifyFirst(harnessExt)") && standalone50.includes("buildClarifyFirstResponse({"), "standalone-server.mjs 的 /api/ai 没接先澄清后方案");
+      assert.ok(standalone50.includes("\"extension_read\""), "standalone-server.mjs 没从真实画布读扩展");
+
+      const v11Start50 = css50.indexOf("Issue 26 · V11");
+      assert.ok(v11Start50 > 0, "styles.css 缺 V11 分节");
+      const v06AfterV11 = css50.indexOf("Issue 21 · V06", v11Start50);
+      const v11Css50 = css50.slice(v11Start50, v06AfterV11 > v11Start50 ? v06AfterV11 : css50.length);
+      assert.ok(v11Css50.includes(".harness-rail-fill") && v11Css50.includes("transform: scaleX(0)"), "V11 轨道填充条缺 scaleX");
+      assert.ok(v11Css50.includes("transition: transform var(--dur-space) var(--ease-viscous)"), "V11 轨道填充过渡未用 transform + var(--dur-space) / var(--ease-viscous)");
+      const badV11Transitions = [...v11Css50.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1]).filter((value) => /\b(left|width)\b/.test(value));
+      assert.equal(badV11Transitions.length, 0, `V11 过渡不应动 left / width：${badV11Transitions.join(" | ")}`);
+      assert.equal(/transition-property\s*:[^;]*\b(left|width)\b/.test(v11Css50), false, "V11 不应声明 left / width 过渡属性");
+      assert.ok(v11Css50.includes(".harness-rail-stop[data-state=\"current\"] .harness-rail-dot") && v11Css50.includes("background: var(--accent)"), "当前阶段点应为单点 var(--accent)");
+      const hoverOpen50 = v11Css50.indexOf("@media (hover: hover) and (pointer: fine)");
+      assert.ok(hoverOpen50 > 0, "V11 缺 hover 能力媒体查询");
+      const reducedOpen50 = v11Css50.indexOf("@media (prefers-reduced-motion: reduce)", hoverOpen50);
+      assert.ok(reducedOpen50 > hoverOpen50, "V11 hover 媒体查询之后缺减动效兜底");
+      const hoverBlock50 = v11Css50.slice(hoverOpen50, reducedOpen50);
+      const hoverTotal50 = (v11Css50.match(/:hover/g) || []).length;
+      const hoverInMedia50 = (hoverBlock50.match(/:hover/g) || []).length;
+      assert.ok(hoverTotal50 > 0 && hoverTotal50 === hoverInMedia50, `V11 所有 :hover 必须包进 hover 能力媒体查询（总 ${hoverTotal50}，媒体查询内 ${hoverInMedia50}）`);
+      const reducedBlock50 = v11Css50.slice(reducedOpen50);
+      for (const sel50 of [".harness-rail-fill", ".harness-gate", ".harness-skip-stamp"]) {
+        assert.ok(reducedBlock50.includes(sel50), `V11 减动效兜底漏了 ${sel50}`);
+      }
+      assert.ok(reducedBlock50.includes("animation: none") && reducedBlock50.includes("transition: none"), "V11 减动效未即时关闭动画与过渡");
+      assert.ok(v11Css50.includes("animation: ff-harness-gate-in var(--dur-toast) var(--ease-viscous)"), "关卡卡入场未用 var(--dur-toast)");
+      assert.ok(v11Css50.includes("animation: ff-harness-gate-out var(--dur-close) var(--ease-exit)"), "关卡卡关闭未用 var(--dur-close)");
+      assert.ok(v11Css50.includes("animation: ff-harness-stamp-in var(--dur-close) var(--ease-viscous)"), "未澄清印章未用 var(--dur-close)");
+      assert.ok(/@keyframes ff-harness-gate-in\s*\{[\s\S]*?translateY\(6px\)/.test(v11Css50), "关卡卡入场缺上移 6px");
+      assert.ok(/@keyframes ff-harness-stamp-in\s*\{[\s\S]*?scale\(1\.2\)[\s\S]*?scale\(1\)/.test(v11Css50), "印章盖章动画缺 scale(1.2 -> 1)");
+
+      const banned50 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite50 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name50, src50] of [
+        ["harness-shell.js", harnessCore50],
+        ["HarnessShell.jsx", shellUi50],
+        ["App.jsx", app50],
+        ["CardNode.jsx", card50],
+        ["bridge.js", bridge50],
+        ["standalone-server.mjs", standalone50],
+        ["styles.css", css50],
+      ]) {
+        for (const word50 of banned50) assert.equal(src50.includes(word50), false, `${name50} 命中禁用词`);
+        assert.equal(pureWhite50.test(src50), false, `${name50} 出现纯白字面量`);
+      }
+      const selfSrc50 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart50 = selfSrc50.indexOf('console.log("50) V11');
+      const selfEnd50 = selfSrc50.indexOf("console.log(`\\n全部", selfStart50);
+      assert.ok(selfStart50 > 0 && selfEnd50 > selfStart50, "smoke.test.mjs 第 50 节定位失败");
+      const selfV11Src50 = selfSrc50.slice(selfStart50, selfEnd50);
+      for (const word50 of banned50) assert.equal(selfV11Src50.includes(word50), false, "smoke.test.mjs 第 50 节命中禁用词");
+      assert.equal(pureWhite50.test(selfV11Src50), false, "smoke.test.mjs 第 50 节出现纯白字面量");
+      ok("V11 静态契约：harness-shell.js 零 React / DOM、不写死 0–6 阶段或固定解题步骤名；HarnessShell 未加载直接 return null、无伪参与按钮、不替用户确认或跳过；轨道用 transform: scaleX 且无 width / left 过渡；hover 全包媒体查询；prefers-reduced-motion 兜底；CardNode 只在问题卡 + 扩展存在时渲染；App / bridge / standalone 接入齐备；零纯白、零禁用词");
+    }
+
+    console.log("51) V14：文件夹 18 色调色圆球 / 悬停磁吸 / 哑光原子球液态颈 / 420ms 墨晕 / 最小 #28 上下文胶囊");
+    {
+      const core51 = await import("../src/core/color-wheel.js");
+      const adapter51 = await import("../src/ui/FolderColorAdapter.js");
+      const uiDir51 = path.join(HERE, "..", "src", "ui");
+      const coreDir51 = path.join(HERE, "..", "src", "core");
+      const app51 = await fs.readFile(path.join(uiDir51, "App.jsx"), "utf8");
+      const stackNode51 = await fs.readFile(path.join(uiDir51, "StackNode.jsx"), "utf8");
+      const capsuleSrc51 = await fs.readFile(path.join(uiDir51, "ContextCapsule.jsx"), "utf8");
+      const wheelJsx51 = await fs.readFile(path.join(uiDir51, "ColorWheel.jsx"), "utf8");
+      const adapterSrc51 = await fs.readFile(path.join(uiDir51, "FolderColorAdapter.js"), "utf8");
+      const wheelCoreSrc51 = await fs.readFile(path.join(coreDir51, "color-wheel.js"), "utf8");
+      const css51 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const pureWhiteHex51 = `#${"F".repeat(6)}`;
+
+      // 51.1 双圈 18 色表：外 12（r=72 / d=32 / 30° 等分）+ 内 6（r=36 / d=30 / 错开 30°）+ 中心「无」36px。
+      const layout51 = core51.buildWheelLayout();
+      assert.equal(layout51.width, 204, "色盘宽应为 204");
+      assert.equal(layout51.height, 204, "色盘高应为 204");
+      assert.deepEqual(layout51.center, { x: 102, y: 102 }, "色盘中心应为 (102, 102)");
+      assert.equal(layout51.points.length, 18, "18 色双圈应恰有 18 个色点");
+      assert.equal(core51.WHEEL_COLORS.length, 18, "WHEEL_COLORS 应恰有 18 色");
+      const outerExpected51 = [
+        ["cocoa", "可可", "#8E6F61"],
+        ["camel", "驼灰", "#A6816F"],
+        ["apricot", "杏灰", "#B8876C"],
+        ["bean", "豆沙", "#C39A9A"],
+        ["plum", "梅灰", "#A67B7F"],
+        ["purple", "紫灰", "#8A8196"],
+        ["indigo", "靛紫", "#6F6880"],
+        ["blue", "蓝灰", "#7C8794"],
+        ["stone", "石蓝", "#6C8294"],
+        ["navy", "藏蓝", "#5F7488"],
+        ["teal", "青灰", "#6E8C85"],
+        ["pine", "松绿", "#7D9276"],
+      ];
+      const innerExpected51 = [
+        ["charcoal", "炭灰", "#63666A"],
+        ["lime", "石灰", "#8E9196"],
+        ["warm", "暖灰", "#B7B9B4"],
+        ["papergray", "纸灰", "#D9DBD4"],
+        ["rice", "米纸", "#F4F2EC"],
+        ["lotus", "藕灰", "#D7C4B7"],
+      ];
+      outerExpected51.forEach(([id, label, hex], index) => {
+        const point = layout51.points[index];
+        assert.equal(point.id, id, `外圈第 ${index + 1} 色 id 不对`);
+        assert.equal(point.label, label, `外圈第 ${index + 1} 色名称不对`);
+        assert.equal(point.hex, hex, `外圈第 ${index + 1} 色 hex 不对`);
+        assert.equal(point.ring, "outer", `${label} 应在内圈标记为 outer`);
+        assert.equal(point.angleDeg, index * 30, `${label} 角度应为 ${index * 30}°`);
+        assert.equal(point.diameter, 32, "外圈色点直径应为 32");
+        const radius = Math.hypot(point.baseX - 102, point.baseY - 102);
+        assert.ok(Math.abs(radius - 72) < 0.05, `${label} 距盘心应为 72，实际 ${radius}`);
+      });
+      innerExpected51.forEach(([id, label, hex], index) => {
+        const point = layout51.points[12 + index];
+        assert.equal(point.id, id, `内圈第 ${index + 1} 色 id 不对`);
+        assert.equal(point.label, label, `内圈第 ${index + 1} 色名称不对`);
+        assert.equal(point.hex, hex, `内圈第 ${index + 1} 色 hex 不对`);
+        assert.equal(point.ring, "inner", `${label} 应标记为 inner`);
+        assert.equal(point.angleDeg, 30 + index * 60, `${label} 应与外圈错开 30° 起每 60°`);
+        assert.equal(point.diameter, 30, "内圈色点直径应为 30");
+        const radius = Math.hypot(point.baseX - 102, point.baseY - 102);
+        assert.ok(Math.abs(radius - 36) < 0.05, `${label} 距盘心应为 36，实际 ${radius}`);
+      });
+      assert.equal(layout51.points[0].baseX, 102, "0° 可可应指向正上方 x=102");
+      assert.ok(Math.abs(layout51.points[0].baseY - 30) < 0.02, "0° 可可应指向正上方 y=30");
+      assert.ok(Math.abs(layout51.points[12].baseX - 120) < 0.02 && Math.abs(layout51.points[12].baseY - 70.82) < 0.02, "内圈起始应与外圈错开 30°");
+      assert.equal(layout51.centerNode.id, "none", "中心节点 id 应为 none");
+      assert.equal(layout51.centerNode.label, "无", "中心节点名称应为「无」");
+      assert.equal(layout51.centerNode.hex, "", "中心「无」hex 应为空串（恢复默认纸色）");
+      assert.equal(layout51.centerNode.diameter, 36, "中心「无」直径应为 36");
+      assert.equal(layout51.centerNode.baseX, 102);
+      assert.equal(layout51.centerNode.baseY, 102);
+      assert.equal(layout51.nodes.length, 19, "18 色 + 中心「无」应为 19 个节点");
+      assert.equal(core51.isWheelColor("#7d9276"), true, "isWheelColor 应大小写不敏感识别松绿");
+      assert.equal(core51.isWheelColor("#123456"), false, "非 18 色不应通过 isWheelColor");
+      assert.equal(core51.wheelColorOf("#5F7488").label, "藏蓝");
+      assert.equal(core51.colorLabelOf(""), "无");
+      assert.equal(core51.WHEEL_COLORS.some((color) => color.hex.toLowerCase() === pureWhiteHex51.toLowerCase() || color.label.includes("＋")), false, "18 色表混入纯白或加号");
+      assert.equal(wheelJsx51.includes("＋"), false, "ColorWheel 不应出现「＋」展开按钮");
+      assert.equal(wheelJsx51.includes("展开"), false, "ColorWheel 不应出现展开按钮文案（取消默认 7 色单圈）");
+      assert.equal(core51.buildWheelLayout().points.length === 7, false, "不应退回默认 7 色单圈");
+      ok("V14 双圈 18 色：外 12（r=72 / d=32 / 30° 等分）+ 内 6（r=36 / d=30 / 错开 30°）+ 中心「无」36px（hex 空串）；18 组 id / 名称 / hex 精确对照；无「＋」展开按钮");
+
+      // 51.2 底纸淡墨洗与纸纤维：只染文件夹底纸，亮/暗配方与强度正确。
+      const lightWash51 = core51.folderInkWashStyle("#5F7488", "light");
+      const darkWash51 = core51.folderInkWashStyle("#5F7488", "dark");
+      const fiberData51 = (wash) => {
+        const hit = /data:image\/svg\+xml,([^"]+)/.exec(String(wash && wash.backgroundImage));
+        return hit ? decodeURIComponent(hit[1]) : "";
+      };
+      const lightWashDecoded51 = fiberData51(lightWash51);
+      assert.equal(lightWash51.backgroundColor, "#FFFCF0", "亮色底纸应为 Flexoki 浅纸基色 #FFFCF0");
+      assert.ok(lightWash51.backgroundImage.includes("radial-gradient(ellipse 58% 58% at 12% 8%"), "亮色应有左上 58% 径向色洗");
+      assert.ok(lightWash51.backgroundImage.includes("rgba(95, 116, 136, 0.18)"), "亮色主色洗强度应为 18%");
+      assert.ok(lightWash51.backgroundImage.includes("rgba(95, 116, 136, 0.12)"), "亮色次色洗强度应为 12%");
+      assert.ok(lightWashDecoded51.includes("feTurbulence") && lightWashDecoded51.includes('opacity="0.04"'), "亮色应含 4% 的 feTurbulence 纸纤维");
+      assert.ok(lightWash51.backgroundBlendMode.includes("multiply"), "亮色纸纤维应以 multiply 叠在底纸上");
+      assert.ok(lightWash51["--folder-ink"] && lightWash51.color === lightWash51["--folder-ink"], "样式应带 --folder-ink 供标题取安全墨色");
+      assert.equal(darkWash51.backgroundColor, "#1C1B1A", "暗色底纸应叠在 #1C1B1A 上");
+      assert.ok(darkWash51.backgroundImage.includes("rgba(95, 116, 136, 0.3)"), "暗色主色洗应 <= .30");
+      assert.ok(darkWash51.backgroundBlendMode.includes("soft-light"), "暗色色洗应用 soft-light");
+      assert.ok(darkWash51.backgroundBlendMode.includes("normal") && fiberData51(darkWash51).includes("feTurbulence"), "暗色也应含纸纤维");
+      assert.equal(core51.folderInkWashStyle("", "light").backgroundImage, "none", "无色文件夹应恢复默认纸面无色洗");
+      assert.ok(/^#[0-9A-F]{6}$/.test(core51.darkPaperTint("#5F7488")), "darkPaperTint 应返回 6 位十六进制色");
+      const darkTint51 = core51.darkPaperTint("#5F7488");
+      assert.notEqual(darkTint51, "#1C1B1A", "暗色合成色应随文件夹色变化");
+      ok("V14 底纸淡墨洗：亮色 #FFFCF0 + 左上 58% 径向 18% / 次 12% 色洗 + 4% feTurbulence 纸纤维（multiply）；暗色叠 #1C1B1A + soft-light <= .30；只返回底纸样式不碰全局令牌");
+
+      // 51.3 亮 / 暗两套主题 18 色文件夹标题对比度全量 >= 4.5:1。
+      const contrast51 = core51.verifyAllFolderContrasts();
+      assert.equal(contrast51.threshold, 4.5, "对比度阈值应为 4.5");
+      assert.equal(contrast51.light.results.length, 18, "亮色应验证 18 色");
+      assert.equal(contrast51.dark.results.length, 18, "暗色应验证 18 色");
+      assert.equal(contrast51.allPass, true, "亮/暗 18 色应全部达标");
+      for (const themeKey51 of ["light", "dark"]) {
+        const themeBox51 = contrast51[themeKey51];
+        assert.ok(themeBox51.min >= 4.5, `${themeKey51} 主题最差对比度跌破 4.5：${themeBox51.min}`);
+        assert.ok(themeBox51.max >= themeBox51.min, `${themeKey51} 主题最大值不应小于最小值`);
+        for (const item51 of themeBox51.results) {
+          assert.ok(item51.pass && item51.ratio >= 4.5, `${themeKey51} 主题 ${item51.label} 对比度不足 4.5：${item51.ratio}`);
+          assert.ok(item51.ratio === core51.contrastRatio(item51.ink, item51.worstBg) || Math.abs(item51.ratio - core51.contrastRatio(item51.ink, item51.worstBg)) < 0.02, `${item51.label} 对比度与 worstBg 复算不一致`);
+        }
+      }
+      assert.ok(Math.abs(core51.contrastRatio("#FFFCF0", "#FFFCF0") - 1) < 1e-9, "同色对比度应为 1");
+      assert.ok(core51.contrastRatio("#100F0F", "#FFFCF0") >= 15, "墨色对浅纸应保持高对比");
+      assert.ok(contrast51.light.min >= 12 && contrast51.dark.min >= 8, "两套主题最差对比度应留有充足余量");
+      ok(`V14 对比度验算：亮色 min ${contrast51.light.min.toFixed(2)} : 1 / max ${contrast51.light.max.toFixed(2)} : 1；暗色 min ${contrast51.dark.min.toFixed(2)} : 1 / max ${contrast51.dark.max.toFixed(2)} : 1；18 色全过 >= 4.5:1`);
+
+      // 51.4 悬停磁吸：外盘固定不动；内点 <= 7.5px / scale <= 1.16；中心 <= 5px / scale <= 1.07；150px 外归零；不生球不写盘。
+      const hoverNear51 = core51.computeHoverMagnetTargets(layout51, { x: 102, y: 42 }, { diskRadius: 102 });
+      assert.equal(hoverNear51.active, true, "进入色盘应激活磁吸场");
+      assert.deepEqual(hoverNear51.disk, { dx: 0, dy: 0, scale: 1 }, "悬停时外盘必须零位移零缩放");
+      assert.equal(hoverNear51.atom, null, "悬停不应生原子球");
+      assert.equal(hoverNear51.previewHex, null, "悬停不应预览颜色");
+      assert.equal(hoverNear51.previewActive, false, "悬停不应激活预览");
+      assert.equal(hoverNear51.writes, false, "悬停不应写盘");
+      const cocoaHover51 = hoverNear51.points.find((point) => point.id === "cocoa");
+      assert.ok(Math.hypot(cocoaHover51.dx, cocoaHover51.dy) > 5, "可可色点应被指针明显吸引");
+      assert.ok(Math.hypot(cocoaHover51.dx, cocoaHover51.dy) <= 7.501, "悬停单点最大位移不得超过 7.5px");
+      assert.ok(cocoaHover51.scale > 1.05 && cocoaHover51.scale <= 1.1601, "被吸色点应轻放大且 scale <= 1.16");
+      assert.equal(hoverNear51.hoverId, "cocoa", "贴近可可应给出悬停名称");
+      assert.equal(hoverNear51.hoverLabel, "可可");
+      const neighborHover51 = hoverNear51.points.find((point) => point.id === "camel");
+      assert.ok(Math.hypot(neighborHover51.dx, neighborHover51.dy) > 0.2, "邻近色点应同步被带动");
+      const hoverCenter51 = core51.computeHoverMagnetTargets(layout51, { x: 118, y: 102 }, { diskRadius: 102 });
+      assert.ok(Math.hypot(hoverCenter51.center.dx, hoverCenter51.center.dy) > 2, "指针 66px 内中心「无」应轻吸");
+      assert.ok(Math.hypot(hoverCenter51.center.dx, hoverCenter51.center.dy) <= 5.001, "中心「无」最大位移不得超过 5px");
+      assert.ok(hoverCenter51.center.scale > 1.02 && hoverCenter51.center.scale <= 1.0701, "中心「无」scale 应在 (1, 1.07] 内");
+      for (const radius51 of [0, 24, 48, 72, 101, 130, 150.5, 190]) {
+        for (let deg51 = 0; deg51 < 360; deg51 += 30) {
+          const px51 = 102 + radius51 * Math.cos((deg51 * Math.PI) / 180);
+          const py51 = 102 + radius51 * Math.sin((deg51 * Math.PI) / 180);
+          const res51 = core51.computeHoverMagnetTargets(layout51, { x: px51, y: py51 }, { diskRadius: 102 });
+          assert.deepEqual(res51.disk, { dx: 0, dy: 0, scale: 1 }, "任何指针位置外盘都不得位移或缩放");
+          assert.equal(res51.atom, null, "任何指针位置悬停都不得生球");
+          assert.equal(res51.previewHex, null, "任何指针位置悬停都不得预览色");
+          assert.equal(res51.writes, false, "任何指针位置悬停都不得写盘");
+          if (radius51 > 150) {
+            assert.equal(res51.active, false, `离盘心 ${radius51}px 应离开 150px 吸引场`);
+            assert.equal(res51.points.every((point) => point.dx === 0 && point.dy === 0 && point.scale === 1), true, "150px 外色点应归零");
+            assert.deepEqual(res51.center, { dx: 0, dy: 0, scale: 1, x: 102, y: 102 }, "150px 外中心「无」应归零");
+          } else {
+            for (const point51 of res51.points) {
+              assert.ok(Math.hypot(point51.dx, point51.dy) <= 7.501, `悬停位移超限：${point51.id}`);
+              assert.ok(point51.scale >= 1 && point51.scale <= 1.1601, `悬停缩放超限：${point51.id}`);
+            }
+            assert.ok(Math.hypot(res51.center.dx, res51.center.dy) <= 5.001, "中心位移超限");
+            assert.ok(res51.center.scale >= 1 && res51.center.scale <= 1.0701, "中心缩放超限");
+          }
+        }
+      }
+      assert.equal(core51.computeHoverMagnetTargets(layout51, { x: 102, y: 42 }).disk.dx, 0, "不传 diskRadius 也应默认 102 且外盘固定");
+      ok("V14 悬停磁吸：外盘固定零位移零缩放；内点最大位移 7.5px / scale 1.16、中心「无」最大 5px / scale 1.07；邻近色点同步带动；150px 外归零；悬停不生球不预览不写盘");
+
+      // 51.5 原子球拖拽：内点 <= 8.5px / scale <= 1.16；< 40px 出液态颈（1.8–8.8px，端点跟随吸后色点，法线微弯 4px）；>= 40px 断开；23px 预览；速度拉伸 <= 20%。
+      const dragNear51 = core51.computeAtomDragTargets(layout51, { x: 102, y: 52 }, { committedHex: "#5F7488" });
+      assert.deepEqual(dragNear51.disk, { dx: 0, dy: 0, scale: 1 }, "拖球时外盘必须固定不动");
+      assert.equal(dragNear51.center.dx, 0);
+      assert.equal(dragNear51.center.dy, 0);
+      assert.equal(dragNear51.center.scale, 1);
+      assert.equal(dragNear51.writes, false, "拖拽预览不得写盘");
+      assert.equal(dragNear51.previewActive, true, "球进入 23px 内应激活预览");
+      assert.equal(dragNear51.previewHex, "#8E6F61", "球距可可 22px 应预览可可色");
+      assert.equal(dragNear51.previewId, "cocoa");
+      assert.ok(dragNear51.neck, "球距最近色点 22px (< 40) 应出液态颈");
+      assert.ok(dragNear51.neck.strokeWidth >= 1.8 && dragNear51.neck.strokeWidth <= 8.8, `液态颈宽度应在 1.8–8.8px：${dragNear51.neck.strokeWidth}`);
+      assert.ok(dragNear51.neck.d.startsWith("M ") && dragNear51.neck.d.includes(" Q "), "液态颈应为 SVG 二次曲线路径");
+      assert.equal(dragNear51.neck.bend, 4, "液态颈法线微弯应为 4px");
+      assert.equal(dragNear51.neck.pointId, "cocoa", "液态颈应连接最近被吸色点");
+      const cocoaNear51 = dragNear51.points.find((point) => point.id === "cocoa");
+      assert.ok(Math.abs(dragNear51.neck.target.x - cocoaNear51.x) < 0.01 && Math.abs(dragNear51.neck.target.y - cocoaNear51.y) < 0.01, "液态颈终点应跟随色点被吸后的实际位置");
+      assert.ok(dragNear51.neck.target.y > layout51.points[0].baseY + 1, "被吸色点应朝原子球移动");
+      const chordMid51 = { x: (dragNear51.neck.from.x + dragNear51.neck.to.x) / 2, y: (dragNear51.neck.from.y + dragNear51.neck.to.y) / 2 };
+      assert.ok(Math.abs(Math.hypot(dragNear51.neck.mid.x - chordMid51.x, dragNear51.neck.mid.y - chordMid51.y) - 4) < 0.08, "液态颈中点应沿法线弯 4px");
+      assert.ok(Math.hypot(dragNear51.points[0].dx, dragNear51.points[0].dy) <= 8.501, "拖拽色点最大位移不得超过 8.5px");
+      assert.ok(dragNear51.points[0].scale > 1.05 && dragNear51.points[0].scale <= 1.1601, "拖拽色点 scale 不得超过 1.16");
+      const dragMid51 = core51.computeAtomDragTargets(layout51, { x: 102, y: 0 }, { committedHex: "#5F7488" });
+      assert.equal(dragMid51.nearest.id, "cocoa", "球在盘上方应最近可可");
+      assert.equal(dragMid51.nearest.distance, 30, "球距可可应为 30px");
+      assert.equal(dragMid51.previewActive, false, "球距可可 30px（> 23px）不应预览");
+      assert.equal(dragMid51.previewHex, "#5F7488", "未命中色点时应回到已提交色，不沿途乱染");
+      assert.ok(dragMid51.neck && dragMid51.neck.strokeWidth >= 1.8 && dragMid51.neck.strokeWidth <= 8.8, "30px 仍应出液态颈且宽度在 1.8–8.8px");
+      assert.ok(dragMid51.neck.strokeWidth < dragNear51.neck.strokeWidth, "球拉开时液态颈应由粗收细");
+      const dragFar51 = core51.computeAtomDragTargets(layout51, { x: 10, y: 10 }, { committedHex: "#5F7488" });
+      assert.ok(dragFar51.nearest.distance >= 40, "远端样本距最近色点应 >= 40px");
+      assert.equal(dragFar51.neck, null, "球距最近色点 >= 40px 液态颈应断开返回 null");
+      assert.equal(dragFar51.previewActive, false, "远端不应预览");
+      assert.equal(dragFar51.previewHex, "#5F7488", "断开时应回到已提交色");
+      const dragCenter51 = core51.computeAtomDragTargets(layout51, { x: 102, y: 102 }, { committedHex: "#5F7488" });
+      assert.equal(dragCenter51.previewActive, true, "球进中心「无」23px 内应命中");
+      assert.equal(dragCenter51.previewId, "none");
+      assert.equal(dragCenter51.previewHex, "", "命中中心「无」应返回空串恢复默认纸色");
+      assert.ok(dragCenter51.neck && dragCenter51.neck.strokeWidth >= 1.8 && dragCenter51.neck.strokeWidth <= 8.8, "中心附近最近色点 36px < 40px 仍出颈");
+      const dragInner51 = core51.computeAtomDragTargets(layout51, { x: 120, y: 70.82 }, { committedHex: "#5F7488" });
+      assert.equal(dragInner51.previewHex, "#63666A", "贴近炭灰应预览炭灰 #63666A");
+      assert.ok(dragInner51.neck && dragInner51.neck.strokeWidth >= 8.7 && dragInner51.neck.strokeWidth <= 8.801, "贴近色点时液态颈应接近最粗 8.8px");
+      for (let gx51 = -20; gx51 <= 224; gx51 += 12) {
+        for (let gy51 = -20; gy51 <= 224; gy51 += 12) {
+          const res51 = core51.computeAtomDragTargets(layout51, { x: gx51, y: gy51 }, { committedHex: "#5F7488" });
+          assert.deepEqual(res51.disk, { dx: 0, dy: 0, scale: 1 }, "原子球任意位置外盘都必须固定不动");
+          for (const point51 of res51.points) {
+            assert.ok(Math.hypot(point51.dx, point51.dy) <= 8.501, `拖拽位移超限：${point51.id}`);
+            assert.ok(point51.scale >= 1 && point51.scale <= 1.1601, `拖拽缩放超限：${point51.id}`);
+          }
+          if (res51.nearest.distance < 40) {
+            assert.ok(res51.neck, "最近色点 < 40px 必须出液态颈");
+            assert.ok(res51.neck.strokeWidth >= 1.8 - 1e-6 && res51.neck.strokeWidth <= 8.8 + 1e-6, `液态颈宽度越界：${res51.neck.strokeWidth}`);
+            assert.equal(res51.neck.bend, 4);
+          } else {
+            assert.equal(res51.neck, null, "最近色点 >= 40px 必须断开液态颈");
+          }
+          if (!res51.previewActive) assert.equal(res51.previewHex, "#5F7488", "未命中 23px 时不得沿途染色");
+          if (res51.previewActive) assert.equal(typeof res51.previewHex, "string", "命中 23px 时应给出预览色");
+        }
+      }
+      const dragNoCommitted51 = core51.computeAtomDragTargets(layout51, { x: 10, y: 10 });
+      assert.equal(dragNoCommitted51.previewHex, null, "无已提交色且未命中时应返回 null");
+      const stillStretch51 = core51.computeAtomVelocityStretch(0, 0);
+      assert.equal(stillStretch51.stretch, 0);
+      assert.equal(stillStretch51.scaleX, 1);
+      assert.equal(stillStretch51.scaleY, 1);
+      assert.equal(stillStretch51.angleDeg, 0);
+      const fastStretch51 = core51.computeAtomVelocityStretch(6000, 0);
+      assert.ok(Math.abs(fastStretch51.stretch - 0.2) < 1e-6, "高速时拉伸应封顶 20%");
+      assert.ok(fastStretch51.scaleX <= 1.200001, "沿速度方向拉伸不得超过 1.2");
+      assert.ok(fastStretch51.scaleY < 1, "横向应略收以去塑料感");
+      const upStretch51 = core51.computeAtomVelocityStretch(0, -1000);
+      assert.ok(upStretch51.stretch > 0 && upStretch51.stretch <= 0.2, "中速拉伸应在 (0, 20%]");
+      assert.ok(Math.abs(upStretch51.angleDeg + 90) < 1e-6, "向上速度拉伸角应为 -90°");
+      for (let vx51 = -6000; vx51 <= 6000; vx51 += 1000) {
+        for (const vy51 of [-4000, 0, 4000]) {
+          const s51 = core51.computeAtomVelocityStretch(vx51, vy51);
+          assert.ok(s51.stretch >= 0 && s51.stretch <= 0.2 + 1e-9, "速度拉伸任何输入都不得超过 20%");
+          assert.ok(s51.scaleX <= 1.200001 && s51.scaleY >= 0.9, "拉伸比例越界");
+        }
+      }
+      const followFirst51 = core51.stepAtomFollow({ x: 0, y: 0 }, { x: 100, y: 0 }, 1000 / 60, 0.24);
+      assert.ok(followFirst51.x > 23.5 && followFirst51.x < 24.5, `原子球 rAF 首帧跟随应约为 24，实际 ${followFirst51.x}`);
+      const followSecond51 = core51.stepAtomFollow(followFirst51, { x: 100, y: 0 }, 1000 / 60, 0.24);
+      assert.ok(followSecond51.x > followFirst51.x && followSecond51.x < followFirst51.x + 24, "跟随应逐帧靠拢且落后于指针");
+      let spring51 = { x: 0, y: 0, vx: 0, vy: 0 };
+      let prevSpring51 = { x: 0, y: 0 };
+      let springBad51 = false;
+      let springFirstStep51 = 0;
+      for (let frame51 = 0; frame51 < 180; frame51 += 1) {
+        const next51 = core51.stepSpringPoint(spring51, { x: 12, y: -8 }, 16.67);
+        if (frame51 === 0) springFirstStep51 = Math.hypot(next51.x, next51.y);
+        if (next51.x > 12 + 1e-6 || next51.y < -8 - 1e-6) springBad51 = true;
+        if (next51.x < prevSpring51.x - 1e-9 || next51.y > prevSpring51.y + 1e-9) springBad51 = true;
+        prevSpring51 = next51;
+        spring51 = next51;
+      }
+      assert.equal(springBad51, false, "临界阻尼平滑积分不应过冲或反向");
+      assert.ok(springFirstStep51 > 0.5 && springFirstStep51 < 12, "平滑积分不应瞬跳");
+      assert.ok(Math.abs(spring51.x - 12) < 0.02 && Math.abs(spring51.y + 8) < 0.02, "平滑积分应收敛到目标");
+      const springZeroDt51 = core51.stepSpringPoint(spring51, { x: 99, y: 99 }, 0);
+      assert.equal(springZeroDt51.x, spring51.x);
+      assert.deepEqual(core51.stepSpringPoint({ x: 0, y: 0, vx: 4, vy: 4 }, { x: 7, y: 7 }, 16, { reducedMotion: true }), { x: 7, y: 7, vx: 0, vy: 0 }, "减动效时平滑积分应直接到目标");
+      ok("V14 原子球拖拽：外盘固定；内点 <= 8.5px / scale <= 1.16；< 40px 出液态颈（1.8–8.8px、法线弯 4px、端点跟随色点吸后位置）、>= 40px 断开；23px 命中才预览、未命中回已提交色；速度拉伸封顶 20%；rAF 跟随 k=.24 首帧约 24；临界阻尼无过冲无瞬跳");
+
+      // 51.6 FolderColorAdapter 薄适配器与持久化：可见性门槛、预览不写盘、一次调色只压一步撤销、18 色白名单外拒绝。
+      assert.equal(adapter51.normalizeFolderColor("#7d9276"), "#7D9276", "18 色之一应归一化为标准大写 hex");
+      assert.equal(adapter51.normalizeFolderColor("  "), "", "空值应归一化为空串（无）");
+      assert.equal(adapter51.normalizeFolderColor(""), "", "空串代表恢复默认纸色");
+      assert.equal(adapter51.normalizeFolderColor("#123456"), null, "非 18 色应拒绝");
+      assert.equal(adapter51.normalizeFolderColor(pureWhiteHex51), null, "纯白不得作为文件夹调色");
+      const mkFolder51 = (id, title, memberIds, color) => ({
+        id,
+        type: "stack",
+        position: { x: 100, y: 100 },
+        style: { width: 300, height: 180 },
+        selected: false,
+        hidden: false,
+        data: { stackTitle: title, memberIds, memberTitles: [], collapsed: true, fanLayout: "grid", locked: false, color },
+      });
+      const plainCard51 = { id: "c-plain51", type: "card", position: { x: 0, y: 0 }, style: { width: 200, height: 100 }, selected: false, hidden: false, data: { text: "普通卡", title: "普通卡", color: "" } };
+      const fileStack51 = { id: "fs-stack51", type: "fileStack", position: { x: 0, y: 0 }, style: { width: 200, height: 100 }, selected: false, hidden: false, data: { title: "临时文件摞", color: "" } };
+      const nodes51 = [
+        mkFolder51("f-navy51", "藏蓝夹", ["m51a", "m51b"], "#5F7488"),
+        mkFolder51("f-pine51", "松绿夹", ["m51c"], "#7D9276"),
+        plainCard51,
+        fileStack51,
+      ];
+      const metaBase51 = {
+        version: 2,
+        nodesMeta: {
+          "f-navy51": { container: "folder", stackTitle: "藏蓝夹", memberIds: ["m51a", "m51b"], collapsed: true, fanLayout: "grid", color: "#5F7488" },
+          "f-pine51": { container: "folder", stackTitle: "松绿夹", memberIds: ["m51c"], collapsed: true, fanLayout: "grid", color: "#7D9276" },
+          "c-plain51": { role: "claim" },
+        },
+      };
+      const withSel51 = (ids) => nodes51.map((node) => ({ ...node, selected: ids.includes(node.id) }));
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51"])), true, "单选文件夹应允许调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "f-pine51"])), true, "多选全是文件夹应允许调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["c-plain51"])), false, "普通卡不得显示调色入口");
+      assert.equal(adapter51.canColorSelection(withSel51(["fs-stack51"])), false, "临时文件摞不得显示调色入口");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "c-plain51"])), false, "文件夹 + 普通卡混合选择必须隐藏调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "fs-stack51"])), false, "文件夹 + 文件摞混合选择必须隐藏调色");
+      assert.equal(adapter51.canColorSelection(withSel51([])), false, "无选中不得显示调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "f-pine51", "c-plain51"])), false, "多选混入普通卡必须隐藏调色");
+      const infoNavy51 = adapter51.describeFolderColorSelection(withSel51(["f-navy51"]));
+      assert.equal(infoNavy51.canColor, true);
+      assert.equal(infoNavy51.currentHex, "#5F7488");
+      assert.equal(infoNavy51.label, "藏蓝");
+      assert.equal(infoNavy51.folderCount, 1);
+      assert.equal(infoNavy51.palette.length, 18, "适配器读取的色板应为 18 色");
+      const infoMulti51 = adapter51.describeFolderColorSelection(withSel51(["f-navy51", "f-pine51"]));
+      assert.equal(infoMulti51.canColor, true);
+      assert.equal(infoMulti51.folderCount, 2);
+      assert.equal(infoMulti51.mixed, true, "两个不同色文件夹应报混合态");
+      assert.equal(infoMulti51.currentHex, "");
+      const infoCard51 = adapter51.describeFolderColorSelection(withSel51(["c-plain51"]));
+      assert.equal(infoCard51.canColor, false);
+      assert.equal(infoCard51.folderCount, 0);
+      const previewNodes51 = adapter51.previewFolderColor(nodes51, ["f-navy51"], "#7D9276");
+      assert.equal(previewNodes51.find((node) => node.id === "f-navy51").data.color, "#7D9276", "预览态应临时换色到渲染节点");
+      assert.equal(nodes51.find((node) => node.id === "f-navy51").data.color, "#5F7488", "预览不得改动原节点真源");
+      assert.equal(previewNodes51.find((node) => node.id === "c-plain51"), plainCard51, "预览不得碰普通卡");
+      assert.equal(previewNodes51.find((node) => node.id === "fs-stack51"), fileStack51, "预览不得碰文件摞");
+      assert.equal(adapter51.previewFolderColor(nodes51, ["c-plain51", "fs-stack51"], "#7D9276").find((node) => node.id === "c-plain51").data.color, "", "预览不得给普通卡写入调色");
+      assert.equal(adapter51.previewFolderColor(nodes51, ["f-navy51"], "#123456"), nodes51, "非法色预览应被拒绝");
+      const skipPlan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["c-plain51", "fs-stack51"], "#7D9276");
+      assert.equal(skipPlan51.ok, true);
+      assert.equal(skipPlan51.changed, false, "堆叠与普通卡写入应被跳过");
+      assert.equal(skipPlan51.skipped, 2, "堆叠与普通卡应记 2 个跳过");
+      assert.equal(skipPlan51.nodes, nodes51);
+      assert.equal(skipPlan51.meta, metaBase51);
+      const plan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["f-navy51", "c-plain51"], "#7D9276");
+      assert.equal(plan51.ok, true);
+      assert.equal(plan51.changed, true);
+      assert.equal(plan51.skipped, 1, "混入的普通卡应被跳过");
+      assert.deepEqual(plan51.folderIds, ["f-navy51"], "只应改动文件夹代表");
+      assert.equal(plan51.nodes.find((node) => node.id === "f-navy51").data.color, "#7D9276", "文件夹官方 color 应写入新色");
+      assert.equal(plan51.nodes.find((node) => node.id === "c-plain51").data.color, "", "普通卡 color 不得被写入");
+      assert.equal(plan51.nodes.find((node) => node.id === "fs-stack51").data.color, "", "文件摞 color 不得被写入");
+      assert.equal(plan51.meta.nodesMeta["f-navy51"].color, "#7D9276", "meta.color 应同步");
+      assert.equal(metaBase51.nodesMeta["f-navy51"].color, "#5F7488", "提交计划不得改坏入参原元数据");
+      assert.equal("color" in plan51.meta.nodesMeta["c-plain51"], false, "普通卡 meta 不得出现 color");
+      assert.equal(plan51.meta.nodesMeta["f-pine51"].color, "#7D9276", "未选中的文件夹元数据应原样保留");
+      const stateStart51 = { nodes: nodes51, edges: [], meta: metaBase51, past: [] };
+      // 模拟一次拖拽：沿途多次预览不压栈、不改真源，松手只在最终落点提交一次。
+      for (const previewHex51 of ["#8E6F61", "#A6816F", "#6E8C85", "#7D9276"]) {
+        const previewed51 = adapter51.previewFolderColor(stateStart51.nodes, ["f-navy51"], previewHex51);
+        assert.equal(previewed51.find((node) => node.id === "f-navy51").data.color, previewHex51);
+        assert.equal(stateStart51.nodes.find((node) => node.id === "f-navy51").data.color, "#5F7488", "拖拽沿途预览不得写回真源");
+        assert.equal(stateStart51.past.length, 0, "拖拽沿途预览不得压撤销栈");
+      }
+      const committed51 = adapter51.commitFolderColor(stateStart51, ["f-navy51"], "#7D9276");
+      assert.equal(committed51.changed, true);
+      assert.equal(committed51.past.length, 1, "一次调色（含整次拖拽按下到松手）只应压一步撤销");
+      assert.equal(committed51.nodes.find((node) => node.id === "f-navy51").data.color, "#7D9276", "松绿应写入文件夹代表节点");
+      assert.equal(committed51.meta.nodesMeta["f-navy51"].color, "#7D9276", "松绿应同步进 meta.color");
+      assert.equal(committed51.nodes.find((node) => node.id === "c-plain51").data.color, "", "提交时普通卡不得被染色");
+      const repeatCommit51 = adapter51.commitFolderColor(committed51, ["f-navy51"], "#7D9276");
+      assert.equal(repeatCommit51.changed, false, "同色重复提交不应算改动");
+      assert.equal(repeatCommit51.past.length, 1, "同色重复提交不得多压撤销");
+      const resetPlan51 = adapter51.planFolderColorCommit(committed51.nodes, committed51.meta, ["f-navy51"], "");
+      assert.equal(resetPlan51.ok, true);
+      assert.equal(resetPlan51.changed, true, "选中心「无」应恢复默认纸色");
+      assert.equal(resetPlan51.nodes.find((node) => node.id === "f-navy51").data.color, "");
+      assert.equal("color" in resetPlan51.meta.nodesMeta["f-navy51"], false, "恢复无应移除 meta.color");
+      const undone51 = adapter51.undoFolderColor(committed51);
+      assert.equal(undone51.changed, true);
+      assert.equal(undone51.past.length, 0, "撤销后应回到调色前一步");
+      assert.equal(undone51.nodes.find((node) => node.id === "f-navy51").data.color, "#5F7488", "撤销一步：松绿 #7D9276 应回到藏蓝 #5F7488");
+      assert.equal(undone51.meta.nodesMeta["f-navy51"].color, "#5F7488", "撤销应连 meta.color 一起回到藏蓝");
+      assert.equal(undone51.nodes.find((node) => node.id === "f-pine51").data.color, "#7D9276", "撤销不应波及未调色的文件夹");
+      const savedCanvas51 = toCanvas(committed51.nodes, committed51.edges);
+      const diskFolder51 = savedCanvas51.nodes.find((node) => node.id === "f-navy51");
+      assert.equal(diskFolder51.type, "text", "文件夹代表节点应写回官方 text 节点");
+      assert.equal(diskFolder51.color, "#7D9276", "存盘后文件夹官方 color 字段应为 #7D9276");
+      assert.deepEqual(Object.keys(diskFolder51).filter((key) => !NODE_KEYS.includes(key)), [], "存盘不得给文件夹注入私有键");
+      const diskPlain51 = savedCanvas51.nodes.find((node) => node.id === "c-plain51");
+      assert.equal("color" in diskPlain51, false, "普通卡不得写入文件夹调色字段");
+      const diskFileStack51 = savedCanvas51.nodes.find((node) => node.id === "fs-stack51");
+      assert.equal(diskFileStack51 ? ("color" in diskFileStack51) : false, false, "文件摞不得写入文件夹调色字段");
+      const persistCanvas51 = {
+        nodes: [
+          { id: "p-folder51", type: "text", x: 20, y: 30, width: 300, height: 180, text: "持久化夹", color: "#7D9276" },
+          { id: "p-member51", type: "text", x: 400, y: 30, width: 200, height: 100, text: "成员卡" },
+        ],
+        edges: [],
+      };
+      const persistMeta51 = {
+        version: 2,
+        nodesMeta: {
+          "p-folder51": { container: "folder", stackTitle: "持久化夹", collapsed: true, memberIds: ["p-member51"], fanLayout: "grid", color: "#7D9276" },
+          "p-member51": { role: "claim", stackId: "p-folder51", stackOrder: 0 },
+        },
+      };
+      const reconciled51 = reconcileMeta(persistCanvas51, persistMeta51);
+      assert.equal(reconciled51.nodesMeta["p-folder51"].color, "#7D9276", "读盘校对后 meta.color 应保留");
+      const flowPersist51 = toFlowNodes(persistCanvas51, reconciled51);
+      const folderBack51 = flowPersist51.find((node) => node.id === "p-folder51");
+      assert.equal(folderBack51.type, "stack", "读盘后文件夹应还原为 stack 节点");
+      assert.equal(folderBack51.data.color, "#7D9276", "刷新/存读后文件夹 data.color 应保留官方 #7D9276");
+      const memberBack51 = flowPersist51.find((node) => node.id === "p-member51");
+      assert.equal(memberBack51.data.color, "", "成员卡不被文件夹调色污染");
+      ok("V14 FolderColorAdapter 与持久化：仅全文件夹选中开放调色（普通卡 / 文件摞 / 混合全隐藏）；预览不入撤销不写盘；一次调色只压一步撤销（松绿 #7D9276 → 撤销回藏蓝 #5F7488）；选「无」清官方 color 与 meta.color；存读刷新保留官方 color 且零私有键；堆叠与普通卡零写入");
+
+      // 51.7 组件与静态红线：可见性门槛、胶囊 / 色轮 / 适配器分工、无白高光无发光无玻璃、无「＋」、无「交融」误用、无 left/width 过渡、hover 全包媒体查询、reduced-motion 兜底、零纯白、零禁用词。
+      assert.ok(capsuleSrc51.includes("const showColor = info.canColor"), "ContextCapsule 调色按钮必须由「全部为文件夹」门槛控制");
+      assert.ok(capsuleSrc51.includes("const hasSelection = selectedNodes.length > 0"), "胶囊仅在画布有选中对象时显示");
+      assert.ok(capsuleSrc51.includes("className=\"context-capsule-rest\""), "胶囊应有 48px 圆点态");
+      assert.ok(capsuleSrc51.includes("className=\"context-capsule-body\""), "胶囊应有展开后主体");
+      assert.ok(capsuleSrc51.includes("data-action=\"color\"") && capsuleSrc51.includes("data-action=\"eject\"") && capsuleSrc51.includes("data-action=\"more\""), "胶囊应含调色 / 弹出 / 更多三个真实入口");
+      assert.ok(capsuleSrc51.includes('data-action="color"') && capsuleSrc51.includes("showColor ? ("), "调色按钮必须包在 showColor 条件里");
+      const ejectBranch51 = capsuleSrc51.slice(capsuleSrc51.indexOf("data-action=\"eject\""), capsuleSrc51.indexOf("data-action=\"more\""));
+      assert.ok(ejectBranch51.includes("onEject(ejectable.map((folder) => folder.id))"), "弹出按钮应复用已有 Eject All 动作");
+      const moreBranch51 = capsuleSrc51.slice(capsuleSrc51.indexOf("data-action=\"more\""));
+      assert.ok(moreBranch51.includes("onMore(single.id)"), "更多按钮应打开既有右键菜单");
+      assert.ok(capsuleSrc51.includes("prefersReducedMotion"), "胶囊应检查减动效偏好");
+      assert.ok(app51.includes("canColorSelection(selectedCards)"), "App 应只对全文件夹选中开放调色");
+      assert.ok(app51.includes("<ContextCapsule"), "App 应挂载最小 #28 上下文胶囊");
+      assert.ok(app51.indexOf("<ContextCapsule") > app51.indexOf("</Dock>"), "上下文胶囊应位于 Dock 工具条之后并错开高度");
+      assert.ok(app51.includes("commitFolderColor(selectedFolderIds, hex)"), "胶囊调色松手应走适配器提交");
+      assert.ok(app51.includes("handleFolderColorPreview(selectedFolderIds, next)"), "胶囊拖拽预览应走预览态");
+      assert.ok(app51.includes("ejectAllFromStack(folderId)"), "胶囊弹出应复用 ejectAllFromStack");
+      assert.ok(app51.includes("function openNodeMenuAt("), "画布右键与胶囊「更多」应共用同一菜单");
+      assert.ok(app51.includes("function openColorWheelForFolder(") && app51.includes("openColorWheelForFolder(id)"), "文件夹右键菜单应有「调色」入口并触发同一色轮");
+      assert.ok(app51.includes("18 色纸感色盘：悬停色点磁吸"), "右键菜单调色入口应提示悬停单击 / 按住拖出两种用法");
+      assert.ok(app51.includes("setNodes(plan.nodes)") && app51.includes("setMeta(plan.meta)"), "App 提交应同时写官方 color 与同步 meta");
+      const commitFnStart51 = app51.indexOf("function commitFolderColor(");
+      const commitFnEnd51 = app51.indexOf("\n  /** 右键菜单「调色」", commitFnStart51);
+      const commitFnBody51 = app51.slice(commitFnStart51, commitFnEnd51 > commitFnStart51 ? commitFnEnd51 : commitFnStart51 + 2600);
+      assert.equal((commitFnBody51.match(/pushHistory\(\)/g) || []).length, 1, "commitFolderColor 应且只压一次 pushHistory()");
+      assert.ok(app51.includes("previewedNodes"), "App 视图层应叠加预览态");
+      assert.ok(app51.includes("previewFolderColor(nodes, folderColorPreview.ids, folderColorPreview.hex)"), "预览只走 previewFolderColor 纯函数");
+      assert.ok(app51.includes('colorConfirm: Boolean(colorConfirm && colorConfirm.ids.includes(node.id))'), "App 应把短暂确认角标传给文件夹节点");
+      assert.ok(app51.includes("}, 1600);"), "橙色对勾角标约 1.6s 后自动消失");
+      assert.ok(app51.includes('notify(value ? `文件夹已调色：${plan.label}` : "文件夹已恢复默认纸色");'), "调色提交应有轻量反馈");
+      assert.ok(stackNode51.includes("style={inkWash || undefined}"), "StackNode 应把淡墨洗只挂在 folder 卡片底纸上");
+      assert.ok(stackNode51.includes('className="ff-color-check"'), "StackNode 应有短暂橙色对勾角标");
+      assert.ok(stackNode51.includes("folderInkWashStyle(folderColor, theme)"), "StackNode 应消费已验证的淡墨洗样式");
+      assert.equal(stackNode51.includes("folderInkWashStyle") && (stackNode51.split("folderInkWashStyle").length - 1), 2, "淡墨洗样式只在 StackNode 计算一次并导入一次");
+      assert.ok(wheelJsx51.includes("computeHoverMagnetTargets") && wheelJsx51.includes("computeAtomDragTargets"), "ColorWheel 应调用纯计算模块的悬停磁吸与原子球拖拽");
+      assert.ok(wheelJsx51.includes("stepAtomFollow") && wheelJsx51.includes("computeAtomVelocityStretch"), "ColorWheel 应使用 k=.24 跟随与速度拉伸（<= 20%）");
+      assert.ok(wheelJsx51.includes("prefersReducedMotion"), "ColorWheel 应检查减动效偏好");
+      assert.ok(wheelJsx51.includes('event.key === "Escape"') && wheelJsx51.includes("stopImmediatePropagation()"), "色轮 Esc 应截断事件，不误删卡、不误清选中");
+      assert.ok(wheelJsx51.includes('"ArrowLeft"') && wheelJsx51.includes('"ArrowRight"') && wheelJsx51.includes('"ArrowUp"') && wheelJsx51.includes('"ArrowDown"'), "色轮应支持方向键切换焦点色点");
+      assert.ok(wheelJsx51.includes('type="button"'), "色轮焦点色点应为原生 button（Enter / Space 落色）");
+      assert.ok(wheelJsx51.includes("onPointerDown={(event) => beginDrag(point, event)}"), "色点按住拖出应绑定 pointerdown");
+      assert.ok(wheelJsx51.includes("onClick={(event) => onDotClick(event, point)}"), "单击色点应走基础落色路径");
+      assert.ok(wheelJsx51.includes("data-closing"), "色轮应支持关闭态淡出");
+      assert.equal(wheelJsx51.includes("交融"), false, "「交融」不得用于色轮 / 调色");
+      assert.equal(capsuleSrc51.includes("交融"), false, "「交融」不得用于上下文胶囊");
+      assert.equal(adapterSrc51.includes("交融"), false, "「交融」不得用于 FolderColorAdapter");
+      assert.equal(wheelCoreSrc51.includes("交融"), false, "「交融」不得用于纯色轮计算模块");
+      assert.equal(/React|document\.|window\./.test(wheelCoreSrc51.replace(/^\s*\*.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")), false, "color-wheel.js 必须零 React / 零 DOM 依赖");
+      assert.equal(adapterSrc51.includes('from "react"'), false, "FolderColorAdapter 不应引入 React（纯薄适配）");
+      assert.ok(adapterSrc51.includes('from "../core/color-wheel.js"'), "FolderColorAdapter 应依赖纯计算模块而不揉业务状态");
+      assert.equal(adapterSrc51.includes("useState"), false, "FolderColorAdapter 不应含组件状态");
+
+      const v14Marker51 = css51.indexOf("Issue 29 · V14");
+      const v14CssStart51 = v14Marker51 > 0 ? css51.lastIndexOf("/*", v14Marker51) : -1;
+      const v11CssStart51 = css51.indexOf("Issue 26 · V11", v14Marker51);
+      assert.ok(v14CssStart51 > 0, "styles.css 缺 Issue 29 · V14 分节");
+      assert.ok(v11CssStart51 > v14CssStart51, "V14 样式应位于 V11 之前，避免破坏 V11 切片契约");
+      const v14CssRaw51 = css51.slice(v14CssStart51, v11CssStart51);
+      const v14Css51 = v14CssRaw51.replace(/\/\*[\s\S]*?\*\//g, "");
+      assert.ok(css51.includes("--dur-capsule-close: 160ms;") && css51.includes("--dur-wheel-in: 160ms;"), "缺少胶囊收起 160ms / 色轮进入 160ms 令牌");
+      assert.ok(v14Css51.includes("width: 232px") && v14Css51.includes("height: 48px"), "胶囊展开尺寸应为 232×48");
+      assert.ok(v14Css51.includes("clip-path: inset(0 92px 0 92px round 24px)") && v14Css51.includes("clip-path: inset(0 0 0 0 round 24px)"), "胶囊应从 48px 圆点态以 clip-path 展开为 232px");
+      assert.ok(v14Css51.includes("transition: clip-path var(--dur-capsule) var(--ease-viscous)"), "展开应使用 var(--dur-capsule) 220ms / var(--ease-viscous)");
+      assert.ok(v14Css51.includes("transition: clip-path var(--dur-capsule-close) var(--ease-viscous)"), "收起应使用 160ms");
+      assert.ok(v14Css51.includes("bottom: 92px"), "胶囊应错开底部 Dock 高度，不遮挡工具条");
+      assert.ok(v14Css51.includes("width: 204px") && v14Css51.includes("height: 204px"), "色轮外盘应为 204×204");
+      assert.ok(v14Css51.includes("--wheel-disk: #1C1B1A"), "色轮应为深色圆盘 #1C1B1A");
+      assert.ok(v14Css51.includes("animation: ff-wheel-in var(--dur-wheel-in) var(--ease-viscous) both"), "色轮进入应为 160ms 淡入 + var(--ease-viscous)");
+      assert.ok(/@keyframes ff-wheel-in\s*\{[\s\S]*?opacity: 0[\s\S]*?scale\(\.96\)[\s\S]*?opacity: 1[\s\S]*?scale\(1\)/.test(v14Css51), "色轮进入关键帧应为 opacity 0→1 + scale(.96→1)");
+      assert.ok(v14Css51.includes("animation: ff-wheel-out var(--dur-close) var(--ease-exit) both"), "色轮关闭应为 120ms var(--dur-close) 淡出");
+      assert.ok(v14Css51.includes("width: 32px") && v14Css51.includes("height: 32px") && v14Css51.includes("width: 30px") && v14Css51.includes("width: 36px"), "色轮色点应分 32 / 30 双圈与 36px 中心「无」");
+      assert.ok(v14Css51.includes("0 0 0 2px var(--wheel-paper)") && v14Css51.includes("--wheel-paper: #FFFCF0"), "当前色亮环应为 Flexoki 浅纸 #FFFCF0");
+      assert.ok(v14Css51.includes(".color-wheel-dot[data-current=\"true\"]::after"), "当前色应带中心小点");
+      assert.ok(v14Css51.includes("outline: 2px solid var(--wheel-ink)"), "焦点色点应有 2px 墨色焦点环");
+      assert.ok(v14Css51.includes("animation: ff-wheel-ink var(--dur-ink) var(--ease-viscous) both"), "墨晕应为 420ms var(--dur-ink)");
+      assert.ok(v14Css51.includes("clip-path: circle(0% at var(--ink-x) var(--ink-y))") && v14Css51.includes("clip-path: circle(155% at var(--ink-x) var(--ink-y))"), "墨晕应从 circle(0%) 扩到 circle(155%)");
+      assert.ok(v14Css51.includes("mix-blend-mode: multiply") && v14Css51.includes("mix-blend-mode: soft-light"), "墨晕亮色 multiply / 暗色 soft-light");
+      assert.ok(v14Css51.includes("opacity: 0.32") && v14Css51.includes("opacity: 0.3") && v14Css51.includes(":root[data-theme=\"dark\"] .color-wheel-ink"), "墨晕透明度应 <= .35");
+      assert.ok(v14Css51.includes("width: 34px") && v14Css51.includes("height: 34px"), "原子球直径应为 34px");
+      assert.ok(v14Css51.toLowerCase().includes("backdrop-filter") === false, "V14 不应新增磨砂");
+      assert.equal(/filter\s*:/.test(v14Css51), false, "V14 不应使用 CSS filter（无发光 / 无玻璃反射）");
+      assert.equal(/rgba?\(\s*255\s*,\s*255\s*,\s*255/.test(v14Css51), false, "V14 不应出现纯白高光");
+      assert.equal(/255\s+255\s+255/.test(v14Css51), false, "V14 不应出现纯白 rgb 写法");
+      assert.ok(v14Css51.includes("inset 0 0 0 1px rgba(16, 15, 15, 0.28)"), "原子球应只有内缘细描边 + 柔落影，无白高光");
+      assert.equal(/filter\s*:\s*(?:blur|drop-shadow)\(|box-shadow:[^;]*rgba\(255,\s*252,\s*240,\s*0\.[5-9]/.test(v14Css51), false, "原子球不应有外发光");
+      assert.ok(v14Css51.includes(".ff-color-check") && v14Css51.includes("background: var(--accent, #BC5215)"), "橙色对勾角标应使用单点橙 var(--accent)");
+      assert.ok(v14Css51.includes("color: var(--folder-ink, var(--ink))"), "文件夹标题应使用对比度验证后的安全墨色");
+      assert.equal(v14Css51.includes(".ff-slot-card"), false, "调色样式不得染成员缩略图");
+      assert.equal(v14Css51.includes(".card-node"), false, "调色样式不得染普通卡");
+      assert.equal(v14Css51.includes("--accent:"), false, "调色样式不得改全局 token");
+      assert.equal(v14Css51.includes("--paper:"), false, "调色样式不得改全局纸色 token");
+      assert.ok(css51.includes(".stack-shell[data-selected=\"true\"] .stack-card {\n  border-color: var(--accent, #BC5215);\n  box-shadow: 0 0 0 2px var(--accent, #BC5215)"), "文件夹选中环应为 Flexoki 单点橙 var(--accent)");
+      const badTransitions51 = [...v14Css51.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1]).filter((value) => /\b(left|width)\b/.test(value));
+      assert.deepEqual(badTransitions51, [], "V14 不应出现 left / width 过渡");
+      assert.equal(/transition-property\s*:[^;]*\b(left|width)\b/.test(v14Css51), false, "V14 不应声明 left / width 过渡属性");
+      const overBudget51 = [...v14Css51.matchAll(/\b(\d+(?:\.\d+)?)ms\b/g)].map((match) => Number(match[1])).filter((value) => value > 300);
+      assert.deepEqual(overBudget51, [], "V14 不应裸写超过 300ms 的时长");
+      const anims51 = [...v14Css51.matchAll(/animation\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.ok(anims51.length >= 5, "V14 应有色轮进入 / 退出 / 墨晕 / 原子球融回 / 取消 / 对勾角标等动效");
+      for (const anim51 of anims51) {
+        assert.ok(anim51.includes("var(--dur-") && anim51.includes("var(--ease-"), `V14 动画未引用令牌：${anim51}`);
+      }
+      const hoverStack51 = [];
+      const hoverOutside51 = [];
+      for (const line51 of v14Css51.split("\n")) {
+        const trimmed51 = line51.trim();
+        if (trimmed51.includes(":hover") && !hoverStack51.some(Boolean)) hoverOutside51.push(trimmed51);
+        for (const ch51 of line51) {
+          if (ch51 === "{") hoverStack51.push(trimmed51.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch51 === "}") hoverStack51.pop();
+        }
+      }
+      assert.deepEqual(hoverOutside51, [], `V14 有 :hover 未包进能力媒体查询：${hoverOutside51[0] || ""}`);
+      assert.equal(hoverStack51.length, 0, "V14 样式块花括号不平衡");
+      assert.ok(v14Css51.includes("@media (hover: hover) and (pointer: fine)"), "V14 缺 hover 能力媒体查询");
+      const reducedStart51 = v14Css51.indexOf("@media (prefers-reduced-motion: reduce)");
+      assert.ok(reducedStart51 > 0, "V14 缺 prefers-reduced-motion 兜底");
+      const reducedBlock51 = v14Css51.slice(reducedStart51);
+      assert.ok(reducedBlock51.includes("animation: none") && reducedBlock51.includes("transition: none"), "V14 减动效应关闭动画与过渡");
+      assert.ok(reducedBlock51.includes(".color-wheel-panel") && reducedBlock51.includes(".color-wheel-ink") && reducedBlock51.includes(".color-wheel-atom-core"), "V14 减动效应覆盖色轮 / 墨晕 / 原子球");
+      assert.ok(reducedBlock51.includes(".context-capsule"), "V14 减动效应覆盖上下文胶囊");
+      assert.ok(v14Css51.includes("background-blend-mode: normal, normal, multiply"), "亮色文件夹纸纤维应以 multiply 叠底");
+      assert.ok(v14Css51.includes("background-blend-mode: soft-light, soft-light, normal"), "暗色文件夹色洗应以 soft-light 叠底");
+
+      const banned51 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite51 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name51, src51] of [
+        ["color-wheel.js", wheelCoreSrc51],
+        ["FolderColorAdapter.js", adapterSrc51],
+        ["ColorWheel.jsx", wheelJsx51],
+        ["ContextCapsule.jsx", capsuleSrc51],
+        ["StackNode.jsx", stackNode51],
+        ["App.jsx", app51],
+        ["styles.css", css51],
+      ]) {
+        for (const word51 of banned51) assert.equal(src51.includes(word51), false, `${name51} 命中禁用词`);
+        assert.equal(pureWhite51.test(src51), false, `${name51} 出现纯白字面量`);
+      }
+      const selfSrc51 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart51 = selfSrc51.indexOf('console.log("51) V14');
+      const selfEnd51 = selfSrc51.indexOf("console.log(`\\n全部", selfStart51);
+      assert.ok(selfStart51 > 0 && selfEnd51 > selfStart51, "smoke.test.mjs 第 51 节定位失败");
+      const selfV14Src51 = selfSrc51.slice(selfStart51, selfEnd51);
+      for (const word51 of banned51) assert.equal(selfV14Src51.includes(word51), false, "smoke.test.mjs 第 51 节命中禁用词");
+      assert.equal(pureWhite51.test(selfV14Src51), false, "smoke.test.mjs 第 51 节出现纯白字面量");
+      ok("V14 静态与红线：ContextCapsule 仅全文件夹选中才显示调色（带当前色圆点），普通卡 / 文件摞 / 混合隐藏；色轮 204×204 深色盘无「＋」、无白高光 / 发光 / 玻璃、无「交融」误用；颜色仅写文件夹官方 color 且只染底纸与标题墨色；无 left/width 过渡；hover 全包媒体查询；prefers-reduced-motion 兜底；零纯白、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

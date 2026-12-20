@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { titleOf } from "./canvas-model.js";
+import {
+  FOLDER_SNAP_RADIUS,
+  applySlotSnapAndSwap,
+  computeFolderSlots,
+  findNearestSlot,
+} from "../core/folder-spatial.js";
 import { useCanvasApi } from "./api.js";
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const PDF_RE = /\.pdf$/i;
 const TEXT_FILE_RE = /\.(md|markdown|txt|sql|json|csv|py|js|mjs|jsx|ts|tsx|html|css|log|ya?ml)$/i;
+/** 松手吸附后的最大允许误差（像素）：槽位坐标直接落位，实际误差为 0。 */
+const SNAP_MAX_ERROR_PX = 2;
 
 /** 成员卡摘要：标题之外的首行正文，最多留 40 字。 */
 function snippetOf(text) {
@@ -28,6 +36,12 @@ function extOf(file) {
 
 function fileNameOf(file) {
   return String(file || "").split("/").pop() || "未命名文件";
+}
+
+function sizeOfMember(node) {
+  const width = Number(node?.width || node?.style?.width) || 320;
+  const height = Number(node?.height || node?.style?.height) || 200;
+  return { width, height };
 }
 
 /** 图片成员：通过只读素材通道取回小缩略图；读不到时退回扩展名徽标，绝不空白。 */
@@ -119,61 +133,177 @@ function MemberBody({ node }) {
 }
 
 /**
- * 文件夹摊开态：一张居中浮纸面，顶部写文件夹标题，正文按宽窄给网格或单列。
- * 背幕只是柔淡的一层，背后画布仍看得清；点背幕或按 Esc 收拢，不换整页路由。
- * 每张未锁定成员卡都可按住拖出纸面，松手落在画布任意坐标；也保留「移出文件夹」按钮兜底。
+ * 按每位成员的 stackOrder 排成槽位数组（含 null 空位，至少 4 格）。
+ * 顺序只读 meta.nodesMeta，绝不改节点原生坐标与宽高。
+ */
+function buildSlotOrder(ids, nodesMeta) {
+  const orders = ids.map((id, index) => {
+    const raw = nodesMeta[id] && nodesMeta[id].stackOrder;
+    const value = raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw))
+      ? Number(raw)
+      : index;
+    return { id, order: Math.max(0, Math.trunc(value)), index };
+  });
+  const maxOrder = orders.reduce((max, item) => Math.max(max, item.order), 0);
+  const length = Math.max(4, ids.length, maxOrder + 1);
+  const slots = new Array(length).fill(null);
+  const sorted = [...orders].sort((a, b) => a.order - b.order || a.index - b.index);
+  for (const item of sorted) {
+    let target = item.order;
+    if (target >= slots.length || slots[target]) {
+      target = slots.findIndex((value) => value === null);
+      if (target < 0) {
+        slots.push(item.id);
+        continue;
+      }
+    }
+    slots[target] = item.id;
+  }
+  return slots;
+}
+
+/**
+ * 文件夹内部吸附画布（ff-stage-inside）：
+ * - 点文件夹本体后进入，左上角 ↑ 或 Esc 返回外部画布；
+ * - 成员按 stackOrder 摆进居中一行（最多 4 槽位、超出换行居中）的对齐槽位，保持真实比例；
+ * - Pointer Events 拖动成员：距目标槽位中心 <= 54px 高亮并磁吸拉近；松手吸附到槽位中心并交换占位卡，
+ *   顺序写回 stackOrder 持久化，状态文案显示「已吸附对齐」；
+ * - 拖出面板松手：仍走 screenToFlowPoint 落回外部画布原位置，成员计数 -1。
  */
 export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId = "" }) {
   const api = useCanvasApi();
-  const [draggingId, setDraggingId] = useState("");
-  const [dragGhost, setDragGhost] = useState(null);
-  const paperRef = useRef(null);
-  const dragRef = useRef(null);
-  const memberRefs = useRef({});
   const entry = (meta && meta.nodesMeta ? meta.nodesMeta[stackId] : null) || {};
+  const nodesMeta = (meta && meta.nodesMeta) || {};
   const memberIds = Array.isArray(entry.memberIds) ? entry.memberIds : [];
   const memberKey = memberIds.join("|");
-  const members = useMemo(
-    () => memberIds
-      .map((id) => nodes.find((node) => node.id === id))
-      .filter(Boolean),
+  const orderKey = memberIds
+    .map((id) => String((nodesMeta[id] && nodesMeta[id].stackOrder) ?? ""))
+    .join("|");
+  const slotOrderSeed = useMemo(
+    () => buildSlotOrder(memberIds, nodesMeta),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [memberKey, nodes],
+    [memberKey, orderKey],
   );
-  const title = String(entry.stackTitle || titleOf(members[0]?.data?.text || "") || "未命名文件夹");
-  const fanLayout = narrow ? "list" : (entry.fanLayout === "list" ? "list" : "grid");
+  const sortedKey = slotOrderSeed.map((id) => id || "_").join("|");
+  const [order, setOrder] = useState(slotOrderSeed);
+  useEffect(() => {
+    setOrder(slotOrderSeed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortedKey]);
+
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const orderedMembers = useMemo(
+    () => order.map((id) => nodeById.get(id)).filter(Boolean),
+    [order, nodeById],
+  );
+  const title = String(entry.stackTitle || titleOf(orderedMembers[0]?.data?.text || "") || "未命名文件夹");
+
+  const stageRef = useRef(null);
+  const paperRef = useRef(null);
+  const memberRefs = useRef({});
+  const dragRef = useRef(null);
+  const orderRef = useRef(order);
+  orderRef.current = order;
+  const [stage, setStage] = useState({ width: 1040, height: 560 });
+  const [drag, setDrag] = useState(null);
+  const [dragGhost, setDragGhost] = useState(null);
+  const [status, setStatus] = useState("");
+
+  const slots = useMemo(() => {
+    const slotCount = Math.max(order.length, 4);
+    const sizes = Array.from({ length: slotCount }, (_, index) => {
+      const member = nodeById.get(order[index]);
+      return member ? sizeOfMember(member) : null;
+    });
+    // 不再写死 4 列：舞台宽度不足 640px（如 480×800 窄屏）时由 computeFolderSlots 自动切 2 列，标题与按钮不裁切。
+    return computeFolderSlots(order.length, stage.width, stage.height, { sizes, gap: 18, padding: 30 });
+  }, [order, nodeById, stage.width, stage.height, stage]);
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
 
   const close = () => {
     if (typeof api.collapseStack === "function") api.collapseStack();
   };
 
-  // 搜索命中文件夹内部成员时，自动把那张卡滚进视野并用柔和橙框提醒。
+  // 内部舞台按面板实际宽高重新排槽位：不写盘、不动原生坐标。
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setStage((prev) => {
+        const next = { width: rect.width, height: rect.height };
+        return Math.abs(prev.width - next.width) < 0.5 && Math.abs(prev.height - next.height) < 0.5 ? prev : next;
+      });
+    };
+    measure();
+    let observer = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  // 搜索命中文件夹内部成员时，滚动到对应卡片并亮起柔和橙框。
   useEffect(() => {
     if (!highlightedMemberId) return;
     const el = memberRefs.current[highlightedMemberId];
     if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-  }, [highlightedMemberId, members.length]);
+  }, [highlightedMemberId, orderedMembers.length]);
 
-  // 指针拖出文件夹：兼容鼠标、触控板与触摸；松手落在纸面之外时落回画布对应坐标。
+  // Pointer Events：卡片随身跟手；<= 54px 磁吸高亮预览；松手吸附交换或拖出到外部画布。
   useEffect(() => {
-    const isInsidePaper = (clientX, clientY) => {
-      const paper = paperRef.current;
-      if (!paper) return true;
-      const rect = paper.getBoundingClientRect();
-      return clientX >= rect.left && clientX <= rect.right
-        && clientY >= rect.top && clientY <= rect.bottom;
+    const stageRectOf = () => {
+      const el = stageRef.current;
+      return el ? el.getBoundingClientRect() : null;
+    };
+    const isOutsideStage = (clientX, clientY) => {
+      // 拖出面板（整张内部画布纸面）才算回到外部画布：落在页眉页脚里不误移出。
+      const rect = paperRef.current ? paperRef.current.getBoundingClientRect() : stageRectOf();
+      if (!rect || rect.width <= 0) return false;
+      return clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom;
     };
     const onPointerMove = (event) => {
       const state = dragRef.current;
       if (!state || event.pointerId !== state.pointerId) return;
       const dx = event.clientX - state.startX;
       const dy = event.clientY - state.startY;
-      if (!state.moved && dx * dx + dy * dy <= 36) return;
+      if (!state.moved && dx * dx + dy * dy <= 9) return;
       state.moved = true;
-      const outside = !isInsidePaper(event.clientX, event.clientY);
-      setDraggingId(state.id);
+      const rect = stageRectOf();
+      if (!rect) return;
+      const pointerX = event.clientX - rect.left;
+      const pointerY = event.clientY - rect.top;
+      const rawLeft = pointerX - state.grabDX;
+      const rawTop = pointerY - state.grabDY;
+      const cx = rawLeft + state.width / 2;
+      const cy = rawTop + state.height / 2;
+      const nearest = findNearestSlot({ x: cx, y: cy }, slotsRef.current, FOLDER_SNAP_RADIUS);
+      let left = rawLeft;
+      let top = rawTop;
+      if (nearest) {
+        // 磁吸拉近预览：卡片中心朝目标槽位中心收拢 32%，松手再精确落到槽位中心。
+        left = rawLeft + (nearest.cx - cx) * 0.32;
+        top = rawTop + (nearest.cy - cy) * 0.32;
+      }
+      const outside = isOutsideStage(event.clientX, event.clientY);
+      setDrag({
+        id: state.id,
+        x: left,
+        y: top,
+        width: state.width,
+        height: state.height,
+        snapIndex: nearest ? nearest.index : -1,
+        outside,
+      });
       setDragGhost({
         id: state.id,
         label: state.label,
@@ -182,27 +312,41 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
         outside,
       });
     };
-    const onPointerUp = (event) => {
+    const finishDrag = (event, cancelled) => {
       const state = dragRef.current;
       if (!state || event.pointerId !== state.pointerId) return;
       dragRef.current = null;
-      setDraggingId("");
+      setDrag(null);
       setDragGhost(null);
-      if (!state.moved) return;
-      if (isInsidePaper(event.clientX, event.clientY)) return;
-      const flowPos = typeof api.screenToFlowPoint === "function"
-        ? api.screenToFlowPoint(event.clientX, event.clientY)
-        : null;
-      if (flowPos) api.removeFromStack(state.id, stackId, flowPos);
-      else api.removeFromStack(state.id, stackId);
+      if (!state.moved || cancelled) return;
+      if (isOutsideStage(event.clientX, event.clientY)) {
+        // 拖出内部画布：按松手位置换回外部流坐标，成员计数 -1，原生坐标保持合理。
+        const flowPos = typeof api.screenToFlowPoint === "function"
+          ? api.screenToFlowPoint(event.clientX, event.clientY)
+          : null;
+        if (flowPos) api.removeFromStack(state.id, stackId, flowPos);
+        else api.removeFromStack(state.id, stackId);
+        return;
+      }
+      const rect = stageRectOf();
+      if (!rect) return;
+      const rawLeft = event.clientX - rect.left - state.grabDX;
+      const rawTop = event.clientY - rect.top - state.grabDY;
+      const center = { x: rawLeft + state.width / 2, y: rawTop + state.height / 2 };
+      const nearest = findNearestSlot(center, slotsRef.current, FOLDER_SNAP_RADIUS);
+      if (!nearest) {
+        setStatus("松手回到原槽位：距槽位中心超过 54px 不吸附");
+        return;
+      }
+      const result = applySlotSnapAndSwap(orderRef.current, state.id, nearest.index);
+      if (!result.snapped) return;
+      orderRef.current = result.orderIds;
+      setOrder(result.orderIds);
+      if (typeof api.setStackOrder === "function") api.setStackOrder(stackId, result.orderIds);
+      setStatus("已吸附对齐");
     };
-    const onPointerCancel = (event) => {
-      const state = dragRef.current;
-      if (!state || event.pointerId !== state.pointerId) return;
-      dragRef.current = null;
-      setDraggingId("");
-      setDragGhost(null);
-    };
+    const onPointerUp = (event) => finishDrag(event, false);
+    const onPointerCancel = (event) => finishDrag(event, true);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
@@ -218,6 +362,8 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
   useEffect(() => {
     const onKey = (event) => {
       if (event.key !== "Escape") return;
+      // 删除确认弹窗在最上层：Esc 先让给它取消，不连内部画布一起收掉。
+      if (typeof document !== "undefined" && document.querySelector(".confirm-scrim")) return;
       const tag = String(event.target && event.target.tagName ? event.target.tagName : "").toLowerCase();
       if (tag === "input" || tag === "textarea") return;
       event.stopPropagation();
@@ -229,7 +375,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
   }, []);
 
   return (
-    <div className="stack-sheet" data-layout={fanLayout} data-narrow={narrow ? "true" : undefined}>
+    <div className="stack-sheet ff-stage-inside" data-layout="grid" data-narrow={narrow ? "true" : undefined}>
       <div
         className="stack-sheet-scrim"
         role="presentation"
@@ -237,71 +383,108 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
       />
       <section
         ref={paperRef}
-        className="stack-sheet-paper"
+        className="stack-sheet-paper ff-stage-paper"
         role="dialog"
-        aria-label={`${title}：文件夹内容`}
+        aria-label={`${title}：文件夹内部吸附画布`}
         onClick={(event) => event.stopPropagation()}
       >
+        <button
+          type="button"
+          className="ff-exit-btn"
+          aria-label="返回外部画布"
+          title="返回外部画布（Esc）"
+          onClick={close}
+        >
+          ↑
+        </button>
+
         <header className="stack-sheet-head">
           <div className="stack-sheet-title-block">
-            <span className="stack-kicker">文件夹</span>
+            <span className="stack-kicker">文件夹 · 内部吸附画布</span>
             <h3 className="stack-sheet-title">{title}</h3>
           </div>
-          <span className="stack-sheet-count">{members.length} 项</span>
-          {fanLayout === "list" || entry.fanLayout === "list" ? (
-            <button
-              type="button"
-              className="text-btn"
-              title="换成多列网格铺开"
-              onClick={() => api.setStackLayout(stackId, "grid")}
-            >
-              网格
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="text-btn"
-              title="换成单列顺序排开"
-              onClick={() => api.setStackLayout(stackId, "list")}
-            >
-              单列
-            </button>
-          )}
-          <button type="button" className="text-btn primary" title="收拢文件夹（Esc）" onClick={close}>
-            收拢
+          <span className="stack-sheet-count">{orderedMembers.length} 项</span>
+          <button
+            type="button"
+            className="text-btn ff-stage-rename"
+            aria-label="重命名文件夹"
+            title="收起内部画布并就地改名：回车或失焦确认，Esc 还原旧名"
+            onClick={() => {
+              close();
+              if (typeof api.beginRenameStack === "function") api.beginRenameStack(stackId);
+            }}
+          >
+            重命名
           </button>
+          <span className="ff-stage-status" role="status" data-snapped={status === "已吸附对齐" ? "true" : undefined}>{status || "拖动卡片靠近槽位中心 54px 会高亮并磁吸"}</span>
         </header>
 
-        <div className="stack-sheet-hint nodrag nopan">
-          按住未锁定的卡片拖回画布任意位置松手，或点「移出文件夹」
-        </div>
+        <div className="ff-stage" ref={stageRef}>
+          {slots.map((slot) => {
+            const occupantId = order[slot.index];
+            const occupied = Boolean(occupantId && nodeById.get(occupantId));
+            const hot = Boolean(drag && drag.snapIndex === slot.index && drag.id !== occupantId);
+            return (
+              <div
+                key={slot.index}
+                className="ff-slot"
+                data-empty={occupied ? undefined : "true"}
+                data-highlight={hot ? "true" : undefined}
+                data-slot-index={slot.index}
+                style={{ left: `${slot.x}px`, top: `${slot.y}px`, width: `${slot.width}px`, height: `${slot.height}px` }}
+              >
+                {!occupied ? <span className="ff-slot-label">空位 {slot.index + 1}</span> : null}
+              </div>
+            );
+          })}
 
-        <div className="stack-sheet-body nodrag nopan nowheel">
-          {members.length ? members.map((node) => {
+          {orderedMembers.map((node) => {
+            const slotIndex = order.indexOf(node.id);
+            const slot = slots[slotIndex];
+            if (!slot) return null;
             const locked = Boolean(node.data?.locked || entry.locked);
             const highlighted = highlightedMemberId === node.id;
             const isImage = IMAGE_RE.test(String(node.data?.file || ""));
+            const active = Boolean(drag && drag.id === node.id);
+            const left = active ? drag.x : slot.x;
+            const top = active ? drag.y : slot.y;
+            const width = active ? drag.width : slot.width;
+            const height = active ? drag.height : slot.height;
+            const swapTarget = Boolean(drag && drag.snapIndex === slotIndex && drag.id !== node.id);
             return (
               <article
                 key={node.id}
                 ref={(el) => { memberRefs.current[node.id] = el; }}
-                className="stack-member"
+                className="stack-member ff-slot-card"
+                data-slot-index={slotIndex}
                 data-highlighted={highlighted ? "true" : undefined}
-                data-dragging={draggingId === node.id ? "true" : undefined}
+                data-dragging={active ? "true" : undefined}
+                data-snapping={active && drag.snapIndex === slotIndex ? "true" : undefined}
+                data-swap-target={swapTarget ? "true" : undefined}
                 data-media={isImage ? "image" : undefined}
+                style={{ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` }}
                 onPointerDown={(event) => {
                   if (locked) return;
                   if (event.button !== undefined && event.button !== 0 && event.pointerType === "mouse") return;
                   if (event.target instanceof Element && event.target.closest("button, a, input, textarea, select")) return;
+                  const rect = stageRef.current ? stageRef.current.getBoundingClientRect() : null;
+                  if (!rect) return;
                   event.preventDefault();
+                  const pointerX = event.clientX - rect.left;
+                  const pointerY = event.clientY - rect.top;
                   dragRef.current = {
                     id: node.id,
                     label: labelOf(node),
                     pointerId: event.pointerId,
                     startX: event.clientX,
                     startY: event.clientY,
+                    grabDX: pointerX - slot.x,
+                    grabDY: pointerY - slot.y,
+                    width: slot.width,
+                    height: slot.height,
                     moved: false,
                   };
+                  setStatus("");
                 }}
               >
                 <div className="stack-member-head">
@@ -309,12 +492,14 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
                   <span className="stack-member-title" title={labelOf(node)}>{labelOf(node)}</span>
                   {node.data?.locked ? <span className="stack-member-lock">已锁定</span> : null}
                 </div>
-                <MemberBody node={node} />
+                <div className="ff-slot-card-body">
+                  <MemberBody node={node} />
+                </div>
                 <div className="stack-member-acts">
                   <button
                     type="button"
                     className="text-btn"
-                    title="打开居中纸面，在更大的地方改这篇正文"
+                    title="打开右侧纸面，在更大的地方改这篇正文"
                     onClick={() => api.openSheet(node.id)}
                   >
                     读全文
@@ -331,22 +516,67 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
                 </div>
               </article>
             );
-          }) : (
+          })}
+
+          {!orderedMembers.length ? (
             <p className="stack-sheet-empty">这个文件夹暂时没有成员：先拖一张卡或文件进收起态的文件夹里。</p>
-          )}
+          ) : null}
         </div>
+
+        <div className="ff-stage-actions" role="group" aria-label="文件夹操作">
+          <button
+            type="button"
+            className="text-btn"
+            disabled={!orderedMembers.length}
+            title="Eject All · 全部弹出回原位：所有成员回到各自 originPos（误差 ≤ 1px），文件夹留作空夹 · 一步可撤销"
+            onClick={() => api.ejectAllFromStack(stackId)}
+          >
+            Eject All · 全部弹出回原位
+          </button>
+          <button
+            type="button"
+            className="text-btn"
+            disabled={!orderedMembers.length}
+            title="清空文件夹：只移除成员归属，成员回到画布，文件夹本体保留、计数归 0 · 一步可撤销"
+            onClick={() => api.clearFolder(stackId)}
+          >
+            清空文件夹
+          </button>
+          {entry.packedFromGroup === true && entry.originGroup ? (
+            <button
+              type="button"
+              className="text-btn"
+              title="还原为原分组：原分组框的 id、标题、坐标、尺寸与成员原坐标全部回来 · 一步可撤销"
+              onClick={() => api.unpackFolderToGroup(stackId)}
+            >
+              还原为原分组
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="text-btn danger"
+            title="删除文件夹：先确认；仅移除文件夹本身，成员回到画布；确认后可撤销还原"
+            onClick={() => api.requestDeleteFolder(stackId)}
+          >
+            删除文件夹…
+          </button>
+        </div>
+
         <footer className="stack-sheet-foot">
-          <span className="stack-sheet-note">打开文件夹只是换视野：每张卡的原生坐标与连线都没动；拖出的卡会落到你松手的位置。</span>
+          <span className="stack-sheet-note">
+            按住卡片拖到另一个槽位中心 54px 内松手会吸附对齐并交换位置；拖出面板松手落回外部画布（吸附误差 ≤ {SNAP_MAX_ERROR_PX}px）。
+          </span>
           <button type="button" className="text-btn" onClick={close}>收拢</button>
         </footer>
       </section>
-      {dragGhost ? (
+
+      {dragGhost && dragGhost.outside ? (
         <div
           className="stack-drag-ghost"
-          data-outside={dragGhost.outside ? "true" : undefined}
+          data-outside="true"
           style={{ left: `${dragGhost.x}px`, top: `${dragGhost.y}px` }}
         >
-          {dragGhost.outside ? `松手落回画布 · ${dragGhost.label}` : dragGhost.label}
+          松手落回外部画布 · {dragGhost.label}
         </div>
       ) : null}
     </div>

@@ -10,7 +10,7 @@ const FIELDS = [
   {
     key: "title",
     label: "知识卡标题",
-    hint: "默认带入当前问题锚点，改成你自己认得出的名字。",
+    hint: "默认带入当前问题卡（problem），改成你自己认得出的名字。",
     rows: 0,
   },
   {

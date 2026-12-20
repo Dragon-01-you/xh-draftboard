@@ -21,14 +21,14 @@
 一张存在你电脑本地普通文件夹里、可以挂在任意支持 MCP 的 AI 代理旁边的**无限思考画布**（现也支持浏览器独立本地启动）。
 
 - **数据是开放文件**：标准 JSON Canvas 1.0 的 `.canvas`（Obsidian 原生能打开），锁定、提案、画笔与审批扩展另存同名 `.canvas.meta.json`；
-- **AI 写入有边界**：本地 `server.mjs` 是唯一写者，三档权限（完全开放 / 智能保护 / 逐步拦截）+ 节点锁定 + 改前审批 + `mtimeMs` 冲突另存副本 + `fs.realpath` 真实路径防穿越；
+- **AI 写入有边界**：本地 `server.mjs` 是唯一写者，提供 stdio 与回环 `127.0.0.1:8787/mcp`（Bearer 令牌，外部强制剥离宿主凭证），两档权限（自动 / 需确认）+ 节点与 `problem` 问题卡锁定保护 + 改前审批 + `mtimeMs` 冲突另存副本 + `fs.realpath` 真实路径防穿越；
 - **教法不在代码里**：`DEFAULT-AGENT-PLAYBOOK.md` 是极薄总控，`skills/*.card.md` 是带 `trigger` 的知识卡片，增删改卡片即换教法。
 
 ### 它能回答 5 个问题
 
 | # | 你会问 | 这里怎么答 |
 |:---:|---|---|
-| 1 | 本地 AI 能不能直接改我的画布？ | 能，但要过三档权限、节点锁定、冲突检测与改前审批（`mcp-canvas-app/server.mjs`） |
+| 1 | 本地 AI 能不能直接改我的画布？ | 能，但要过两档权限（自动 / 需确认）、节点与 `problem` 保护、冲突检测与改前审批（`mcp-canvas-app/server.mjs`） |
 | 2 | 数据存在哪、会不会锁死？ | 本地普通文件夹里的 `.canvas` 文件，Obsidian 随时打开，复制文件夹即带走全套资产 |
 | 3 | 换一套教学方法要改代码吗？ | 不用，编辑 `skills/*.card.md` 知识卡片即可 |
 | 4 | 必须依赖特定宿主吗？ | 不必须。任何 MCP 宿主都能连 `server.mjs`；也可以在本地跑 `npm run standalone` 用常规浏览器打开独立可读写工作台 |
@@ -83,7 +83,7 @@
 ### 三步上手
 
 ```bash
-# 1. 安装依赖，跑通全部 99 组冒烟断言
+# 1. 安装依赖，跑通全部 142 组冒烟断言
 cd mcp-canvas-app
 npm ci
 npm test
@@ -156,9 +156,9 @@ flowchart LR
 | `standalone-server.mjs` | 本地 HTTP 桥接与资产直传，复用 `server.mjs` 单写者 |
 | React 18 + `@xyflow/react` | 无限画布、节点、连线、语义缩放与多选 |
 | `SailingTocEngine`（零第三方依赖） | 原生物理弹簧 + SVG 航线与帆船交互导览 |
-| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`、<= 2 MiB，当前 987.3 KiB） |
+| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1107.9 KiB / gzip 315.6 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
 | JSON Canvas 1.0 | 画布文件格式，Obsidian 原生兼容 |
-| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，99 组断言全程在临时目录运行 |
+| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，142 组断言全程在临时目录运行 |
 
 ## 对比同类项目
 
@@ -166,7 +166,7 @@ flowchart LR
 |---|:---:|:---:|:---:|:---:|
 | 本地普通文件夹 / 开放格式 | ✅ JSON Canvas 1.0 | ✅ | ❌ 云端 | ❌ 云端 |
 | AI 通过 MCP 读写同一份画布 | ✅ | ❌ 无官方接口 | ⚠️ 云端 AI | ⚠️ 有 AI，无写入授权 |
-| AI 写入审批 / 节点锁定 | ✅ 三档权限 | ❌ | ❌ | ❌ |
+| AI 写入审批 / 节点锁定 | ✅ 两档权限 | ❌ | ❌ | ❌ |
 | 知识卡片可替换（改教法不改代码） | ✅ | ❌ | ❌ | ❌ |
 | 多人实时协作 | ❌ | ❌ | ⚠️ | ✅ |
 | 移动端 / 云同步 | ❌ | ⚠️ | ✅ | ✅ |
@@ -216,7 +216,10 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 ## 路线图
 
 - [x] 本地 MCP 服务 + 双轨存储（`.canvas` + `.canvas.meta.json`）+ 按文件互斥锁
-- [x] 三档权限 / 节点锁定 / 改前审批 / 冲突拒写 / 真实路径防穿越
+- [x] 两档权限（自动 / 需确认）/ 节点与 `problem` 保护 / 改前审批 / 冲突拒写 / 真实路径防穿越
+- [x] 回环 `127.0.0.1:8787/mcp`（Bearer 令牌）+ 强类型 21 op 校验 + `at`/`near` 避让 + `search_canvas` + `extension_read/write`
+- [x] 文件夹顶部圆钮掰卡预览 vs 内部 4 槽位磁吸画布、临时文件摞不进入、拖放幽灵吸入、新建空夹/分组可逆/三动作分离
+- [x] 长文笔记原地单一编辑面 + 可选 `problem-harness` 外挂壳 + 文件夹双圈 18 色调色圆球与最小底部胶囊
 - [x] React + `@xyflow/react` 单文件画布（零外链、零 `<iframe>`、<= 2 MiB）
 - [x] 知识卡片机制：`DEFAULT-AGENT-PLAYBOOK.md` + `## 我的理解` + 30 步快照与回退
 - [x] 独立本地运行模式（`npm run standalone`）与多媒体（图 / 视频 / PDF / 长文本）拖入
@@ -224,13 +227,13 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 - [x] 统一拖拽文件夹、分组一键收成文件夹、指针拖出、自由画笔图层与穿透 `Ctrl+F` 搜索
 - [x] 全站 Flexoki 亮 / 暗双模配色（`theme-config.js`）+ 4 文件 `SailingToc` 交互导览 + 中英双语界面
 - [x] 原理蓝图远景清晰标题 + 暗夜白底语义化替换 + `Shift` 多选与锁定防误删
-- [x] CI：Node 20 / 22 矩阵 + 99 组冒烟断言
+- [x] CI：Node 20 / 22 矩阵 + 142 组冒烟断言
 - [ ] V2：跨文件子白板导航与更丰富的主题字体自定义面板
 - [ ] 一键安装的分发方式（npm / 预编译发布包）
 
 ## 参与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（99 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（142 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
 
 ## 已知限制
 

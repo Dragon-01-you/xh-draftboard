@@ -1,6 +1,6 @@
 # XH-思维稿桌 · xh-draftboard
 
-> 本地优先的 AI 思考画布：标准 JSON Canvas 1.0（Obsidian 原生可开）+ 本地 MCP 服务唯一写者（`server.mjs`）+ 浏览器独立模式（`npm run standalone`）+ 三档写入权限与改前审批 + 统一 Flexoki 双模与零依赖 `SailingToc` 交互导览 + 可替换知识卡片。99 组冒烟断言，单文件 `dist/app.html`（987.3 KiB，<= 2 MiB，零外链）。
+> 本地优先的 AI 思考画布：标准 JSON Canvas 1.0（Obsidian 原生可开）+ 本地 MCP 服务唯一写者（`server.mjs`）+ 浏览器独立模式与回环 `127.0.0.1:8787/mcp`（`npm run standalone`，Bearer 令牌保护）+ 两档写入权限（自动 / 需确认）与改前审批 + 空间文件夹（圆钮掰卡预览 / 内部 4 槽位磁吸 / 双圈 18 色纸感调色圆球）+ 长文原地单一编辑面 + 可选 `problem-harness` 外挂壳 + 统一 Flexoki 双模与零依赖 `SailingToc` 交互导览 + 可替换知识卡片。142 组冒烟断言，单文件 `dist/app.html`（1107.9 KiB，gzip 315.6 KiB，零外链）。
 
 ## 核心文档
 

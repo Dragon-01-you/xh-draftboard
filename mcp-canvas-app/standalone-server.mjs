@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /**
- * standalone-server.mjs —— 浏览器独立模式的最小本地 HTTP 桥。
+ * standalone-server.mjs —— 浏览器独立模式的最小本地 HTTP 桥 + 回环 Streamable HTTP MCP 端点。
  *
- * 只做三件事：
+ * 做四件事：
  *   1. 把 dist/app.html（经 server.mjs 资源通道注入宿主凭证）托管在 / 上；
  *   2. POST /api/tool 把界面发来的工具调用原样转给 server.mjs 子进程，业务逻辑一行不复制；
- *   3. POST /api/ai 按 {nodeId, nodeTitle, question} 取回一段回答（默认本地 mock，可用环境变量接真实端点）。
+ *   3. POST /api/ai 按 {nodeId, nodeTitle, question} 取回一段回答（默认本地 mock，可用环境变量接真实端点）；
+ *   4. /mcp 提供回环 Streamable HTTP MCP 端点（Bearer 令牌保护），工具列表与调用全部转发给同一个
+ *      server.mjs 子进程，且绝不替外部调用注入宿主凭证（外部 MCP 永远按机器人处理）。
+ *      /api/ui-state 记录本机浏览器上报的实时视口与选中节点，并随 canvas_state 合并返回。
  *
  * 唯一写入者仍是 server.mjs：这里只是 stdio ⇄ HTTP 的转接，不自己碰 .canvas。
  * 既能直接 `node standalone-server.mjs --root <工作区>` 当命令行启动，
@@ -15,17 +18,30 @@
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  HARNESS_KEY,
+  buildClarifyFirstResponse,
+  readHarnessExtension,
+  shouldClarifyFirst,
+} from "./src/core/harness-shell.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SELF_PATH = fileURLToPath(import.meta.url);
 const APP_URI = "ui://canvas-mvp/app.html";
-const DEFAULT_PORT = 5180;
+const DEFAULT_PORT = 8787;
 const DEFAULT_ROOT = path.join(HERE, "..", "test-vault");
 const DEFAULT_HOST = "127.0.0.1";
 const BODY_LIMIT = 32 * 1024 * 1024;
+const UI_STATE_LIMIT = 1024 * 1024;
+const MCP_PATH = "/mcp";
+const UI_STATE_PATH = "/api/ui-state";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -48,6 +64,53 @@ function parsePort(raw) {
   if (raw === undefined || raw === null || raw === "") return null;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 0 && n <= 65535 ? n : null;
+}
+
+/** 视口五元组归一：只收有限数，zoom 必须大于 0；不合法返回 null。 */
+function normalizeViewportInput(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const zoom = Number(raw.zoom);
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  if (![zoom, x, y].every(Number.isFinite) || zoom <= 0) return null;
+  const w = Number(raw.w);
+  const h = Number(raw.h);
+  return {
+    zoom,
+    x,
+    y,
+    w: Number.isFinite(w) && w >= 0 ? w : 0,
+    h: Number.isFinite(h) && h >= 0 ? h : 0,
+  };
+}
+
+/** 选中节点 ID 列表归一：去空白、去重；不是数组返回 null。 */
+function normalizeSelectionInput(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/** 定长比较：令牌长度不同直接判否，内容比对用 timingSafeEqual。 */
+function tokenEquals(given, expected) {
+  const a = Buffer.from(String(given || ""), "utf8");
+  const b = Buffer.from(String(expected || ""), "utf8");
+  if (!a.length || !b.length || a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function bearerTokenOf(req) {
+  const header = String((req.headers && req.headers.authorization) || "");
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : "";
 }
 
 function parseArgs(argv, from = 2) {
@@ -190,10 +253,18 @@ export async function startStandaloneServer(options = {}) {
   const tokenMatch = appHtml.match(/window\.__XH_APP_TOKEN__\s*=\s*"([^"]+)"/);
   const appToken = tokenMatch ? tokenMatch[1] : "";
 
+  // 回环 MCP 令牌：优先读 XH_MCP_TOKEN，缺省每次启动随机生成 24 字节。
+  const mcpToken = String(env.XH_MCP_TOKEN || "").trim() || randomBytes(24).toString("hex");
+  /** 回环 MCP 会话表：sessionId → { transport, mcp }，close() 时统一收口。 */
+  const mcpSessions = new Map();
+  /** 实时视图状态表：规范化画布路径 → { canvasPath, viewport, selection, updatedAt }。 */
+  const uiStates = new Map();
+
   /** 独立模式标记：bridge.js 只认这一处注入，file:// 直接打开时不会误判。 */
   const standaloneBoot = `<script>window.__XH_STANDALONE__ = ${JSON.stringify({
     toolEndpoint: "/api/tool",
     aiEndpoint: "/api/ai",
+    uiStateEndpoint: UI_STATE_PATH,
     appToken,
     vaultRoot: path.basename(vaultRoot),
   })};</script>`;
@@ -252,6 +323,21 @@ export async function startStandaloneServer(options = {}) {
     }
   }
 
+  /** 从真实画布读 .canvas.meta.json 的 extensions["problem-harness"]（经 V03 extension_read），读不到则视为未加载。 */
+  async function harnessExtOf(canvasPath) {
+    try {
+      const result = await client.callTool({
+        name: "extension_read",
+        arguments: canvasPath ? { canvasPath, key: HARNESS_KEY } : { key: HARNESS_KEY },
+      });
+      const sc = result && !result.isError ? result.structuredContent : null;
+      if (!sc || !sc.exists) return null;
+      return readHarnessExtension({ extensions: { [HARNESS_KEY]: sc.data } });
+    } catch {
+      return null;
+    }
+  }
+
   async function answerFor(body) {
     const started = Date.now();
     const nodeId = String(body.nodeId || "");
@@ -260,6 +346,30 @@ export async function startStandaloneServer(options = {}) {
     if (!nodeId) throw Object.assign(new Error("缺少 nodeId：问 AI 必须指向一张真实的卡"), { status: 400 });
     if (!question) throw Object.assign(new Error("问题为空"), { status: 400 });
     const nodeText = await nodeTextOf(body.canvasPath, nodeId);
+    // 先澄清后方案：扩展里还有未确认也未跳过的澄清关时，直接提问只复述 + 追问，不给方案。
+    const harnessExt = await harnessExtOf(body.canvasPath);
+    const clarify = shouldClarifyFirst(harnessExt)
+      ? buildClarifyFirstResponse({ question, nodeTitle, nodeText, ext: harnessExt })
+      : null;
+    if (clarify) {
+      return {
+        nodeId,
+        nodeTitle,
+        question,
+        nodeTextChars: Array.from(nodeText).length,
+        answer: clarify.text,
+        clarifyFirst: true,
+        clarify: {
+          gateId: clarify.gateId,
+          gateLabel: clarify.gateLabel,
+          stageId: clarify.stageId,
+          questions: clarify.questions,
+          hint: clarify.hint,
+        },
+        model: AI_BASE_URL ? `remote:${AI_MODEL}` : "local-mock",
+        elapsedMs: Date.now() - started,
+      };
+    }
     const answer = AI_BASE_URL
       ? await remoteAnswer({ nodeTitle, question, nodeText })
       : mockAnswer({ nodeTitle, question, nodeText });
@@ -269,9 +379,198 @@ export async function startStandaloneServer(options = {}) {
       question,
       nodeTextChars: Array.from(nodeText).length,
       answer,
+      clarifyFirst: false,
       model: AI_BASE_URL ? `remote:${AI_MODEL}` : "local-mock",
       elapsedMs: Date.now() - started,
     };
+  }
+
+  /** 把任意传入路径规范成相对工作区的正斜杠键，与 canvas_state.canvasPath 对齐。 */
+  function uiStateKey(raw) {
+    let value = String(raw || "").trim().replace(/\\/g, "/");
+    if (!value) return "";
+    if (path.isAbsolute(value) || /^[a-zA-Z]:\//.test(value)) {
+      const rel = path.relative(vaultRoot, path.resolve(value));
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) value = rel.split(path.sep).join("/");
+    }
+    return value.replace(/^\.\//, "");
+  }
+
+  /** 取某张画布最近一次浏览器上报的实时视口；没有就返回 null。 */
+  function liveViewportFor(rawCanvasPath) {
+    const key = uiStateKey(rawCanvasPath || "01-实战测试画布.canvas");
+    if (!key) return null;
+    const live = uiStates.get(key);
+    const viewport = live && normalizeViewportInput(live.viewport);
+    return viewport ? { ...viewport } : null;
+  }
+
+  /** 转发前把实时视口透传给需要落点/范围计算的工具；不覆盖调用方显式传入的 viewport。 */
+  function attachLiveViewport(toolArgs, toolName) {
+    if (toolName !== "apply_layout_ops" && toolName !== "search_canvas") return toolArgs;
+    if (toolArgs.viewport != null) return toolArgs;
+    const viewport = liveViewportFor(toolArgs.canvasPath);
+    if (viewport) toolArgs.viewport = viewport;
+    return toolArgs;
+  }
+
+  /** 把内存里的实时视口/选中态合并进 canvas_state 结果（结构化字段与文本都同步）。 */
+  function mergeUiStateOverlay(result) {
+    if (!result || !result.structuredContent) return result;
+    const sc = result.structuredContent;
+    const key = uiStateKey(sc.canvasPath);
+    const live = key ? uiStates.get(key) : null;
+    if (!live) return result;
+    const merged = {
+      ...sc,
+      viewport: live.viewport ? { ...live.viewport } : (sc.viewport || null),
+      selection: Array.isArray(live.selection) ? [...live.selection] : (Array.isArray(sc.selection) ? sc.selection : []),
+    };
+    const content = Array.isArray(result.content) ? result.content.map((item) => ({ ...item })) : [];
+    const firstText = content.find((item) => item && item.type === "text");
+    if (firstText) {
+      const vp = merged.viewport;
+      const viewLine = `实时视图：缩放 ${vp ? vp.zoom : "-"} · 平移 (${vp ? vp.x : 0}, ${vp ? vp.y : 0}) · 视口 ${vp ? `${vp.w}×${vp.h}` : "-"} · 选中 ${merged.selection.length} 张${merged.selection.length ? `（${merged.selection.join("、")}）` : ""}`;
+      firstText.text = `${String(firstText.text || "")}\n${viewLine}`;
+    }
+    return { ...result, content, structuredContent: merged };
+  }
+
+  /** 经唯一 server.mjs 子进程把视口/选中态落进 .canvas.meta.json（不碰 .canvas 正文，不写成长日志）。 */
+  async function persistUiStateViaChild(canvasPath, viewport, selection) {
+    if (!appToken) return null;
+    const args = { canvasPath, uiStateOnly: true, appToken };
+    if (viewport) args.viewport = viewport;
+    if (Array.isArray(selection)) args.selection = selection;
+    try {
+      return await client.callTool({ name: "app_save_canvas", arguments: args });
+    } catch {
+      return null;
+    }
+  }
+
+  /** 服务重启后内存态为空：向唯一子进程只读回 meta 里持久化的视口/选中态。 */
+  async function loadPersistedUiState(key) {
+    try {
+      const result = await client.callTool({ name: "canvas_state", arguments: { canvasPath: key } });
+      const sc = result && !result.isError ? result.structuredContent : null;
+      if (!sc) return null;
+      const viewport = normalizeViewportInput(sc.viewport);
+      const selection = normalizeSelectionInput(sc.selection) || [];
+      if (!viewport && !selection.length) return null;
+      return {
+        canvasPath: uiStateKey(sc.canvasPath) || key,
+        viewport,
+        selection,
+        updatedAt: null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** /mcp 外部调用转发：永远剥掉 appToken，按机器人处理；canvas_state 叠加实时视图。 */
+  async function forwardMcpCall(name, rawArgs) {
+    const toolName = String(name || "");
+    if (!toolList.some((tool) => tool.name === toolName)) {
+      return { content: [{ type: "text", text: `未知工具：${toolName}` }], isError: true };
+    }
+    const args = { ...(rawArgs && typeof rawArgs === "object" ? rawArgs : {}) };
+    // 铁律：绝不替 /mcp 外部调用注入宿主凭证；调用方自带也剥掉，外部永远按机器人处理。
+    delete args.appToken;
+    attachLiveViewport(args, toolName);
+    try {
+      let result = await client.callTool({ name: toolName, arguments: args });
+      if (toolName === "canvas_state" && result && !result.isError) result = mergeUiStateOverlay(result);
+      const out = { content: Array.isArray(result?.content) ? result.content : [] };
+      if (result && result.structuredContent) out.structuredContent = result.structuredContent;
+      if (result && result.isError) out.isError = true;
+      return out;
+    } catch (err) {
+      return {
+        content: [{ type: "text", text: `调用失败：${err && err.message ? err.message : err}` }],
+        isError: true,
+      };
+    }
+  }
+
+  /** 为一条新的回环 MCP 会话建代理 Server：工具列表与调用都转发给唯一 server.mjs 子进程。 */
+  async function createMcpSession() {
+    const session = { transport: null, mcp: null };
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      onsessioninitialized: (sid) => { mcpSessions.set(sid, session); },
+      onsessionclosed: (sid) => { mcpSessions.delete(sid); },
+    });
+    const mcp = new McpServer(
+      { name: "xh-draftboard-loopback", version: "1.0.0" },
+      { capabilities: {} },
+    );
+    mcp.server.registerCapabilities({ tools: {} });
+    mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const listed = await client.listTools();
+      return { tools: Array.isArray(listed?.tools) ? listed.tools : [] };
+    });
+    mcp.server.setRequestHandler(CallToolRequestSchema, async (request) => (
+      forwardMcpCall(request?.params?.name, request?.params?.arguments)
+    ));
+    session.transport = transport;
+    session.mcp = mcp;
+    await mcp.connect(transport);
+    return session;
+  }
+
+  /** /mcp 路由：先验回环与 Bearer 令牌，再交给 StreamableHTTPServerTransport 处理。 */
+  async function handleMcpRequest(req, res) {
+    if (!isLoopback(req)) {
+      json(res, 403, { error: "只允许本机回环访问 MCP 端点" });
+      return;
+    }
+    if (!tokenEquals(bearerTokenOf(req), mcpToken)) {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="xh-draftboard"');
+      json(res, 401, { error: "未授权" });
+      return;
+    }
+    const method = String(req.method || "").toUpperCase();
+    if (!["POST", "GET", "DELETE"].includes(method)) {
+      json(res, 405, { error: "方法不支持" });
+      return;
+    }
+    const sid = String(req.headers["mcp-session-id"] || "").trim();
+    try {
+      if (method === "POST" && !sid) {
+        const session = await createMcpSession();
+        await session.transport.handleRequest(req, res);
+        // 非 initialize 的无会话 POST 会被 SDK 判错且不登记会话：及时关掉，避免泄漏。
+        if (!session.transport.sessionId) {
+          await Promise.race([
+            Promise.resolve(session.mcp.close?.()).catch(() => {}),
+            new Promise((resolve) => { setTimeout(resolve, 500); }),
+          ]);
+        }
+        return;
+      }
+      if (!sid) {
+        json(res, 400, { jsonrpc: "2.0", error: { code: -32000, message: "缺少 mcp-session-id" }, id: null });
+        return;
+      }
+      const session = mcpSessions.get(sid);
+      if (!session) {
+        json(res, 404, { jsonrpc: "2.0", error: { code: -32001, message: "会话不存在或已关闭" }, id: null });
+        return;
+      }
+      await session.transport.handleRequest(req, res);
+      if (method === "DELETE") {
+        mcpSessions.delete(sid);
+        await Promise.race([
+          Promise.resolve(session.mcp.close?.()).catch(() => {}),
+          new Promise((resolve) => { setTimeout(resolve, 500); }),
+        ]);
+      }
+    } catch (err) {
+      if (!res.headersSent) json(res, 500, { error: "MCP 请求处理失败" });
+      else res.end();
+    }
   }
 
   async function serveVaultFile(res, urlPath) {
@@ -306,6 +605,18 @@ export async function startStandaloneServer(options = {}) {
   async function close() {
     if (closePromise) return closePromise;
     closePromise = (async () => {
+      // 先关全部 MCP 会话（含长连 GET SSE），再关 HTTP 服务与子进程。
+      for (const [sid, session] of [...mcpSessions.entries()]) {
+        mcpSessions.delete(sid);
+        await Promise.race([
+          Promise.resolve(session.mcp?.close?.()).catch(() => {}),
+          new Promise((resolve) => { setTimeout(resolve, 500); }),
+        ]);
+        await Promise.race([
+          Promise.resolve(session.transport?.close?.()).catch(() => {}),
+          new Promise((resolve) => { setTimeout(resolve, 300); }),
+        ]);
+      }
       if (activeServer) {
         await new Promise((resolve) => {
           activeServer.close(() => resolve());
@@ -328,6 +639,11 @@ export async function startStandaloneServer(options = {}) {
   const sockets = new Set();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+    if (url.pathname === MCP_PATH) {
+      await handleMcpRequest(req, res);
+      return;
+    }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, {
@@ -364,7 +680,67 @@ export async function startStandaloneServer(options = {}) {
       return;
     }
 
+    if (url.pathname === UI_STATE_PATH) {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问视图状态接口" });
+        return;
+      }
+      if (req.method === "GET") {
+        const givenToken = String(req.headers["x-xh-app-token"] || url.searchParams.get("appToken") || "").trim();
+        if (!tokenEquals(givenToken, appToken)) {
+          json(res, 401, { error: "未授权" });
+          return;
+        }
+        const key = uiStateKey(url.searchParams.get("canvasPath") || "");
+        if (key) {
+          let record = uiStates.get(key) || null;
+          if (!record) record = await loadPersistedUiState(key);
+          if (!record) {
+            json(res, 200, { ok: true, canvasPath: key, viewport: null, selection: [], updatedAt: null });
+            return;
+          }
+          json(res, 200, { ok: true, ...record });
+          return;
+        }
+        json(res, 200, { ok: true, states: Object.fromEntries(uiStates) });
+        return;
+      }
+      if (req.method === "POST") {
+        try {
+          const body = await readBody(req, UI_STATE_LIMIT);
+          const givenToken = String(req.headers["x-xh-app-token"] || (body && body.appToken) || "").trim();
+          if (!tokenEquals(givenToken, appToken)) {
+            json(res, 401, { error: "未授权" });
+            return;
+          }
+          const key = uiStateKey(body && body.canvasPath);
+          if (!key) {
+            json(res, 400, { error: "缺少 canvasPath" });
+            return;
+          }
+          const previous = uiStates.get(key) || null;
+          const viewport = normalizeViewportInput(body.viewport) || (previous && previous.viewport) || null;
+          const selection = normalizeSelectionInput(body.selection)
+            || (previous && Array.isArray(previous.selection) ? previous.selection : []);
+          const record = { canvasPath: key, viewport, selection, updatedAt: new Date().toISOString() };
+          uiStates.set(key, record);
+          // 同步经唯一 server.mjs 子进程落进 .canvas.meta.json：服务重启后视图状态不丢。
+          await persistUiStateViaChild(key, viewport, selection);
+          json(res, 200, { ok: true, ...record });
+        } catch (err) {
+          json(res, err.status || 400, { error: err.message || String(err) });
+        }
+        return;
+      }
+      json(res, 405, { error: "方法不支持" });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/tool") {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问工具桥" });
+        return;
+      }
       try {
         const body = await readBody(req, BODY_LIMIT);
         const name = String(body.name || "");
@@ -375,7 +751,9 @@ export async function startStandaloneServer(options = {}) {
         const args = { ...(body.arguments || {}) };
         // 本地桥就是这台机器的宿主：缺少凭证时替界面补上，服务端照常校验。
         if (appToken && !args.appToken) args.appToken = appToken;
-        const result = await client.callTool({ name, arguments: args });
+        attachLiveViewport(args, name);
+        let result = await client.callTool({ name, arguments: args });
+        if (name === "canvas_state" && result && !result.isError) result = mergeUiStateOverlay(result);
         const text = (result?.content || [])
           .filter((item) => item && item.type === "text")
           .map((item) => item.text)
@@ -421,11 +799,13 @@ export async function startStandaloneServer(options = {}) {
   const actualPort = address && typeof address === "object" ? address.port : port;
   const shownHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const url = `http://${shownHost}:${actualPort}/`;
+  const mcpUrl = `http://${shownHost}:${actualPort}${MCP_PATH}`;
 
   if (!quiet) {
     console.log(`[standalone] 画布独立模式已启动：${url}?page=canvas`);
     console.log(`[standalone] 工作区：${vaultRoot}`);
     console.log(`[standalone] 工具 ${toolList.length} 个；问 AI：${AI_BASE_URL ? `远程 ${AI_MODEL}` : "本地 mock"}`);
+    console.log(`[standalone] MCP 端点：${mcpUrl}（Bearer 令牌：${mcpToken}）`);
   }
 
   return {
@@ -434,6 +814,9 @@ export async function startStandaloneServer(options = {}) {
     host,
     vaultRoot,
     toolCount: toolList.length,
+    mcpUrl,
+    mcpToken,
+    appToken,
     close,
   };
 }

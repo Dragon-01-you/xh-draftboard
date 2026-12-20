@@ -97,11 +97,13 @@ export function VernierRail({ items, activeIndex, copy, onPick }) {
       </div>
 
       <span
-        className="vernier-cursor"
-        style={{ left: `calc(${RAIL_PAD}px + (100% - ${RAIL_PAD * 2}px) * ${slotPercent(activeIndex, count) / 100})` }}
+        className="vernier-cursor-track"
+        style={{ transform: `translate3d(${slotPercent(activeIndex, count)}%, 0, 0)` }}
       >
-        <span className="vernier-no">{active.serial}</span>
-        <span className="vernier-name">{active.name}</span>
+        <span className="vernier-cursor">
+          <span className="vernier-no">{active.serial}</span>
+          <span className="vernier-name">{active.name}</span>
+        </span>
       </span>
     </div>
   );

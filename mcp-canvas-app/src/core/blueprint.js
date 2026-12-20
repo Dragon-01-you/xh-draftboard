@@ -52,10 +52,11 @@ export function extractBlueprintSvg(text) {
   return match ? match[0] : "";
 }
 
-/** 统一判定：角色是无框媒体（frameless-media），且正文真的带 <svg。 */
+/** 统一判定：无框媒体形态（display: "frameless-media"，兼容旧 role: "frameless-media"），且正文真的带 <svg。 */
 export function isBlueprintNode(node, metaEntry) {
   if (!node || node.type !== "text") return false;
-  if (!metaEntry || metaEntry.role !== "frameless-media") return false;
+  if (!metaEntry) return false;
+  if (metaEntry.display !== "frameless-media" && metaEntry.role !== "frameless-media") return false;
   return /<svg[\s>]/i.test(String(node.text || ""));
 }
 

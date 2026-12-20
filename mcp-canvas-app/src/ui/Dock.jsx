@@ -15,6 +15,7 @@ const ICONS = {
   card: <Icon><rect x="3" y="4" width="12" height="10" rx="1" /><path d="M9 7.2v3.6M7.2 9h3.6" /></Icon>,
   problem: <Icon><rect x="3" y="4" width="12" height="10" rx="1" /><path d="M7.6 7.1a1.5 1.5 0 1 1 2.5 1.1c-.7.6-1.1.9-1.1 1.7" /><path d="M9 11.7h.01" /></Icon>,
   group: <Icon><rect x="3" y="4" width="12" height="10" rx="1" strokeDasharray="3 2.4" /></Icon>,
+  folder: <Icon><path d="M2.8 5.2a1 1 0 0 1 1-1h3l1.3 1.5h6.1a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1z" /><path d="M9 8.2v3.2M7.4 9.8h3.2" /></Icon>,
   fit: <Icon><path d="M3.4 6.6V3.6h3M14.6 6.6V3.6h-3M3.4 11.4v3h3M14.6 11.4v3h-3" /></Icon>,
   undo: <Icon><path d="M6.6 6.4H3.4V3.2" /><path d="M3.6 6.2A6 6 0 1 1 4 12.6" /></Icon>,
   redo: <Icon><path d="M11.4 6.4h3.2V3.2" /><path d="M14.4 6.2A6 6 0 1 0 14 12.6" /></Icon>,
@@ -36,6 +37,7 @@ export function Dock({
   onAddCard,
   onAddProblem,
   onAddGroup,
+  onAddFolder,
   onFit,
   zoomPct,
   onResetZoom,
@@ -89,11 +91,14 @@ export function Dock({
       <button type="button" className="dock-btn" title="新建卡（双击空白也行，原地聚焦标题）" aria-label="新建卡" onClick={onAddCard}>
         {ICONS.card}
       </button>
-      <button type="button" className="dock-btn dock-problem" title="新建问题卡（画布起点锚点，受保护不可误进普通文件夹）" aria-label="新建问题卡" onClick={onAddProblem}>
+      <button type="button" className="dock-btn dock-problem" title="新建问题卡（problem，画布起点：受保护不可误进普通文件夹）" aria-label="新建问题卡" onClick={onAddProblem}>
         {ICONS.problem}
       </button>
       <button type="button" className="dock-btn" title="新建分组" aria-label="新建分组" onClick={onAddGroup}>
         {ICONS.group}
+      </button>
+      <button type="button" className="dock-btn dock-folder" title="新建文件夹（Ctrl/⌘+D）：空夹也能长期留着，F2 改名" aria-label="新建文件夹" onClick={onAddFolder}>
+        {ICONS.folder}
       </button>
       <button type="button" className="dock-btn" title="全览适应" aria-label="全览" onClick={onFit}>
         {ICONS.fit}

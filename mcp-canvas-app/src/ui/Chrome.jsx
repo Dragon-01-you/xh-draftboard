@@ -25,8 +25,8 @@ function FolderIcon() {
   );
 }
 
-/** 左上浮岛：返航槽位 · 画布名 / 问题锚点 · 保存态 · 文件目录。 */
-export function TopLeft({ canvasName, anchorQuestion, saveState, onBack, onOpenFiles, onSaveNow }) {
+/** 左上浮岛：返航槽位 · 画布名 / 问题卡（problem）· 保存态 · 文件目录。 */
+export function TopLeft({ canvasName, problemQuestion, saveState, onBack, onOpenFiles, onSaveNow }) {
   const state = saveState in SAVE_TEXT ? saveState : "synced";
   return (
     <div className="island island-left">
@@ -41,9 +41,9 @@ export function TopLeft({ canvasName, anchorQuestion, saveState, onBack, onOpenF
       </button>
       <div className="title-block">
         <span className="title-main" title={canvasName}>{canvasName}</span>
-        <span className="title-sub" title={anchorQuestion}>
-          <em className="anchor-tag" title="问题卡是画布起点锚点：受保护，不可误进普通文件夹">问题锚点</em>
-          {anchorQuestion}
+        <span className="title-sub" title={problemQuestion}>
+          <em className="problem-tag" title="问题卡（problem）是画布起点：受保护，不可误进普通文件夹">问题卡</em>
+          {problemQuestion}
         </span>
       </div>
       <span className="divider" aria-hidden="true" />
@@ -57,18 +57,19 @@ export function TopLeft({ canvasName, anchorQuestion, saveState, onBack, onOpenF
   );
 }
 
-/** 右上浮岛：三档权限 · 待审角标 · 昼夜切换 · 收口。 */
+/** 右上浮岛：两档权限（自动 / 需确认）· 待审角标 · 昼夜切换 · 收口。 */
 export function TopRight({ permissionMode, onPermission, pendingCount, onLocateProposal, theme, onToggleTheme, onClose }) {
-  const modes = ["open", "smart_guard", "step_intercept"];
+  const modes = ["auto", "confirm"];
   return (
     <div className="island island-right">
-      <div className="perm-switch" role="group" aria-label="写入权限三档">
+      <div className="perm-switch" role="group" aria-label="写入权限两档">
         {modes.map((mode) => (
           <button
             key={mode}
             type="button"
             className="perm-item"
             data-active={permissionMode === mode ? "true" : "false"}
+            aria-pressed={permissionMode === mode}
             title={`切到「${PERMISSION_LABEL[mode]}」`}
             onClick={() => onPermission(mode)}
           >

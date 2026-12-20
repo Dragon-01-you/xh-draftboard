@@ -48,21 +48,30 @@ import {
   pruneGhostStackNodes,
   SIDES,
   PERMISSION_MODES,
+  normalizePermissionMode,
+  normalizeViewport,
+  normalizeSelection,
+  migrateRole,
+  DISPLAY_FORMS,
   FRONTIER_STATUSES,
   ARCHIVE_TIERS,
   EDGE_SEMANTICS,
   EDGE_STRENGTHS,
-  ROLES,
+  ROUTES,
 } from "./src/core/canvas-store.js";
 import {
   buildSixZoneTemplate,
   buildAnchorSeed,
   placeRelativeSlot,
+  placeAtViewportCenter,
+  placeNearSlot,
+  viewportWorldRect,
   autoSides,
   snap8,
   planSpineLayout,
   planMindmapLayout,
 } from "./src/core/layout.js";
+import { validateLayoutOps, LAYOUT_OP_NAMES } from "./src/core/ops-schema.js";
 import { analyzeCanvas, formatGrowthLogEntry } from "./src/core/detective.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -117,10 +126,11 @@ const ROBOT_PROTECTED_META_KEYS = Object.freeze([
   "frontierStatus", "archiveTier", "foldedGroupId", "verifiedAt", "humanEdited",
 ]);
 
-/** 服务端硬预算：提示词只是建议，这里是真正拦得住的那道闸。 */
+/** 服务端软预算建议：超出只回 alerts 软告警，照常落盘不阻断；蓝图 20000 字符安全上限仍硬拒。 */
 const HARD_BUDGET = Object.freeze({ maxCards: 24, maxConclusions: 12, maxCharsPerCard: 800 });
+const softBudgetInfo = () => ({ ...HARD_BUDGET, mode: "soft" });
 
-/** 折起抽屉收成的高度。 */
+/** 折叠分组收起后的高度。 */
 const FOLDED_DRAWER_HEIGHT = 56;
 
 /** 连线语义对应的官方标签（写在 JSON Canvas 官方 label 键里，不写进节点正文）。 */
@@ -558,12 +568,12 @@ function sameNodePayload(a, b) {
 
 /**
  * 统一写入守卫：apply_layout_ops / patch_canvas_nodes / patch_canvas_edges / app_save_canvas 共用。
- * 判定集中在 judgeWrite 这个纯函数里：锁卡、逐步拦截、智能保护三道闸一次查完。
+ * 判定集中在 judgeWrite 这个纯函数里：锁卡、问题卡保护、需确认档三道闸一次查完。
  * 通过后再走时间戳守卫，冲突另存，绝不覆盖原文件。
  */
 async function guardWrite({
   actor = "ai",
-  mode = "smart_guard",
+  mode = "confirm",
   tool = "写盘",
   meta = null,
   targetIds = [],
@@ -587,14 +597,17 @@ async function guardWrite({
   if (decision.lockedIds.length) {
     throw new Error(`${tool}：节点 ${decision.lockedIds.slice(0, 3).join("、")} 已被本人锁定（locked: true），任何自动通道都不得改写或删除。`);
   }
-  if (decision.stepBlocked.length) {
-    throw new Error(`${tool}：「逐步拦截」档下机器人不能直接写盘，改动要先进入待确认队列，由本人放行。`);
+  if (decision.problemBlocked && decision.problemBlocked.length) {
+    throw new Error(`${tool}：节点 ${decision.problemBlocked.slice(0, 3).join("、")} 是问题卡（role: problem），受保护，机器人任何权限档下都不得改写、移动或删除。`);
   }
-  if (decision.smartBlocked.length) {
-    throw new Error(`${tool}：智能保护下机器人不能直接改写或删除已有节点（${decision.smartBlocked.slice(0, 3).join("、")}）。请改用 proposeEdit 交给本人批准。`);
+  if (decision.confirmBlocked && decision.confirmBlocked.length) {
+    throw new Error(`${tool}：「需确认」档下机器人不能直接改写或删除人类卡（${decision.confirmBlocked.slice(0, 3).join("、")}）。请改用 proposeEdit 交给本人确认。`);
   }
-  if (ops && actor !== "human") assertWithinBudget(ops, { meta });
-  return guardedWrite(target, canvas, nextMeta || meta || createEmptyMeta(), expectedMtimeMs, growth);
+  if (ops && actor !== "human") assertBlueprintWithinLimit(ops, { meta });
+  let softAlerts = [];
+  if (ops) softAlerts = checkSoftBudget(ops, { meta });
+  const written = await guardedWrite(target, canvas, nextMeta || meta || createEmptyMeta(), expectedMtimeMs, growth);
+  return { ...written, softAlerts };
 }
 
 async function appendLog(entry) {
@@ -649,7 +662,17 @@ function nodeMetaPatchOf(raw, { actor = "ai" } = {}) {
   if (!raw || typeof raw !== "object") return out;
   const robot = actor !== "human";
   const blocked = (key) => robot && ROBOT_PROTECTED_META_KEYS.includes(key);
-  if (ROLES.includes(raw.role)) out.role = raw.role;
+  // 写路径只落 5 个规范角色；旧调用传来的旧名在这里一次性迁到规范名与 display。
+  if (raw.role != null && String(raw.role).trim()) {
+    const migrated = migrateRole(raw.role);
+    if (migrated.container === "folder") out.container = "folder";
+    else {
+      out.role = migrated.role || "claim";
+      if (migrated.display) out.display = migrated.display;
+    }
+  }
+  if (raw.container === "folder") out.container = "folder";
+  if (DISPLAY_FORMS.includes(raw.display)) out.display = raw.display;
   if (typeof raw.title === "string") {
     const title = Array.from(raw.title.replace(/\s+/g, " ").trim()).slice(0, 120).join("");
     if (title) out.title = title;
@@ -767,11 +790,11 @@ registerAppTool(
   "open_canvas",
   {
     title: "教学工作画布",
-    description: "在右侧辅助栏打开工作区里的 .canvas 教学工作画布，返回画布摘要与侦探快照。画布文件还不存在时不写盘，只返回 1 张问题锚点卡的单锚点起手建议（不再默认铺六分区）。",
+    description: "在右侧辅助栏打开工作区里的 .canvas 教学工作画布，返回画布摘要与侦探快照。画布文件还不存在时不写盘，只返回 1 张问题卡（role: problem）的单卡起手建议（不再默认铺六分区）。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，可相对工作区根目录；省略则打开默认实战测试画布"),
-      title: z.string().optional().describe("仅当画布文件不存在时生效：问题锚点卡的标题"),
-      criteria: z.array(z.string()).optional().describe("仅当画布文件不存在时生效：锚点卡上「判定通过的条件」若干条"),
+      title: z.string().optional().describe("仅当画布文件不存在时生效：问题卡（problem）的标题"),
+      criteria: z.array(z.string()).optional().describe("仅当画布文件不存在时生效：问题卡上「判定通过的条件」若干条"),
     },
     _meta: {
       ...APP_META,
@@ -800,7 +823,7 @@ registerAppTool(
       if (inline.length < INLINE_DATA_LIMIT) {
         structured.initialData = { canvas: data.canvas, meta: data.meta };
       }
-      // 画布文件还不存在时，不偷偷写盘，只交出「单锚点起手」的建议稿，由人决定要不要落。
+      // 画布文件还不存在时，不偷偷写盘，只交出「单张问题卡起手」的建议稿，由人决定要不要落。
       if (!data.exists) {
         const seed = buildAnchorSeed(args && args.title, args && args.criteria);
         structured.seed = seed;
@@ -815,7 +838,7 @@ registerAppTool(
       });
       const head = data.exists
         ? summaryLine(canvasPath, data, detective)
-        : `画布 ${canvasPath} 还不存在（未写盘）。已备好单锚点起手稿：1 张问题锚点卡，不铺六分区。用 apply_layout_ops 落第一笔。`;
+        : `画布 ${canvasPath} 还不存在（未写盘）。已备好单卡起手稿：1 张问题卡（problem），不铺六分区。用 apply_layout_ops 落第一笔。`;
       return {
         content: [textBlock(head)],
         structuredContent: structured,
@@ -850,6 +873,7 @@ registerAppTool(
         const data = await readCanvas(target);
         const actor = actorOf(args);
         const mode = data.meta.permissionMode;
+        const lockMeta = { nodesMeta: { ...data.meta.nodesMeta } };
         const preexistingIds = new Set(data.canvas.nodes.map((node) => node.id));
         const touched = [];
         const guardTargets = [];
@@ -868,7 +892,7 @@ registerAppTool(
             guardTargets.push(node.id);
             budgetOps.push({ op: "updateCard", text: node.text || node.label || "" });
           } else {
-            // 新建的节点同样进守卫名单：逐步拦截档下机器人不得绕开待确认队列直接落盘。
+            // 新建的节点同样进守卫名单：问题卡保护与需确认档守卫统一核对。
             guardTargets.push(node.id);
             budgetOps.push({ op: "addCard", role: raw && raw.role, text: node.text || node.label || "" });
           }
@@ -903,6 +927,7 @@ registerAppTool(
           mode,
           tool: "patch_canvas_nodes",
           meta: data.meta,
+          lockMeta,
           targetIds: guardTargets,
           existingIds: preexistingIds,
           ops: budgetOps,
@@ -993,7 +1018,7 @@ registerAppTool(
       guardTargets.push(...deleteIds);
       for (const raw of (args && args.upsertEdges) || []) {
         const edge = upsertEdge(data.canvas, raw);
-        // 新旧连线一律进守卫名单：逐步拦截档下机器人不得绕开待确认队列直接落盘。
+        // 新旧连线一律进守卫名单，统一走写入守卫与预算。
         guardTargets.push(edge.id);
         const entry = { ...(data.meta.edgesMeta[edge.id] || {}) };
         if (raw && (raw.route === "ortho" || raw.route === "curve")) entry.route = raw.route;
@@ -1072,8 +1097,8 @@ registerAppTool(
   server,
   "apply_six_zone_template",
   {
-    title: "铺开六分区母版（兼容工具）",
-    description: "已退居兼容工具：新建画布默认只落单锚点种子（buildAnchorSeed，即一张问题锚点卡），绝不自动铺这套教学母版。需要时可在空白处手动追加 G0 导航条与区 1~区 5 骨架；reset 模式会先查锁卡，只要画布里存在 locked: true 的节点，人类通道也一律拒写，绝不静默清空。公开通道没有宿主凭证时一律按机器人处理，清空重铺会被智能保护档拦下。",
+    title: "铺开六分区母版（示例母版 · 兼容工具）",
+    description: "示例母版，非默认强制流程：新建画布默认只落单问题卡种子（buildAnchorSeed，即一张 role: problem 的问题卡），绝不自动铺这套教学母版。需要时可在空白处手动追加 G0 导航条与区 1~区 5 骨架；reset 模式会先查锁卡，只要画布里存在 locked: true 的节点，人类通道也一律拒写，绝不静默清空。公开通道没有宿主凭证时一律按机器人处理，清空重铺会被需确认（confirm）档拦下。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
       mode: z.enum(["append", "reset"]).optional().describe("append 在旁边追加（默认），reset 清空后重铺"),
@@ -1111,7 +1136,7 @@ registerAppTool(
       Object.assign(meta.nodesMeta, tpl.meta.nodesMeta);
       Object.assign(meta.edgesMeta, tpl.meta.edgesMeta);
 
-      // 母版卡与被清空的旧卡一并进守卫名单：逐步拦截档下机器人不得绕开待确认队列直接落盘。
+      // 母版卡与被清空的旧卡一并进守卫名单，统一走问题卡保护与需确认档守卫。
       const guardTargets = [...targetIds, ...tpl.nodes.map((node) => node.id)];
       const budgetOps = tpl.nodes.filter((node) => node.type !== "group").map((node) => ({
         op: "addCard",
@@ -1179,7 +1204,7 @@ registerAppTool(
   "get_detective_report",
   {
     title: "拿侦探报告",
-    description: "只读返回结构红线检测快照与最多 3 条带原文的追问，并追加一条观察日志。自由画布只跑通用结构指标（孤立卡、单卡超长、待拍板堆积、半折过浅）；只有画布元数据里显式写了 zoneMap 时，才额外查左右区偏斜与产出位空置。",
+    description: "只读返回结构红线检测快照与最多 3 条带原文的追问，并追加一条观察日志。自由画布只跑通用结构指标（孤立卡、单卡超长、待拍板堆积、收起分组过少）；只有画布元数据里显式写了 zoneMap 时，才额外查左右区偏斜与产出位空置。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
     },
@@ -1256,18 +1281,48 @@ registerAppTool(
   "app_save_canvas",
   {
     title: "存整张画布",
-    description: "宿主界面专用：必须带宿主凭证，缺凭证一律拒绝。按时间戳守卫写盘：外部改过就生成带毫秒时间戳的 .conflict-*.canvas 冲突副本，绝不覆盖原文件。写盘同时向同目录 .log.md 追加一条成长记录，通道与工具名如实落账。",
+    description: "宿主界面专用：必须带宿主凭证，缺凭证一律拒绝。按时间戳守卫写盘：外部改过就生成带毫秒时间戳的 .conflict-*.canvas 冲突副本，绝不覆盖原文件。写盘同时向同目录 .log.md 追加一条成长记录，通道与工具名如实落账。整张保存的返回体带 alerts（侦探告警 + 软预算告警，超出只告警不阻断）。手绘标注（annotations）是唯一规范笔画存储，只存 .canvas.meta.json；uiStateOnly: true 时只把 viewport / selection 写进 .canvas.meta.json，不改 .canvas 正文、不写成长日志。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
-      canvas: z.record(z.any()).describe("完整画布对象，含 nodes 与 edges"),
+      canvas: z.record(z.any()).optional().describe("完整画布对象，含 nodes 与 edges；uiStateOnly 时可不传"),
       meta: z.record(z.any()).optional().describe("扩展元数据"),
       expectedMtimeMs: z.number().optional().describe("打开画布时拿到的修改时间戳"),
+      viewport: z.record(z.any()).optional().describe("视图状态 { zoom, x, y, w, h }，随整张保存写入 meta.viewport"),
+      selection: z.array(z.string()).optional().describe("当前选中节点 ID 数组，随整张保存写入 meta.selection"),
+      uiStateOnly: z.boolean().optional().describe("只持久化 viewport / selection 到 .canvas.meta.json（需宿主凭证），不改 .canvas 正文与成长日志"),
       appToken: z.string().optional().describe(APP_TOKEN_DESC),
     },
     _meta: APP_ONLY_META,
   },
   async (args) => {
     try {
+      if (args && args.uiStateOnly === true) {
+        assertHostToken(args, "app_save_canvas");
+        const viewport = normalizeViewport(args.viewport);
+        const selection = normalizeSelection(args.selection);
+        if (!viewport && !selection) return fail("uiStateOnly 需要合法的 viewport 或 selection");
+        const target = await resolveCanvasPathReal(args.canvasPath);
+        return await withFileLock(target, async () => {
+          const disk = await readCanvas(target);
+          if (!disk.exists) return fail(`画布还不存在，无法记录视图状态：${relOf(target)}`);
+          const nextMeta = { ...disk.meta };
+          if (viewport) nextMeta.viewport = viewport;
+          if (selection) nextMeta.selection = selection;
+          const cleanMeta = reconcileMeta(disk.canvas, nextMeta);
+          await writeFileAtomic(`${target}.meta.json`, `${JSON.stringify(cleanMeta, null, 2)}\n`);
+          return {
+            content: [textBlock(`已记录视图状态 ${relOf(target)}：缩放 ${viewport ? viewport.zoom : "-"} · 选中 ${(cleanMeta.selection || []).length} 张`)],
+            structuredContent: {
+              saved: true,
+              uiStateOnly: true,
+              canvasPath: relOf(target),
+              mtimeMs: disk.mtimeMs,
+              viewport: cleanMeta.viewport || null,
+              selection: normalizeSelection(cleanMeta.selection) || [],
+            },
+          };
+        });
+      }
       if (!args || !args.canvas) return fail("缺少 canvas 参数");
       assertHostToken(args, "app_save_canvas");
       const target = await resolveCanvasPathReal(args.canvasPath);
@@ -1284,11 +1339,22 @@ registerAppTool(
         if (!(id in incomingNodesMeta)) incomingNodesMeta[id] = { ...entry };
       }
       incomingMeta.nodesMeta = incomingNodesMeta;
-      if (!PERMISSION_MODES.includes(incomingMeta.permissionMode)) incomingMeta.permissionMode = diskMeta.permissionMode;
+      if (args.meta && args.meta.permissionMode != null) {
+        // 写路径只认 auto / confirm：UI 若仍传来旧名，在这里按读入规则收口，不写旧值。
+        incomingMeta.permissionMode = normalizePermissionMode(args.meta.permissionMode);
+      } else if (!PERMISSION_MODES.includes(incomingMeta.permissionMode)) {
+        incomingMeta.permissionMode = diskMeta.permissionMode;
+      }
+      if (!incomingMeta.extensions && diskMeta.extensions) {
+        incomingMeta.extensions = JSON.parse(JSON.stringify(diskMeta.extensions));
+      }
       if (!Array.isArray(incomingMeta.proposals)) incomingMeta.proposals = diskMeta.proposals;
       if (!Array.isArray(incomingMeta.pendingOps)) incomingMeta.pendingOps = diskMeta.pendingOps;
       if (!Array.isArray(incomingMeta.annotations)) incomingMeta.annotations = diskMeta.annotations;
-      const mode = incomingMeta.permissionMode;
+      // 视图态随整张保存保留：调用方没带就沿用磁盘上已持久化的那一份。
+      if (incomingMeta.viewport == null && diskMeta.viewport) incomingMeta.viewport = diskMeta.viewport;
+      if (!Array.isArray(incomingMeta.selection) && Array.isArray(diskMeta.selection)) incomingMeta.selection = diskMeta.selection;
+      const mode = normalizePermissionMode(incomingMeta.permissionMode);
       // 整张保存只核验「内容真变了」的节点：没动的锁卡照常随整张落盘，动了的锁卡一律拒写。
       const diskById = new Map(disk.canvas.nodes.map((node) => [node.id, node]));
       const incomingIds = new Set(incoming.nodes.map((node) => node.id));
@@ -1346,6 +1412,8 @@ registerAppTool(
 
       const summary = makeSummary(result.canvas);
       const detective = detectiveOf(result.canvas, result.meta);
+      const saveSoftAlerts = softBudgetAlertsForCanvas(result.canvas, result.meta);
+      const saveAlerts = mergeAlerts(normalizeDetectiveAlerts(detective.alerts), saveSoftAlerts);
       await appendLog({
         kind: "save",
         canvasPath,
@@ -1355,8 +1423,12 @@ registerAppTool(
         edgeCount: summary.edgeCount,
         permissionMode: result.meta.permissionMode,
       });
+      const saveLines = [
+        `已保存 ${canvasPath}（${actorLabelOf(actor)}通道）：${summary.nodeCount} 节点 · ${summary.edgeCount} 连线`,
+        ...saveSoftAlerts.map((a) => `软预算提醒（不阻断）：${a.message}`),
+      ];
       return {
-        content: [textBlock(`已保存 ${canvasPath}（${actorLabelOf(actor)}通道）：${summary.nodeCount} 节点 · ${summary.edgeCount} 连线`)],
+        content: [textBlock(saveLines.join("\n"))],
         structuredContent: {
           saved: true,
           conflict: false,
@@ -1366,6 +1438,8 @@ registerAppTool(
           edgeCount: summary.edgeCount,
           meta: result.meta,
           detective,
+          budget: softBudgetInfo(),
+          alerts: saveAlerts,
         },
       };
       });
@@ -1880,12 +1954,12 @@ function stemOf(filePath) {
     .replace(/\.canvas$/i, "");
 }
 
-/** 文件名自带 `06 ·` 这种编号：编号优先留着，别被锚点里另写的标题盖掉。 */
+/** 文件名自带 `06 ·` 这种编号：编号优先留着，别被问题卡里另写的标题盖掉。 */
 function hasSerialPrefix(text) {
   return /^\d{1,3}\s*[·・.、:：-]/.test(String(text || "").trim());
 }
 
-/** 画布首张锚点卡：按内存里的坐标从左上角取第一张，给思考中的卡兜一句摘要。 */
+/** 画布首张问题卡：按内存里的坐标从左上角取第一张，给思考中的卡兜一句摘要。 */
 async function readCanvasDraft(absPath) {
   await resolveInsideVaultRealPath(absPath);
   const raw = await readTextSafe(absPath);
@@ -2421,7 +2495,7 @@ registerAppTool(
   {
     title: "新建主题匣",
     description: [
-      "按名字在工作区下建一只主题匣目录，并把它初始化成能直接开画的起手包：1 张问题锚点卡的单锚点 <name>.canvas、版本 2 的 .canvas.meta.json 与同目录 .log.md。",
+      "按名字在工作区下建一只主题匣目录，并把它初始化成能直接开画的起手包：1 张问题卡（problem）的单卡 <name>.canvas、版本 2 的 .canvas.meta.json 与同目录 .log.md。",
       "名称带路径分隔符或 .. 一律拒收，落点由工作区路径守卫再校一次；同名主题匣已存在时明确拒绝，不覆盖任何已有内容。",
     ].join(""),
     inputSchema: {
@@ -2463,7 +2537,7 @@ registerAppTool(
             action: "人类·app_create_folder_topic 新建主题匣",
             changedNodes: seed.nodes.length,
             at: new Date().toISOString(),
-            note: "起手 1 张问题锚点卡",
+            note: "起手 1 张问题卡（problem）",
           },
         );
         const canvasPath = relOf(canvasTarget);
@@ -3055,12 +3129,16 @@ function buildCanvasState(canvasPath, data) {
   const meta = data.meta;
   const nodes = data.canvas.nodes || [];
   const metaOf = (id) => (meta.nodesMeta[id] && typeof meta.nodesMeta[id] === "object" ? meta.nodesMeta[id] : {});
-  const anchors = nodes.filter((n) => metaOf(n.id).role === "anchor").map((n) => n.id);
+  // 唯一规范名 problem；anchors 只是旧调用兼容别名，与 problems 同源同值。
+  const problems = nodes.filter((n) => metaOf(n.id).role === "problem").map((n) => n.id);
+  const anchors = [...problems];
   const frontier = nodes
     .filter((n) => metaOf(n.id).frontierStatus === "frontier")
     .map((n) => ({ id: n.id, question: firstLineOf(n), recommended: metaOf(n.id).recommended === true }));
   const blockedCount = nodes.filter((n) => metaOf(n.id).frontierStatus === "blocked").length;
-  const spine = nodes.filter((n) => metaOf(n.id).role === "spine").map((n) => n.id);
+  // 旧「主干 spine」已并入 claim：claims 是规范字段，spine 只留兼容别名。
+  const claims = nodes.filter((n) => metaOf(n.id).role === "claim").map((n) => n.id);
+  const spine = [...claims];
   const drawers = nodes
     .filter((n) => n.type === "group" && metaOf(n.id).archiveTier === "half")
     .map((g) => ({
@@ -3068,21 +3146,50 @@ function buildCanvasState(canvasPath, data) {
       label: String(g.label || ""),
       count: nodes.filter((n) => n.id !== g.id && metaOf(n.id).foldedGroupId === g.id).length,
     }));
-  const alerts = analyzeCanvas(data.canvas, {}, meta).snapshot.alerts.map((a) => a.code);
-  return {
+  const detectiveAlerts = normalizeDetectiveAlerts(analyzeCanvas(data.canvas, {}, meta).snapshot.alerts);
+  const budgetAlerts = softBudgetAlertsForCanvas(data.canvas, meta);
+  const alerts = mergeAlerts(detectiveAlerts, budgetAlerts);
+  const nodeStates = nodes.map((node) => {
+    const entry = metaOf(node.id);
+    const item = {
+      id: node.id,
+      title: (typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : firstLineOf(node)) || String(node.label || node.id),
+      x: node.x,
+      y: node.y,
+      w: node.width,
+      h: node.height,
+      role: entry.container === "folder" ? "folder" : (entry.role || (node.type === "group" ? "frame" : "claim")),
+      locked: entry.locked === true,
+    };
+    if (typeof entry.stackId === "string" && entry.stackId) item.folderId = entry.stackId;
+    if (typeof node.color === "string" && node.color.trim()) item.color = node.color;
+    return item;
+  });
+  const state = {
     canvasPath,
     mtimeMs: data.mtimeMs,
     permissionMode: meta.permissionMode,
+    problems,
     anchors,
     frontier,
     blockedCount,
+    claims,
     spine,
     drawers,
     pendingProposals: meta.proposals.length,
     pendingOps: Array.isArray(meta.pendingOps) ? meta.pendingOps.length : 0,
-    budget: { ...HARD_BUDGET },
+    viewport: normalizeViewport(meta.viewport),
+    selection: normalizeSelection(meta.selection) || [],
+    nodes: nodeStates,
+    budget: softBudgetInfo(),
     alerts,
   };
+  // extensions 只在非空时携带，空对象不占位。
+  if (meta.extensions && typeof meta.extensions === "object" && !Array.isArray(meta.extensions)
+    && Object.keys(meta.extensions).length) {
+    state.extensions = meta.extensions;
+  }
+  return state;
 }
 
 server.registerTool(
@@ -3090,9 +3197,10 @@ server.registerTool(
   {
     title: "读画布状态摘要",
     description: [
-      "只读返回一张画布的编排状态：问题锚点、当前待定前沿卡、受阻数、主干卡、半折抽屉、待审提案数、待确认操作数、本轮剩余预算与侦探告警。",
-      "调用它比读全量节点便宜，先用它决定下一步，再动 apply_layout_ops。",
-      "预算由服务端强制：单轮最多 24 张新卡、结论卡最多 12 张、单卡正文最多 800 字；本工具不写盘、不写日志。",
+      "只读返回一张画布的编排状态：问题卡（唯一规范名 problem，旧字段 anchors 为同源兼容别名）、当前待定前沿卡、受阻数、判断卡（claim，旧字段 spine 为同源兼容别名）、折叠分组、待审提案数、待确认操作数、预算与侦探告警。",
+      "同时返回实时视图字段：viewport（{ zoom, x, y, w, h }，无记录时为 null）、selection（当前选中节点 ID 数组，缺省 []）、nodes（每项 { id, title, x, y, w, h, role, locked }，属于文件夹时带 folderId，非空时带 color）、extensions（仅 meta.extensions 非空时携带）。",
+      "预算已改为软告警：单轮建议最多 24 张新卡、结论卡 12 张、单卡正文 800 字，超出只写进 alerts 数组（含侦探告警与软预算告警，每项都有 code / severity / message），照常落盘不阻断；蓝图 20000 字符安全上限仍硬拒。",
+      "手绘标注（annotations）的唯一规范存储是 .canvas.meta.json 的 annotations 数组，.canvas 不写私有键；当前没有并行的 DSL 标注源，旧文件里的笔画读入时统一归并到这里。本工具不写盘、不写日志。",
     ].join(""),
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
@@ -3105,10 +3213,11 @@ server.registerTool(
       const data = await readCanvas(target);
       const state = buildCanvasState(relOf(target), data);
       const lines = [
-        `画布 ${state.canvasPath}｜权限 ${state.permissionMode}｜锚点 ${state.anchors.length} 张｜待定前沿 ${state.frontier.length} 张｜受阻 ${state.blockedCount} 张`,
-        `主干 ${state.spine.length} 张｜抽屉 ${state.drawers.length} 个｜待审提案 ${state.pendingProposals} 条｜待确认操作 ${state.pendingOps} 条`,
-        `预算：单轮 ≤${state.budget.maxCards} 张卡 · ≤${state.budget.maxConclusions} 张结论 · 单卡 ≤${state.budget.maxCharsPerCard} 字`,
-        state.alerts.length ? `告警：${state.alerts.join("、")}` : "告警：未触发",
+        `画布 ${state.canvasPath}｜权限 ${state.permissionMode}｜问题卡 ${state.problems.length} 张｜待定前沿 ${state.frontier.length} 张｜受阻 ${state.blockedCount} 张`,
+        `判断卡 ${state.claims.length} 张｜折叠分组 ${state.drawers.length} 个｜待审提案 ${state.pendingProposals} 条｜待确认操作 ${state.pendingOps} 条`,
+        `视图：缩放 ${state.viewport ? state.viewport.zoom : "-"} · 平移 (${state.viewport ? state.viewport.x : 0}, ${state.viewport ? state.viewport.y : 0}) · 视口 ${state.viewport ? `${state.viewport.w}×${state.viewport.h}` : "-"} · 选中 ${state.selection.length} 张`,
+        `预算（软建议，不阻断）：单轮 ≤${state.budget.maxCards} 张卡 · ≤${state.budget.maxConclusions} 张结论 · 单卡 ≤${state.budget.maxCharsPerCard} 字`,
+        state.alerts.length ? `告警：${state.alerts.map((a) => `${a.code}（${a.message}）`).join("；")}` : "告警：未触发",
       ];
       return { content: [textBlock(lines.join("\n"))], structuredContent: state };
     } catch (err) {
@@ -3117,41 +3226,40 @@ server.registerTool(
   },
 );
 
-/** 蓝图判定：角色为无框媒体（frameless-media）且正文带矢量图 <svg，与前端同一口径。 */
+/** 蓝图判定：无框媒体形态（display: frameless-media，兼容旧 role）且正文带矢量图 <svg，与前端同一口径。 */
 function isBlueprintPayload(op, meta) {
   const text = String(op && op.text != null ? op.text : "");
   if (!/<svg[\s>]/i.test(text)) return false;
-  const role = ROLES.includes(op && op.role)
-    ? op.role
-    : String((meta && op && op.nodeId && meta.nodesMeta && meta.nodesMeta[op.nodeId] && meta.nodesMeta[op.nodeId].role) || "");
-  return role === "frameless-media";
+  if (String((op && op.display) || "").trim() === "frameless-media") return true;
+  const targetId = op && (op.nodeId || op.id);
+  const entry = targetId && meta && meta.nodesMeta && typeof meta.nodesMeta[targetId] === "object"
+    ? meta.nodesMeta[targetId]
+    : null;
+  if (entry && entry.display === "frameless-media") return true;
+  if (op && op.role != null && String(op.role).trim()) {
+    return migrateRole(op.role).display === "frameless-media";
+  }
+  return migrateRole(entry && entry.role).display === "frameless-media";
 }
 
-/** 预算闸门：超一条就整批拒绝，绝不写半张；蓝图只豁免单卡 800 字，改受 20000 字符上限约束。 */
-function assertWithinBudget(ops, { meta = null } = {}) {
+/** 软预算检查：只产告警，不 throw、不阻断落盘；蓝图单卡由安全上限单独硬拒。 */
+function checkSoftBudget(ops, { meta = null } = {}) {
+  const alerts = [];
   let cards = 0;
   let conclusions = 0;
   let longest = 0;
   let longestNote = "";
-  let longestBlueprint = 0;
-  let blueprintNote = "";
-  ops.forEach((op, index) => {
+  (Array.isArray(ops) ? ops : []).forEach((op, index) => {
     const kind = String(op && op.op ? op.op : "");
     if (kind === "addCard" || kind === "addConclusion") {
       cards += 1;
-      const role = ROLES.includes(op.role) ? op.role : "card";
-      // 只有明确的结论（addConclusion 或 role: spine）才计入结论上限；默认普通卡不再误算。
-      if (kind === "addConclusion" || role === "spine") conclusions += 1;
+      const rawRole = typeof op.role === "string" ? op.role.trim() : "";
+      // 只有明确的结论（addConclusion 或旧调用名 role: spine）才计入结论上限；普通新增卡不误算。
+      if (kind === "addConclusion" || rawRole === "spine") conclusions += 1;
     }
     if (kind === "addCard" || kind === "addConclusion" || kind === "updateCard" || kind === "proposeEdit") {
       const len = charLen(op.text);
-      if (isBlueprintPayload(op, meta)) {
-        if (len > longestBlueprint) {
-          longestBlueprint = len;
-          blueprintNote = `第 ${index + 1} 个 ${kind}`;
-        }
-        return;
-      }
+      if (isBlueprintPayload(op, meta)) return;
       if (len > longest) {
         longest = len;
         longestNote = `第 ${index + 1} 个 ${kind}`;
@@ -3159,17 +3267,131 @@ function assertWithinBudget(ops, { meta = null } = {}) {
     }
   });
   if (cards > HARD_BUDGET.maxCards) {
-    throw new Error(`本轮要新增 ${cards} 张卡，超过单轮 ${HARD_BUDGET.maxCards} 张硬上限，整批拒绝：一张都没写。请拆成多轮，或先把草稿折进抽屉。`);
+    alerts.push({
+      code: "budget_cards",
+      severity: "warn",
+      source: "budget",
+      message: `本轮要新增 ${cards} 张卡，超过单轮软建议 ${HARD_BUDGET.maxCards} 张；已照常写入，拆成多轮更好读。`,
+    });
   }
   if (conclusions > HARD_BUDGET.maxConclusions) {
-    throw new Error(`本轮要落 ${conclusions} 张结论卡（role 为 spine 或 addConclusion），超过单轮 ${HARD_BUDGET.maxConclusions} 张硬上限，整批拒绝：一张都没写。结论一次给太多，人会全部接受或全部拒绝。`);
+    alerts.push({
+      code: "budget_conclusions",
+      severity: "warn",
+      source: "budget",
+      message: `本轮要落 ${conclusions} 张结论卡（addConclusion 或旧调用名 role: spine），超过单轮软建议 ${HARD_BUDGET.maxConclusions} 张；已照常写入。结论一次给太多，人会全部接受或全部拒绝，建议分批给。`,
+    });
   }
   if (longest > HARD_BUDGET.maxCharsPerCard) {
-    throw new Error(`${longestNote} 正文 ${longest} 字，超过单卡 ${HARD_BUDGET.maxCharsPerCard} 字硬上限，整批拒绝：一张都没写。请先拆成两张卡，或把细节折进抽屉。`);
+    alerts.push({
+      code: "budget_chars",
+      severity: "warn",
+      source: "budget",
+      message: `${longestNote} 正文 ${longest} 字，超过单卡软建议 ${HARD_BUDGET.maxCharsPerCard} 字；已照常写入，建议拆成两张卡，或把细节另存成一张材料卡。`,
+    });
   }
+  return alerts;
+}
+
+/** 蓝图安全上限：豁免单卡 800 字软预算，但超过 20000 字符仍整批硬拒。 */
+function assertBlueprintWithinLimit(ops, { meta = null } = {}) {
+  let longestBlueprint = 0;
+  let blueprintNote = "";
+  (Array.isArray(ops) ? ops : []).forEach((op, index) => {
+    const kind = String(op && op.op ? op.op : "");
+    if (kind !== "addCard" && kind !== "addConclusion" && kind !== "updateCard" && kind !== "proposeEdit") return;
+    if (!isBlueprintPayload(op, meta)) return;
+    const len = charLen(op.text);
+    if (len > longestBlueprint) {
+      longestBlueprint = len;
+      blueprintNote = `第 ${index + 1} 个 ${kind}`;
+    }
+  });
   if (longestBlueprint > BLUEPRINT_CHAR_LIMIT) {
     throw new Error(`${blueprintNote} 蓝图正文 ${longestBlueprint} 字符，超过 ${BLUEPRINT_CHAR_LIMIT} 字符安全上限，整批拒绝：一张都没写。请拆成多张蓝图，或精简矢量图。`);
   }
+}
+
+/** 整张画布层面的软预算检查：给 canvas_state 与 app_save_canvas 的 alerts 用，只提醒不阻断。 */
+function softBudgetAlertsForCanvas(canvas, meta) {
+  const alerts = [];
+  const nodes = Array.isArray(canvas && canvas.nodes) ? canvas.nodes : [];
+  const nodesMeta = meta && meta.nodesMeta && typeof meta.nodesMeta === "object" ? meta.nodesMeta : {};
+  const entryOf = (id) => (nodesMeta[id] && typeof nodesMeta[id] === "object" ? nodesMeta[id] : {});
+  const cards = nodes.filter((node) => node && node.type !== "group");
+  if (cards.length > HARD_BUDGET.maxCards) {
+    alerts.push({
+      code: "budget_cards",
+      severity: "warn",
+      source: "budget",
+      message: `画布现有 ${cards.length} 张卡，超过软建议上限 ${HARD_BUDGET.maxCards} 张（仅告警，不阻断写入）。`,
+    });
+  }
+  const conclusions = cards.filter((node) => entryOf(node.id).role === "decision").length;
+  if (conclusions > HARD_BUDGET.maxConclusions) {
+    alerts.push({
+      code: "budget_conclusions",
+      severity: "warn",
+      source: "budget",
+      message: `画布现有 ${conclusions} 张结论卡（decision），超过软建议上限 ${HARD_BUDGET.maxConclusions} 张（仅告警，不阻断写入）。`,
+    });
+  }
+  let worst = null;
+  let worstLen = 0;
+  for (const node of cards) {
+    if (node.type !== "text") continue;
+    const entry = entryOf(node.id);
+    if (isBlueprintNodeState(node, entry)) continue;
+    const len = charLen(node.text);
+    if (len > worstLen) {
+      worstLen = len;
+      worst = node;
+    }
+  }
+  if (worst && worstLen > HARD_BUDGET.maxCharsPerCard) {
+    alerts.push({
+      code: "budget_chars",
+      severity: "warn",
+      source: "budget",
+      message: `「${firstLineOf(worst) || worst.id}」正文 ${worstLen} 字，超过单卡软建议 ${HARD_BUDGET.maxCharsPerCard} 字（仅告警，不阻断写入）。`,
+    });
+  }
+  return alerts;
+}
+
+/** 已落盘节点是否蓝图：无框媒体形态且正文带 <svg>，与写路径同一口径。 */
+function isBlueprintNodeState(node, entry) {
+  const text = String(node && node.text != null ? node.text : "");
+  if (!/<svg[\s>]/i.test(text)) return false;
+  if (entry && entry.display === "frameless-media") return true;
+  return migrateRole(entry && entry.role).display === "frameless-media";
+}
+
+/** 侦探告警统一成对象结构，与软预算告警同一形状；message 给只读文本的调用方。 */
+function normalizeDetectiveAlerts(list) {
+  return (Array.isArray(list) ? list : []).map((a) => ({
+    code: String((a && a.code) || "detective"),
+    severity: "warn",
+    source: "detective",
+    message: String((a && (a.detail || a.title)) || (a && a.code) || "侦探告警"),
+    title: String((a && a.title) || (a && a.code) || "侦探告警"),
+    detail: String((a && a.detail) || ""),
+    nodeIds: Array.isArray(a && a.nodeIds) ? a.nodeIds : [],
+  }));
+}
+
+/** 合并多组 alerts，按 code 去重，先出现的保留。 */
+function mergeAlerts(...groups) {
+  const seen = new Set();
+  const out = [];
+  for (const group of groups) {
+    for (const alert of Array.isArray(group) ? group : []) {
+      if (!alert || !alert.code || seen.has(alert.code)) continue;
+      seen.add(alert.code);
+      out.push(alert);
+    }
+  }
+  return out;
 }
 
 function resolveGroupForFold(canvas, into) {
@@ -3234,30 +3456,17 @@ function emptyDiff() {
  * 在一份内存画布上按顺序跑完所有操作。
  * 任何一条硬性拒绝都直接抛错，由调用方在写盘之前整体放弃，绝不写半批。
  */
-function applyOps(canvas, meta, ops, actor) {
+function applyOps(canvas, meta, ops, actor, context = {}) {
   const diff = emptyDiff();
-  const mode = meta.permissionMode;
+  const mode = normalizePermissionMode(meta.permissionMode);
   const robot = actor !== "human";
   const createdIds = new Set();
+  const liveViewport = normalizeViewport(context && context.viewport);
+  const viewportFor = (op) => normalizeViewport(op && op.viewport) || liveViewport || normalizeViewport(meta.viewport);
   const skip = (index, op, reason) => diff.skipped.push({ index: index + 1, op, reason });
-  // 逐步拦截档：机器人发起的改动不落盘，只排队等人放行；载荷里丢掉旧版放行字段。
-  const queue = (index, op, kind, reason) => {
-    const payload = { ...op };
-    delete payload.allow;
-    const entry = {
-      id: newId(),
-      op: kind,
-      summary: reason,
-      payload,
-      createdAt: new Date().toISOString(),
-      origin: { kind: actor, ref: String(op.originRef || "apply_layout_ops") },
-    };
-    meta.pendingOps.push(entry);
-    diff.pendingOps.push(entry.id);
-  };
   const sideFor = (op, sides) => (SIDES.includes(op.fromSide) ? op.fromSide : sides.fromSide);
   const targetSideFor = (op, sides) => (SIDES.includes(op.toSide) ? op.toSide : sides.toSide);
-  // 机器人自己新建、未锁定、未经人类编辑过的草稿卡：智能保护下允许增量修订与移动。
+  // 机器人自己新建、未锁定、未经人类编辑过的草稿卡：需确认档下允许增量修订与移动。
   const robotDraftOf = (id) => {
     const entry = meta.nodesMeta[id] && typeof meta.nodesMeta[id] === "object" ? meta.nodesMeta[id] : {};
     const originKind = entry.origin && typeof entry.origin === "object" ? entry.origin.kind : "";
@@ -3272,10 +3481,6 @@ function applyOps(canvas, meta, ops, actor) {
     switch (kind) {
       case "addCard":
       case "addConclusion": {
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人新增卡先进入待确认队列，本张未落");
-          return;
-        }
         const text = String(op.text ?? "").trim();
         if (!text) throw new Error(`${at}（${kind}）缺少 text`);
         if (op.id && getNode(canvas, String(op.id))) {
@@ -3283,11 +3488,29 @@ function applyOps(canvas, meta, ops, actor) {
         }
         const width = Number(op.width) > 0 ? Number(op.width) : 360;
         const height = Number(op.height) > 0 ? Number(op.height) : 200;
+        const nearId = typeof op.near === "string" ? op.near.trim() : "";
+        if (nearId && !getNode(canvas, nearId)) {
+          throw new Error(`ops[${index}].near：找不到节点 ${nearId}`);
+        }
         let x;
         let y;
         if (typeof op.x === "number" && typeof op.y === "number") {
           x = snap8(op.x);
           y = snap8(op.y);
+        } else if (nearId) {
+          const slot = placeNearSlot(canvas, {
+            nearId,
+            placement: op.placement,
+            width,
+            height,
+            viewport: viewportFor(op),
+          });
+          x = slot.x;
+          y = slot.y;
+        } else if (op.at === "viewport-center") {
+          const slot = placeAtViewportCenter({ viewport: viewportFor(op), width, height });
+          x = slot.x;
+          y = slot.y;
         } else {
           const slot = placeRelativeSlot(canvas, {
             anchorId: typeof op.anchorId === "string" ? op.anchorId : "",
@@ -3303,11 +3526,14 @@ function applyOps(canvas, meta, ops, actor) {
           x, y, width, height, text, color: op.color,
         });
         canvas.nodes.push(node);
+        // 写路径只落 5 个规范角色；旧调用名在这里迁移，无框形态收进 display。
+        const migrated = migrateRole(op.role);
         const entry = {
-          role: ROLES.includes(op.role) ? op.role : (kind === "addConclusion" ? "spine" : "card"),
+          role: migrated.container === "folder" ? "claim" : (migrated.role || "claim"),
           archiveTier: ARCHIVE_TIERS.includes(op.archiveTier) ? op.archiveTier : "open",
           origin: { kind: actor, ref: String(op.originRef || "apply_layout_ops") },
         };
+        if (migrated.display) entry.display = migrated.display;
         if (typeof op.title === "string") {
           const title = Array.from(op.title.replace(/\s+/g, " ").trim()).slice(0, 120).join("");
           if (title) entry.title = title;
@@ -3328,10 +3554,6 @@ function applyOps(canvas, meta, ops, actor) {
       }
 
       case "addGroup": {
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人新建分组先进入待确认队列，本组未落");
-          return;
-        }
         if (op.id && getNode(canvas, String(op.id))) {
           throw new Error(`${at}（addGroup）给的 id 与现有节点重复：${op.id}`);
         }
@@ -3370,10 +3592,6 @@ function applyOps(canvas, meta, ops, actor) {
       }
 
       case "connect": {
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人连线先进入待确认队列，本线未落");
-          return;
-        }
         const from = getNode(canvas, String(op.fromNode || ""));
         const to = getNode(canvas, String(op.toNode || ""));
         if (!from || !to) {
@@ -3399,7 +3617,7 @@ function applyOps(canvas, meta, ops, actor) {
         if (!edge) throw new Error(`${at}（connect）连线结构不合法`);
         canvas.edges.push(edge);
         meta.edgesMeta[edge.id] = {
-          route: strength === "solid" ? "ortho" : "curve",
+          route: ROUTES.includes(op.route) ? op.route : (strength === "solid" ? "ortho" : "curve"),
           semantic,
           strength,
         };
@@ -3410,13 +3628,9 @@ function applyOps(canvas, meta, ops, actor) {
       case "fold": {
         const ids = (Array.isArray(op.nodeIds) ? op.nodeIds : []).filter((id) => typeof id === "string" && id);
         if (!ids.length) throw new Error(`${at}（fold）缺少 nodeIds`);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人折叠先进入待确认队列，本步未落");
-          return;
-        }
         const group = resolveGroupForFold(canvas, op.into);
         if (!group) {
-          throw new Error(`${at}（fold）找不到折叠容器：${op.into || "未指定"}。先用 addGroup 建抽屉，再用 into 指向它的 id 或标题。`);
+          throw new Error(`${at}（fold）找不到折叠容器：${op.into || "未指定"}。先用 addGroup 建分组，再用 into 指向它的 id 或标题。`);
         }
         for (const id of ids) {
           const node = getNode(canvas, id);
@@ -3430,7 +3644,7 @@ function applyOps(canvas, meta, ops, actor) {
           };
           diff.folded.push(id);
         }
-        // 抽屉高度收成 56，节点 id 与坐标一概不动：折的是视野，不是内容。
+        // 折叠分组高度收成 56，节点 id 与坐标一概不动：折的是视野，不是内容。
         group.height = FOLDED_DRAWER_HEIGHT;
         meta.nodesMeta[group.id] = { ...(meta.nodesMeta[group.id] || {}), archiveTier: "half" };
         return;
@@ -3439,10 +3653,6 @@ function applyOps(canvas, meta, ops, actor) {
       case "unfold": {
         const ids = (Array.isArray(op.nodeIds) ? op.nodeIds : []).filter((id) => typeof id === "string" && id);
         if (!ids.length) throw new Error(`${at}（unfold）缺少 nodeIds`);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人展开先进入待确认队列，本步未落");
-          return;
-        }
         const touchedGroups = new Set();
         for (const id of ids) {
           const node = getNode(canvas, id);
@@ -3579,15 +3789,15 @@ function applyOps(canvas, meta, ops, actor) {
         const node = getNode(canvas, id);
         if (!node) throw new Error(`${at}（updateCard）找不到节点：${id || "空"}`);
         assertUnlocked(meta, id);
+        if (robot && (meta.nodesMeta[id] || {}).role === "problem") {
+          throw new Error(`${at}（updateCard）问题卡（role: problem）受保护，机器人不得改写。`);
+        }
         const text = String(op.text ?? "").trim();
         if (!text) throw new Error(`${at}（updateCard）缺少 text`);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人改写旧卡先进入待确认队列，原文未动");
-          return;
-        }
-        if (robot && mode === "smart_guard") {
+        // 旧版放行字段 allow 一律忽略：需确认档下人类卡只能进提案，绝不因自报 allow 直接落盘。
+        if (robot && mode === "confirm") {
           if (!robotDraftOf(id)) {
-            // 智能保护：改人类旧卡不直接覆盖，先出描图纸等人工点「印入」。
+            // 需确认：改人类旧卡不直接覆盖，先出待审提案等人工点「印入」。
             meta.proposals.push({
               id: newId(),
               targetNodeId: id,
@@ -3616,18 +3826,44 @@ function applyOps(canvas, meta, ops, actor) {
         const node = getNode(canvas, id);
         if (!node) throw new Error(`${at}（moveNode）找不到节点：${id || "空"}`);
         assertUnlocked(meta, id);
-        const nextX = Number(op.x);
-        const nextY = Number(op.y);
+        if (robot && (meta.nodesMeta[id] || {}).role === "problem") {
+          throw new Error(`${at}（moveNode）问题卡（role: problem）受保护，机器人不得移动。`);
+        }
+        let nextX = Number(op.x);
+        let nextY = Number(op.y);
         if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) {
-          throw new Error(`${at}（moveNode）缺少有效的 x / y 坐标`);
+          const nearId = typeof op.near === "string" ? op.near.trim() : "";
+          if (nearId) {
+            if (!getNode(canvas, nearId)) throw new Error(`ops[${index}].near：找不到节点 ${nearId}`);
+            const slot = placeNearSlot(canvas, {
+              nearId,
+              placement: op.placement,
+              width: node.width,
+              height: node.height,
+              viewport: viewportFor(op),
+              excludeId: node.id,
+            });
+            nextX = slot.x;
+            nextY = slot.y;
+          } else if (op.at === "viewport-center") {
+            const slot = placeAtViewportCenter({
+              viewport: viewportFor(op),
+              width: node.width,
+              height: node.height,
+            });
+            nextX = slot.x;
+            nextY = slot.y;
+          } else {
+            throw new Error(`ops[${index}].x：moveNode 缺少有效的 x / y 坐标`);
+          }
+        }
+        if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) {
+          throw new Error(`ops[${index}].x：moveNode 缺少有效的 x / y 坐标`);
         }
         const x = snap8(nextX);
         const y = snap8(nextY);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人移动旧卡先进入待确认队列，位置未动");
-          return;
-        }
-        if (robot && mode === "smart_guard" && !robotDraftOf(id)) {
+        // 旧版放行字段 allow 一律忽略：人类卡移动只能进提案，等本人确认。
+        if (robot && mode === "confirm" && !robotDraftOf(id)) {
           meta.proposals.push({
             id: newId(),
             targetNodeId: id,
@@ -3645,7 +3881,7 @@ function applyOps(canvas, meta, ops, actor) {
           diff.proposals.push(meta.proposals[meta.proposals.length - 1].id);
           return;
         }
-        if (robot && mode === "smart_guard") diff.selfRevised.push(id);
+        if (robot && mode === "confirm") diff.selfRevised.push(id);
         node.x = x;
         node.y = y;
         if (actor === "human") meta.nodesMeta[id] = { ...(meta.nodesMeta[id] || {}), humanEdited: true };
@@ -3655,10 +3891,6 @@ function applyOps(canvas, meta, ops, actor) {
 
       case "layoutSpine":
       case "layoutMindmap": {
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人程序化布局先进入待确认队列，整组未落");
-          return;
-        }
         const plan = kind === "layoutSpine" ? planSpineLayout(canvas, op) : planMindmapLayout(canvas, op);
         for (const node of plan.nodes) {
           if (getNode(canvas, node.id)) throw new Error(`${at}（${kind}）节点 id 与现有节点重复：${node.id}`);
@@ -3748,15 +3980,11 @@ function applyOps(canvas, meta, ops, actor) {
           if (node.type === "group") throw new Error(`${at}（stack）分组框不能收进牌堆：${id}`);
           const entry = meta.nodesMeta && meta.nodesMeta[id];
           if (entry && entry.role === "problem") {
-            throw new Error(`${at}（stack）问题卡是画布起点锚点，不能收进普通文件夹：${id}`);
+            throw new Error(`${at}（stack）问题卡（role: problem）受保护，不能收进普通文件夹：${id}`);
           }
           if (isStackEntry(meta, id)) throw new Error(`${at}（stack）牌堆不能再套进另一个牌堆：${id}`);
-          // 锁卡红线先于排队判定：锁住的卡任何通道都不得被强行合拢。
+          // 锁卡红线先于其他判定：锁住的卡任何通道都不得被强行合拢。
           assertUnlocked(meta, id);
-        }
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人成叠先进入待确认队列，本叠未落");
-          return;
         }
         const plan = planStack(canvas, meta, {
           memberIds,
@@ -3785,10 +4013,6 @@ function applyOps(canvas, meta, ops, actor) {
         const members = (meta.nodesMeta[stackId].memberIds || []).filter((id) => getNode(canvas, id));
         for (const id of members) assertUnlocked(meta, id);
         assertUnlocked(meta, stackId);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人拆叠先进入待确认队列，本叠未拆");
-          return;
-        }
         const plan = planUnstack(canvas, meta, { stackId });
         removeNodes(canvas, plan.removedNodeIds);
         meta.nodesMeta = plan.nodesMeta;
@@ -3808,16 +4032,12 @@ function applyOps(canvas, meta, ops, actor) {
         if (node.type === "group") throw new Error(`${at}（addToStack）分组框不能收进牌堆：${nodeId}`);
         const nodeEntry = meta.nodesMeta && meta.nodesMeta[nodeId];
         if (nodeEntry && nodeEntry.role === "problem") {
-          throw new Error(`${at}（addToStack）问题卡是画布起点锚点，不能收进普通文件夹：${nodeId}`);
+          throw new Error(`${at}（addToStack）问题卡（role: problem）受保护，不能收进普通文件夹：${nodeId}`);
         }
         if (isStackEntry(meta, nodeId)) throw new Error(`${at}（addToStack）牌堆不能再套进另一个牌堆：${nodeId}`);
         // 叠与被收的卡两头都查锁：锁住的卡不得被机器人强行合拢。
         assertUnlocked(meta, nodeId);
         assertUnlocked(meta, stackId);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人叠入先进入待确认队列，本张未叠");
-          return;
-        }
         const plan = planAddToStack(canvas, meta, { stackId, nodeId });
         meta.nodesMeta = plan.nodesMeta;
         diff.stackedInto.push({ stackId, nodeId });
@@ -3834,10 +4054,6 @@ function applyOps(canvas, meta, ops, actor) {
         // 拆散同样两头查锁：锁住的卡不得被机器人强行移出。
         assertUnlocked(meta, nodeId);
         assertUnlocked(meta, stackId);
-        if (robot && mode === "step_intercept") {
-          queue(index, op, kind, "逐步拦截模式：机器人移出牌堆先进入待确认队列，本张未移");
-          return;
-        }
         const plan = planRemoveFromStack(canvas, meta, { stackId, nodeId, dropPos: op.dropPos });
         meta.nodesMeta = plan.nodesMeta;
         if (plan.dropPos) {
@@ -3866,7 +4082,7 @@ function applyOps(canvas, meta, ops, actor) {
 
 /**
  * 牌堆操作碰到的既有节点：成叠的成员、拆叠的叠与成员、叠入/移出的叠与卡。
- * 统一并入写入守卫的目标表：锁卡、逐步拦截与智能保护三道闸对 stack* 一视同仁。
+ * 统一并入写入守卫的目标表：锁卡、问题卡保护与需确认三道闸对 stack* 一视同仁。
  */
 function stackGuardTargetIds(diff) {
   const ids = [];
@@ -3883,20 +4099,26 @@ server.registerTool(
     title: "原子提交编排操作",
     description: [
       "一次提交一组语义操作：服务端一次校验、一次写盘、返回 diff 与最新 mtime。任何一条不合法就整批拒绝，绝不写半批。",
-      "硬规矩（服务端强制，不靠提示词）：① 单轮最多新增 24 张卡，其中结论卡（role 为 spine 或 addConclusion）最多 12 张；② 任意单卡正文最多 800 字，蓝图（role 为 frameless-media 且正文带 <svg）豁免这条、改受 20000 字符安全上限约束；③ 已锁定（locked: true）的节点一律物理拒写，删也不行；④ 写盘前校验 expectedMtimeMs，冲突直接拒，另存不覆盖。",
+      "软预算（只告警、不阻断）：① 单轮建议最多新增 24 张卡，其中结论卡（addConclusion 或旧调用名 role: spine）建议最多 12 张；② 任意单卡正文建议最多 800 字，蓝图（display: \"frameless-media\" 且正文带 <svg>）豁免这条、改受 20000 字符安全上限约束（超限仍整批硬拒）；③ 超出软预算照常落盘，只在返回结果 structuredContent.alerts 与文本末尾追加 { code: \"budget_cards\" | \"budget_conclusions\" | \"budget_chars\", severity: \"warn\", message } 软告警。",
+      "硬保护（服务端强制，不靠提示词）：① 已锁定（locked: true）的节点与问题卡（role: problem）受保护，机器人不得改写、移动或删除；② 写盘前校验 expectedMtimeMs，冲突直接拒，另存不覆盖；③ 路径防穿越、损坏 JSON 与权限 confirm 拦截仍硬拒。",
+      "规范语义角色固定 5 个：problem（问题卡）/ material（材料、证据、事实）/ claim（判断、假设、草稿、主干）/ decision（已确认取舍，带 cost 与 frontierStatus）/ action（下一步与验收动作）；文件夹代表不占角色，记 container: \"folder\"。旧角色名（anchor / fact / evidence / frameless-title / frameless-media / card / draft / spine / stack）只在读入迁移层出现，写盘一律落规范名；无框形态收进 display（frameless-title / frameless-media）。",
       "支持操作：addCard（可用 anchorId + direction 自动算相对槽位，也可给 x/y）、addConclusion、addGroup、connect（带 semantic 与 strength，自动同步官方 label）、fold / unfold（只改 foldedGroupId 与 archiveTier，绝不删除节点 id）、lock / unlock、setPermission、decideFrontier（拍板后自动解锁前置已满足的受阻卡）、rejectBranch、proposeEdit、updateCard、moveNode（移动节点到新坐标）、layoutSpine（横向主干布局，可带问题卡与挂载材料）、layoutMindmap（思维导图分支布局）、resolveProposal、stack / unstack / addToStack / removeFromStack。",
       "程序化布局：layoutSpine 与 layoutMindmap 由服务端算好 8px 栅格坐标并保证零重叠，layoutSpine 还会在主干与材料最底边之下返回 understandingZoneY（个人理解自由区分隔线），只留空白区、不替人自动生成理解区成品卡。",
-      "牌堆（stack）：成员表至少 2 张非分组、非叠本身的节点；成叠只在 .meta.json 记 role: stack、stackTitle、collapsed、memberIds、fanLayout 与成员的 stackId / stackOrder / originPos，并在 .canvas 里落一张轻量代表卡；所有成员的原生 x / y / width / height 与 edges 自始至终一个字都不动。unstack 只删代表卡并清掉成员标记，拆完原位无损复原；addToStack / removeFromStack 同样只改元数据。四个操作都过锁卡与写入守卫：锁住的卡不得被强行合拢或拆散，step_intercept 下机器人只能排队。",
-      "人机边界：不带宿主凭证的调用一律按机器人处理，自报 actor: \"human\" 无效。机器人不能解锁、切权限档、拍板、否掉分支，也不能把「自己新建的节点」之外的卡上锁；提案的「印入」只能由人点。smart_guard 下改写或移动人类创建、人类改过（humanEdited: true）或没有 AI 来源标记的卡只写进 proposals 等人工点「印入」；AI 自己创建、未锁定且未经人类编辑过的草稿卡可直接修订与移动并记入成长日志；step_intercept 下新增、连线、折叠、展开与改写一律排进待确认队列，不直接落盘。",
-      "dryRun: true 时只试算不落盘：预算、权限、锁卡、mtime 全部照常校验，返回同一份 diff 供先看后提交，磁盘与成长日志一律不动。",
+      "文件夹（旧协议名 stack）：成员表至少 2 张非分组、非文件夹本身的节点；只写元数据 container: \"folder\"、stackTitle、collapsed、memberIds、fanLayout 与成员的 stackId / stackOrder / originPos，并在 .canvas 里落一张轻量代表卡；所有成员的原生 x / y / width / height 与 edges 自始至终一个字都不动。unstack 只删代表卡并清掉成员标记，拆完原位无损复原；addToStack / removeFromStack 同样只改元数据。四个操作都过锁卡与问题卡保护：问题卡不得收进文件夹，锁住的卡不得被强行合拢或拆散。",
+      "人机边界：不带宿主凭证的调用一律按机器人处理，自报 actor: \"human\" 无效。机器人不能解锁、切权限档、拍板、否掉分支，也不能把「自己新建的节点」之外的卡上锁；提案的「印入」只能由人点，机器人不得自批。权限只两档：auto（自动）下机器人可写非锁定、非问题卡（改动仍可撤销）；confirm（需确认）下改写或移动人类创建、人类改过（humanEdited: true）或没有 AI 来源标记的卡只写进 proposals 等人工点「印入」，旧版 allow: true 一律忽略；AI 自己创建、未锁定且未经人类编辑过的草稿卡可直接修订与移动并记入成长日志。",
+      "手绘标注（annotations）的唯一规范存储是 .canvas.meta.json 的 annotations 数组，.canvas 不写私有键；ops 不直接改写笔画，整张保存时沿用磁盘上的 annotations。",
+      "强类型写入（V03）：全部 21 种 op 由 ops-schema 做字段级校验，未知字段、缺必填字段、非法枚举与非法数值会直接返回 ops[i].字段：原因，整批拒绝、一个字都不写。",
+      "落点语义原语：addCard / addConclusion 可给 at: \"viewport-center\"（未显式给 x/y 时，把新卡中心放到实时视口中心并夹紧在可见区域，视口优先取 args.viewport，其次画布 meta 里保存的 viewport，都没有时回退世界中心 (0, 0)），也可给 near: \"<nodeId>\" + placement: right | left | below | auto（在目标节点旁留 32px 间距、落 8px 栅格；自动避让会与已有节点和同一批刚放下的新卡做 AABB 碰撞检测，auto 依次尝试 right → below → left → above，并优先落在视口可见范围内；near 找不到目标时返回 ops[i].near：找不到节点 xxx）。moveNode 同样支持 at / near（未给 x/y 时）。",
+      "dryRun: true 时只试算不落盘：软预算告警、权限、锁卡、mtime 全部照常核对，返回同一份 diff 供先看后提交，磁盘与成长日志一律不动。",
     ].join(""),
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
       expectedMtimeMs: z.number().optional().describe("上次读到的磁盘 mtime；与真实值不符则整批拒绝，防止覆盖别人刚改的内容"),
       actor: z.enum(["human", "ai"]).optional().describe("谁在写，默认 ai；只有带宿主凭证时 human 才被承认"),
       appToken: z.string().optional().describe(APP_TOKEN_DESC),
-      dryRun: z.boolean().optional().describe("只试算不落盘，默认 false；试算同样会拦预算、锁卡与 mtime 冲突"),
-      ops: z.array(z.record(z.any())).describe("操作数组，按顺序执行"),
+      dryRun: z.boolean().optional().describe("只试算不落盘，默认 false；试算同样会算软预算告警、锁卡与 mtime 冲突"),
+      viewport: z.record(z.any()).optional().describe("实时视口 { zoom, x, y, w, h }；at: \"viewport-center\" 与 search_canvas 的 viewport 范围共用。缺省时读画布 meta 里保存的 viewport"),
+      ops: z.array(z.record(z.any())).describe(`操作数组，按顺序执行。21 种强类型 op：${LAYOUT_OP_NAMES.join(" / ")}；未知字段与非法枚举会整批拒绝并返回字段级提示`),
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
@@ -3916,16 +4138,30 @@ server.registerTool(
       const data = await readCanvas(target);
       const actor = actorOf(args);
       const knownIds = new Set(data.canvas.nodes.map((node) => node.id));
-      const ops = Array.isArray(args && args.ops) ? args.ops : [];
-      if (!ops.length) throw new Error("ops 为空：至少要给一个操作");
-      if (actor !== "human") assertWithinBudget(ops, { meta: data.meta });
+      const rawOps = Array.isArray(args && args.ops) ? args.ops : [];
+      if (!rawOps.length) throw new Error("ops 为空：至少要给一个操作");
+      const validated = validateLayoutOps(rawOps);
+      if (!validated.ok) throw new Error(validated.errors.join("\n"));
+      const ops = validated.ops;
+      if (args && args.viewport != null && !normalizeViewport(args.viewport)) {
+        throw new Error("viewport：必须是合法的 { zoom, x, y, w, h }，且 zoom 必须大于 0");
+      }
+      const liveViewport = normalizeViewport(args && args.viewport);
+      const softAlerts = checkSoftBudget(ops, { meta: data.meta });
+      if (actor !== "human") assertBlueprintWithinLimit(ops, { meta: data.meta });
 
-      const diff = applyOps(data.canvas, data.meta, ops, actor);
-      const alerts = analyzeCanvas(data.canvas, {}, data.meta).snapshot.alerts.map((a) => a.code);
+      const diff = applyOps(data.canvas, data.meta, ops, actor, { viewport: liveViewport });
+      const detectiveAlerts = normalizeDetectiveAlerts(analyzeCanvas(data.canvas, {}, data.meta).snapshot.alerts);
+      const alerts = mergeAlerts(detectiveAlerts, softAlerts);
+      const alertCodes = alerts.map((a) => a.code);
 
       if (args && args.dryRun === true) {
+        const drySoftLines = softAlerts.map((a) => `软预算提醒（不阻断）：${a.message}`);
         return {
-          content: [textBlock(`试算完成（未写盘）：新增 ${diff.addedNodes.length} 个节点 · 改 ${diff.updatedNodes.length} 个 · 折起 ${diff.folded.length} 个 · 新提案 ${diff.proposals.length} 条 · 待确认 ${diff.pendingOps.length} 条。确认无误后再以 dryRun: false 提交。`)],
+          content: [textBlock([
+            `试算完成（未写盘）：新增 ${diff.addedNodes.length} 个节点 · 改 ${diff.updatedNodes.length} 个 · 折起 ${diff.folded.length} 个 · 新提案 ${diff.proposals.length} 条 · 待确认 ${diff.pendingOps.length} 条。确认无误后再以 dryRun: false 提交。`,
+            ...drySoftLines,
+          ].join("\n"))],
           structuredContent: {
             dryRun: true,
             saved: false,
@@ -3934,7 +4170,7 @@ server.registerTool(
             mtimeMs: data.mtimeMs,
             permissionMode: data.meta.permissionMode,
             diff,
-            budget: { ...HARD_BUDGET },
+            budget: softBudgetInfo(),
             alerts,
           },
         };
@@ -3964,7 +4200,7 @@ server.registerTool(
         growth: {
           action: `${actorLabelOf(actor)}·apply_layout_ops 批量编排`,
           changedNodes,
-          alerts,
+          alerts: alertCodes,
           at: new Date().toISOString(),
           note: `${summarizeOps(ops)}${notes.length ? `；${notes.join("；")}` : ""}`,
         },
@@ -4000,7 +4236,7 @@ server.registerTool(
         pendingOps: diff.pendingOps.length,
         selfRevised: diff.selfRevised.length,
         layouts: diff.layouts.length,
-        alerts,
+        alerts: alertCodes,
       });
       const lines = [
         `已写入 ${canvasPath}（${actorLabelOf(actor)}通道）：新增 ${diff.addedNodes.length} 个节点 · 改 ${diff.updatedNodes.length} 个 · 折起 ${diff.folded.length} 个 · 展开 ${diff.unfolded.length} 个 · 新连线 ${diff.addedEdges.length} 条`,
@@ -4015,6 +4251,7 @@ server.registerTool(
         diff.pendingOps.length ? `已排队 ${diff.pendingOps.length} 个操作，等人放行` : "",
         diff.selfRevised.length ? `机器人修订自建草稿 ${new Set(diff.selfRevised).size} 张（已记成长日志）` : "",
         diff.skipped.length ? `被拦下 ${diff.skipped.length} 个操作：${diff.skipped.map((s) => `第 ${s.index} 个（${s.reason}）`).join("；")}` : "",
+        ...softAlerts.map((a) => `软预算提醒（不阻断）：${a.message}`),
         `三文件：${result.files.canvas} · ${result.files.meta} · ${result.files.log}`,
       ].filter(Boolean);
       return {
@@ -4029,12 +4266,385 @@ server.registerTool(
           edgeCount: summary.edgeCount,
           files: result.files,
           diff,
-          budget: { ...HARD_BUDGET },
+          budget: softBudgetInfo(),
           pendingProposals: result.meta.proposals.length,
           pendingOps: result.meta.pendingOps.length,
           alerts,
         },
       };
+      });
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+// —— V03：只读搜索与受权限约束的扩展命名空间 ——
+
+const DANGEROUS_EXTENSION_KEYS = Object.freeze(["__proto__", "prototype", "constructor"]);
+
+function firstRawLineOf(node) {
+  const lines = String(node && node.text != null ? node.text : "").split(/\r?\n/);
+  const line = lines.find((item) => item.trim());
+  return String(line || "").trim();
+}
+
+function bodyTextOfNode(node) {
+  const parts = [];
+  if (node.type === "text") {
+    const lines = String(node.text ?? "").split(/\r?\n/);
+    const firstIndex = lines.findIndex((line) => line.trim());
+    if (firstIndex >= 0) parts.push(lines.slice(firstIndex + 1).join("\n"));
+  }
+  if (node.file) parts.push(String(node.file));
+  if (node.subpath) parts.push(String(node.subpath));
+  if (node.url) parts.push(String(node.url));
+  return parts.filter((item) => item && item.trim()).join("\n");
+}
+
+function displayTitleOfNode(node, entry) {
+  if (entry && typeof entry.title === "string" && entry.title.trim()) return entry.title.trim();
+  if (entry && typeof entry.stackTitle === "string" && entry.stackTitle.trim()) return entry.stackTitle.trim();
+  const first = firstLineOf(node);
+  if (first) return first;
+  if (node.label && String(node.label).trim()) return String(node.label).trim();
+  if (node.file) return path.basename(String(node.file));
+  if (node.url) return String(node.url);
+  return node.id;
+}
+
+function roleOfNode(node, entry) {
+  if (entry && entry.container === "folder") return "folder";
+  if (entry && typeof entry.role === "string" && entry.role) return entry.role;
+  return node.type === "group" ? "frame" : "claim";
+}
+
+function snippetForHit(node, entry, queryLower) {
+  const source = [
+    displayTitleOfNode(node, entry),
+    node.text != null ? String(node.text) : "",
+    node.file ? String(node.file) : "",
+    node.url ? String(node.url) : "",
+  ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  if (!source) return "";
+  const lower = source.toLowerCase();
+  const index = lower.indexOf(queryLower);
+  if (index < 0) return source.length > 96 ? `${source.slice(0, 96)}…` : source;
+  const start = Math.max(0, index - 28);
+  const end = Math.min(source.length, index + queryLower.length + 48);
+  return `${start > 0 ? "…" : ""}${source.slice(start, end)}${end < source.length ? "…" : ""}`;
+}
+
+function buildFolderMaps(canvas, meta) {
+  const folderByMember = new Map();
+  for (const node of canvas.nodes || []) {
+    if (!isStackEntry(meta, node.id)) continue;
+    const entry = meta.nodesMeta[node.id] || {};
+    const members = Array.isArray(entry.memberIds) ? entry.memberIds : [];
+    for (const memberId of members) {
+      if (typeof memberId === "string" && memberId) folderByMember.set(memberId, node.id);
+    }
+  }
+  const folderIdOf = (node) => {
+    const entry = meta.nodesMeta[node.id] || {};
+    if (typeof entry.stackId === "string" && entry.stackId) return entry.stackId;
+    if (folderByMember.has(node.id)) return folderByMember.get(node.id);
+    if (isStackEntry(meta, node.id)) return node.id;
+    return undefined;
+  };
+  return { folderIdOf };
+}
+
+function assertSafeExtensionKey(rawKey) {
+  if (typeof rawKey !== "string" || !rawKey.trim()) {
+    throw new Error("key：必须是非空字符串");
+  }
+  const key = rawKey.trim();
+  if (DANGEROUS_EXTENSION_KEYS.includes(key)) {
+    throw new Error(`key：不允许使用危险键名 ${key}（禁止 __proto__ / prototype / constructor）`);
+  }
+  return key;
+}
+
+function assertPlainJsonValue(value, label, seen) {
+  if (value === null) return;
+  const kind = typeof value;
+  if (kind === "string" || kind === "boolean") return;
+  if (kind === "number") {
+    if (!Number.isFinite(value)) throw new Error(`${label}：数字必须是有限值`);
+    return;
+  }
+  if (kind !== "object") {
+    throw new Error(`${label}：只能是纯 JSON 值（字符串 / 数字 / 布尔 / null / 数组 / 对象）`);
+  }
+  if (seen.has(value)) throw new Error(`${label}：不能包含循环引用`);
+  seen.add(value);
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertPlainJsonValue(item, `${label}[${index}]`, seen));
+    seen.delete(value);
+    return;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error(`${label}：只能是纯 JSON 对象`);
+  }
+  for (const key of Object.keys(value)) {
+    if (DANGEROUS_EXTENSION_KEYS.includes(key)) {
+      throw new Error(`${label}.${key}：不允许使用危险键名（禁止原型污染键）`);
+    }
+    assertPlainJsonValue(value[key], `${label}.${key}`, seen);
+  }
+  seen.delete(value);
+}
+
+function assertPlainJsonObject(value, label = "patch") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label}：必须是纯 JSON 对象（不能是 null 或数组）`);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error(`${label}：必须是纯 JSON 对象`);
+  }
+  assertPlainJsonValue(value, label, new Set());
+}
+
+server.registerTool(
+  "search_canvas",
+  {
+    title: "搜索画布节点",
+    description: [
+      "只读搜索画布：不写盘、不写日志、不做语义或向量检索。",
+      "按 query（去首尾空白、大小写不敏感、支持中文）匹配节点标题（meta.title / stackTitle / label / 正文首行）与正文（text / file / url），返回命中节点的 id / title / role / snippet / x / y / w / h / folderId? / locked / matchIn。",
+      "scope：canvas（默认，全画布）；folder（只搜指定 folderId 及其成员，不传 folderId 时搜所有文件夹内成员并标出所属 folderId）；viewport（只搜与当前视口世界矩形相交的节点，视口取 args.viewport，其次画布 meta 保存的 viewport，宿主服务转发时会自动合并实时视口）。",
+      "空 query 或无命中返回 { query, scope, total: 0, hits: [] }，不报错。",
+    ].join(""),
+    inputSchema: {
+      canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
+      query: z.string().describe("搜索词；去首尾空白后大小写不敏感，支持中文"),
+      scope: z.enum(["canvas", "folder", "viewport"]).optional().describe("搜索范围，默认 canvas"),
+      folderId: z.string().optional().describe("scope 为 folder 时可指定文件夹 id；不传则搜所有文件夹内成员"),
+      viewport: z.record(z.any()).optional().describe("视口 { zoom, x, y, w, h }；scope 为 viewport 时使用，缺省读画布 meta 保存的视口"),
+      limit: z.number().int().positive().optional().describe("最多返回多少条命中，默认 50"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  async (args) => {
+    try {
+      const target = await resolveCanvasPathReal(args && args.canvasPath);
+      const data = await readCanvas(target);
+      const scope = ["canvas", "folder", "viewport"].includes(args && args.scope) ? args.scope : "canvas";
+      const query = String(args && args.query != null ? args.query : "").trim();
+      const folderFilter = typeof (args && args.folderId) === "string" ? args.folderId.trim() : "";
+      const limit = Number.isInteger(args && args.limit) && args.limit > 0 ? Math.min(200, args.limit) : 50;
+      if (!query) {
+        return {
+          content: [textBlock("搜索词为空：没有命中。")],
+          structuredContent: { query: "", scope, total: 0, hits: [] },
+        };
+      }
+      const canvas = data.canvas;
+      const meta = data.meta;
+      const nodes = canvas.nodes || [];
+      const needle = query.toLowerCase();
+      const { folderIdOf } = buildFolderMaps(canvas, meta);
+
+      let eligible = nodes;
+      if (scope === "folder") {
+        if (folderFilter) {
+          eligible = nodes.filter((node) => node.id === folderFilter || folderIdOf(node) === folderFilter);
+        } else {
+          eligible = nodes.filter((node) => {
+            const fid = folderIdOf(node);
+            return Boolean(fid) && fid !== node.id;
+          });
+        }
+      } else if (scope === "viewport") {
+        const viewport = normalizeViewport(args && args.viewport) || normalizeViewport(meta.viewport);
+        const rect = viewportWorldRect(viewport);
+        if (!rect) {
+          eligible = [];
+        } else {
+          eligible = nodes.filter((node) => (
+            node.x < rect.right
+            && node.x + node.width > rect.left
+            && node.y < rect.bottom
+            && node.y + node.height > rect.top
+          ));
+        }
+      }
+
+      const hits = [];
+      for (const node of eligible) {
+        const entry = meta.nodesMeta[node.id] || {};
+        const titleParts = [entry.title, entry.stackTitle, node.label, firstRawLineOf(node)]
+          .filter((item) => typeof item === "string" && item.trim());
+        const titleHit = titleParts.join("\n").toLowerCase().includes(needle);
+        const bodyHit = bodyTextOfNode(node).toLowerCase().includes(needle);
+        if (!titleHit && !bodyHit) continue;
+        const hit = {
+          id: node.id,
+          title: displayTitleOfNode(node, entry),
+          role: roleOfNode(node, entry),
+          snippet: snippetForHit(node, entry, needle),
+          x: node.x,
+          y: node.y,
+          w: node.width,
+          h: node.height,
+          locked: entry.locked === true,
+          matchIn: titleHit && bodyHit ? "both" : (titleHit ? "title" : "body"),
+        };
+        const fid = folderIdOf(node);
+        if (fid && (fid !== node.id || (scope === "folder" && folderFilter === node.id))) {
+          hit.folderId = fid;
+        }
+        hits.push(hit);
+      }
+
+      const total = hits.length;
+      const limited = hits.slice(0, limit);
+      const lines = total
+        ? [
+          `搜索「${query}」：${total} 条命中（范围 ${scope}${folderFilter ? `，文件夹 ${folderFilter}` : ""}）`,
+          ...limited.slice(0, 8).map((hit) => `- [${hit.matchIn}] ${hit.id}｜${hit.title}（${hit.x}, ${hit.y}, ${hit.w}×${hit.h}${hit.folderId ? `，文件夹 ${hit.folderId}` : ""}）`),
+        ]
+        : [`搜索「${query}」：没有命中（范围 ${scope}${folderFilter ? `，文件夹 ${folderFilter}` : ""}）`];
+      return {
+        content: [textBlock(lines.join("\n"))],
+        structuredContent: { query, scope, total, hits: limited },
+      };
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+server.registerTool(
+  "extension_read",
+  {
+    title: "读取画布扩展数据",
+    description: "只读读取 .canvas.meta.json 的 extensions[key]；key 必须是非空字符串且不能是 __proto__ / prototype / constructor。不存在返回 { key, exists: false, data: null }。",
+    inputSchema: {
+      canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
+      key: z.string().describe("扩展命名空间下的键名；不能是原型污染危险键"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  async (args) => {
+    try {
+      const target = await resolveCanvasPathReal(args && args.canvasPath);
+      const key = assertSafeExtensionKey(args && args.key);
+      const data = await readCanvas(target);
+      const extensions = data.meta && data.meta.extensions && typeof data.meta.extensions === "object" && !Array.isArray(data.meta.extensions)
+        ? data.meta.extensions
+        : {};
+      const exists = Object.prototype.hasOwnProperty.call(extensions, key);
+      const value = exists ? extensions[key] : null;
+      return {
+        content: [textBlock(exists ? `扩展 ${key}：已存在。` : `扩展 ${key}：不存在。`)],
+        structuredContent: { key, exists, data: exists ? value : null },
+      };
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+server.registerTool(
+  "extension_write",
+  {
+    title: "写入画布扩展数据",
+    description: [
+      "写入 .canvas.meta.json 的 extensions[key]，只改这一个扩展键，不碰其他扩展键，也不往 .canvas 写任何私有字段。",
+      "权限：人类带宿主凭证（appToken）在 auto / confirm 两档都可写；机器人在 auto 档可写，在 confirm（需确认）档会被明确拦截并保持原文件不动。",
+      "merge：shallow（默认）把 patch 与现有对象做顶层合并；replace 直接替换该扩展键。patch 必须是纯 JSON 对象（非 null、非数组），且 key 与 patch 内都禁止 __proto__ / prototype / constructor。",
+      "remove：设为 true 时只删除该扩展键（不要求 patch）；删掉最后一个扩展键后 extensions 字段一并省去，画布回到未加载扩展的普通状态。",
+      "expectedMtimeMs 与真实画布 mtime 不符时拒绝写入，一个字都不写。",
+    ].join(""),
+    inputSchema: {
+      canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
+      key: z.string().describe("扩展命名空间下的键名；不能是原型污染危险键"),
+      patch: z.any().describe("要写入的纯 JSON 对象（不能是 null 或数组）；remove 为 true 时可省略"),
+      merge: z.string().optional().describe("合并方式：shallow（默认）或 replace"),
+      remove: z.boolean().optional().describe("设为 true 时删除该扩展键（清空扩展，不删任何用户卡片）"),
+      expectedMtimeMs: z.number().optional().describe("上次读到的画布 mtime；不符则拒绝写入"),
+      appToken: z.string().optional().describe(APP_TOKEN_DESC),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  async (args) => {
+    try {
+      const target = await resolveCanvasPathReal(args && args.canvasPath);
+      const key = assertSafeExtensionKey(args && args.key);
+      const merge = args && args.merge != null ? String(args.merge) : "shallow";
+      if (merge !== "shallow" && merge !== "replace") {
+        throw new Error("merge：只能是 shallow / replace");
+      }
+      const remove = Boolean(args && args.remove === true);
+      let patchClone = null;
+      if (!remove) {
+        const patch = args ? args.patch : undefined;
+        assertPlainJsonObject(patch, "patch");
+        patchClone = JSON.parse(JSON.stringify(patch));
+      }
+      const actor = hasHostToken(args) ? "human" : "ai";
+      return await withFileLock(target, async () => {
+        const data = await readCanvas(target);
+        if (!data.exists) {
+          throw new Error(`画布还不存在，无法写入扩展：${relOf(target)}`);
+        }
+        const expected = args && args.expectedMtimeMs;
+        if (typeof expected === "number" && Number.isFinite(expected) && Math.abs(data.mtimeMs - expected) > 2) {
+          throw new Error(`画布已被外部改动（磁盘 mtime ${data.mtimeMs}，你提交的 expectedMtimeMs ${expected}），扩展写入被拒绝，一个字都没写。`);
+        }
+        const mode = normalizePermissionMode(data.meta.permissionMode);
+        if (actor !== "human" && mode === "confirm") {
+          throw new Error(`extension_write：「需确认」档下机器人不能直接写入扩展数据（${key}）。请由本人带宿主凭证写入，或由本人把画布切到「自动」档。`);
+        }
+        const prevExtensions = data.meta.extensions && typeof data.meta.extensions === "object" && !Array.isArray(data.meta.extensions)
+          ? data.meta.extensions
+          : {};
+        const prevValue = Object.prototype.hasOwnProperty.call(prevExtensions, key) ? prevExtensions[key] : undefined;
+        let nextValue = null;
+        if (!remove) {
+          if (merge === "shallow" && prevValue && typeof prevValue === "object" && !Array.isArray(prevValue)) {
+            nextValue = { ...prevValue, ...patchClone };
+          } else {
+            nextValue = patchClone;
+          }
+        }
+        const nextExtensions = {};
+        for (const [extKey, extValue] of Object.entries(prevExtensions)) {
+          if (DANGEROUS_EXTENSION_KEYS.includes(extKey)) continue;
+          nextExtensions[extKey] = extValue;
+        }
+        if (remove) delete nextExtensions[key];
+        else nextExtensions[key] = nextValue;
+        const nextMeta = { ...data.meta, extensions: nextExtensions };
+        if (remove && !Object.keys(nextExtensions).length) delete nextMeta.extensions;
+        const cleanMeta = reconcileMeta(data.canvas, nextMeta);
+        await writeFileAtomic(`${target}.meta.json`, `${JSON.stringify(cleanMeta, null, 2)}\n`);
+        const statAfter = await statSafe(target);
+        const savedData = remove
+          ? null
+          : (cleanMeta.extensions && Object.prototype.hasOwnProperty.call(cleanMeta.extensions, key)
+            ? cleanMeta.extensions[key]
+            : nextValue);
+        return {
+          content: [textBlock(remove
+            ? `已清除扩展 ${key}（删除该键）；其他扩展键与全部用户卡片原样保留。`
+            : `已写入扩展 ${key}（${merge}）到 ${relOf(target)} 的 .meta.json；其他扩展键原样保留。`)],
+          structuredContent: {
+            saved: true,
+            removed: remove,
+            conflict: false,
+            canvasPath: relOf(target),
+            mtimeMs: statAfter ? statAfter.mtimeMs : data.mtimeMs,
+            key,
+            exists: !remove,
+            data: savedData,
+            merge: remove ? "remove" : merge,
+          },
+        };
       });
     } catch (err) {
       return fail(err.message || String(err));

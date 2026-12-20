@@ -4,7 +4,7 @@
  * 不写盘、不改数据，日志由服务端另行追加。
  *
  * 分区口径：只有画布在 meta.json 里显式写了 zoneMap 时，才统计左右区偏斜；
- * 自由画布只跑通用结构指标（孤立卡、单卡超长、待拍板堆积、半折过浅）。
+ * 自由画布只跑通用结构指标（孤立卡、单卡超长、待拍板堆积、收拢过浅）。
  */
 
 import { hashText, centerInside, normalizeZoneMap } from "./canvas-store.js";
@@ -180,9 +180,9 @@ export function analyzeCanvas(canvasObj, prevHashesMap, metaObj) {
     const foldedRatio = total > 0 ? foldedCount / total : 0;
     if (total > 15 && foldedRatio < 0.3) {
       alerts.push({
-        code: "A6_抽屉过浅",
+        code: "A6_收拢过浅",
         title: "草稿卡都还摊在主视野",
-        detail: `画布已有 ${total} 张卡，侧车里记成半折的只有 ${foldedCount} 张（占 ${Math.round(foldedRatio * 100)}%）。`,
+        detail: `画布已有 ${total} 张卡，记成折叠收拢的只有 ${foldedCount} 张（占 ${Math.round(foldedRatio * 100)}%）。`,
         nodeIds: cards.filter((n) => metaOf(n.id)?.archiveTier !== "half").map((n) => n.id).slice(0, 12),
       });
     }
@@ -247,7 +247,7 @@ function buildQuestions(alerts, cards) {
     } else if (alert.code === "A5_前沿堆积") {
       const sample = alert.nodeIds.map((id) => byId.get(id)).find((n) => n && n.type === "text");
       push(alert, `当前有 ${alert.nodeIds.length} 张前沿卡同时待定。原文「${clip(sample?.text || "", 40)}」——先拍哪一张，下游才动得了？`, alert.nodeIds);
-    } else if (alert.code === "A6_抽屉过浅") {
+    } else if (alert.code === "A6_收拢过浅") {
       const sample = alert.nodeIds.map((id) => byId.get(id)).find((n) => n && n.type === "text");
       push(alert, `画布上的卡已经不少，大半还摊在主视野。原文「${clip(sample?.text || "", 40)}」——哪几张更像早先试过的岔路？`, alert.nodeIds);
     }

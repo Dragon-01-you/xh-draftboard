@@ -21,14 +21,14 @@
 An infinite thinking canvas stored in a plain local folder, usable both alongside any MCP-capable AI agent (Antigravity, Claude Code, Cursor, …) and directly in a browser via `npm run standalone`.
 
 - **Open files**: standard JSON Canvas 1.0 `.canvas` files (Obsidian opens them natively). Locks, proposals, freehand annotations, and folder state live in a sibling `.canvas.meta.json`.
-- **Bounded AI writes**: `server.mjs` is the single writer — three permission modes (`open` / `smart_guard` / `step_intercept`), node locking, pre-write diff approval, per-file mutex locking, `mtimeMs` conflict refusal, and `fs.realpath` symlink/junction boundary checks.
+- **Bounded AI writes**: `server.mjs` is the single writer (stdio + loopback `127.0.0.1:8787/mcp` with Bearer token, stripping external `appToken`) — two permission modes (`auto` / `confirm`), node & `problem` card protection, pre-write diff approval, per-file mutex locking, `mtimeMs` conflict refusal, and `fs.realpath` symlink/junction boundary checks.
 - **Teaching method lives in cards**: `DEFAULT-AGENT-PLAYBOOK.md` is a thin harness; `skills/*.card.md` are replaceable knowledge cards with a `trigger` and `"## 我的理解"` (personal understanding). Swap cards, not code.
 
 ### Questions it answers
 
 | # | Question | Answer |
 |:---:|---|---|
-| 1 | Can a local AI edit my canvas directly? | Yes, through three permission modes, node locking, and pre-write approval (`mcp-canvas-app/server.mjs`) |
+| 1 | Can a local AI edit my canvas directly? | Yes, through two permission modes (`auto` / `confirm`), node & `problem` protection, and pre-write approval (`mcp-canvas-app/server.mjs`) |
 | 2 | Where is my data, and am I locked in? | Plain `.canvas` files in a local folder — open them in Obsidian any time; copying the folder copies everything |
 | 3 | Do I have to change code to change the teaching method? | No. Edit `skills/*.card.md` knowledge cards |
 | 4 | Does it only work inside Antigravity? | No. Any MCP host can connect, and `npm run standalone` launches a full read/write local browser workbench |
@@ -66,7 +66,7 @@ Real screenshots from `test-vault/05-工程思维写作.canvas` and the mixed te
 ### Three steps
 
 ```bash
-# 1. Install dependencies and run all 99 smoke assertions
+# 1. Install dependencies and run all 142 smoke assertions
 cd mcp-canvas-app
 npm ci
 npm test
@@ -77,7 +77,7 @@ npm run standalone
 # 2B. Or run the local stdio MCP server for an AI host
 node server.mjs --root ../test-vault
 
-# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 987.3 KiB, zero external links)
+# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1107.9 KiB / gzip 315.6 KiB, zero external links)
 npm run build
 ```
 
@@ -123,8 +123,8 @@ flowchart LR
 | `standalone-server.mjs` | Local HTTP bridge reusing `server.mjs` single-writer safety |
 | React 18 + `@xyflow/react` | Infinite canvas, nodes, edges, semantic zoom, multi-select |
 | `SailingTocEngine` (zero external deps) | Native Euler-spring physics + SVG ship/route guide |
-| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 987.3 KiB) |
-| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 99 assertions running in temp directories |
+| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1107.9 KiB / gzip 315.6 KiB) |
+| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 142 assertions running in temp directories |
 
 ## Comparison
 
@@ -132,7 +132,7 @@ flowchart LR
 |---|:---:|:---:|:---:|:---:|
 | Local folder / open format | ✅ JSON Canvas 1.0 | ✅ | ❌ cloud | ❌ cloud |
 | AI reads/writes the same canvas via MCP | ✅ | ❌ no official API | ⚠️ cloud AI | ⚠️ AI, no write permission |
-| AI write approval / node locking | ✅ three modes | ❌ | ❌ | ❌ |
+| AI write approval / node locking | ✅ two modes (`auto` / `confirm`) | ❌ | ❌ | ❌ |
 | Replaceable knowledge cards | ✅ | ❌ | ❌ | ❌ |
 | Real-time collaboration | ❌ | ❌ | ⚠️ | ✅ |
 | Mobile / cloud sync | ❌ | ⚠️ | ✅ | ✅ |
@@ -140,7 +140,7 @@ flowchart LR
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (99 assertions, isolated in temporary directories).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (142 assertions, isolated in temporary directories).
 
 ## Docs
 

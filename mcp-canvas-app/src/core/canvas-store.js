@@ -4,6 +4,8 @@
  * 纯数据模块，Node 与浏览器共用，不碰 DOM 与文件系统。
  */
 
+import { isWheelColor } from "./color-wheel.js";
+
 /** 官方节点键（JSON Canvas 1.0）。 */
 export const STANDARD_NODE_KEYS = Object.freeze([
   "id", "type", "x", "y", "width", "height",
@@ -19,22 +21,64 @@ export const STANDARD_EDGE_KEYS = Object.freeze([
 export const NODE_TYPES = Object.freeze(["text", "file", "link", "group"]);
 export const SIDES = Object.freeze(["top", "right", "bottom", "left"]);
 export const ENDS = Object.freeze(["none", "arrow"]);
-export const ROLES = Object.freeze([
-  "card", "frameless-title", "frameless-media",
-  "anchor", "decision", "fact", "evidence", "spine", "draft", "stack", "problem",
-]);
+/** 规范语义角色（5 个，每个都有可观察行为）：问题卡 / 材料 / 判断 / 决策 / 行动。 */
+export const ROLES = Object.freeze(["problem", "material", "claim", "decision", "action"]);
+
+/** 容器标记：文件夹（旧 stack 代表）从语义角色中剥离，单独记在 container 字段。 */
+export const CONTAINER_KINDS = Object.freeze(["folder"]);
+
+/** 无框视觉形态：从旧角色收进 display 字段，保住纯排版样式。 */
+export const DISPLAY_FORMS = Object.freeze(["frameless-title", "frameless-media"]);
+
+/** 旧角色 → 规范角色映射表（读入迁移与兼容测试共用）。 */
+export const LEGACY_ROLE_MAP = Object.freeze({
+  anchor: "problem",
+  fact: "material",
+  evidence: "material",
+  "frameless-media": "material",
+  card: "claim",
+  draft: "claim",
+  spine: "claim",
+  "frameless-title": "claim",
+});
+
+/**
+ * 旧角色迁移（纯函数）：
+ * - 旧 stack → container: "folder"（语义角色省去）
+ * - frameless-title → role: "claim" + display: "frameless-title"
+ * - frameless-media → role: "material" + display: "frameless-media"
+ * - 其余旧名 → 5 个规范角色之一；未知或空值归 claim
+ */
+export function migrateRole(rawRole) {
+  const value = typeof rawRole === "string" ? rawRole.trim() : "";
+  if (value === "stack") return { container: "folder" };
+  if (value === "frameless-title") return { role: "claim", display: "frameless-title" };
+  if (value === "frameless-media") return { role: "material", display: "frameless-media" };
+  if (ROLES.includes(value)) return { role: value };
+  const mapped = LEGACY_ROLE_MAP[value];
+  return { role: mapped || "claim" };
+}
+
 export const ROUTES = Object.freeze(["ortho", "curve"]);
 
 /** 牌堆摊开时的两档排布：网格铺开 / 单列顺排。 */
 export const STACK_FAN_LAYOUTS = Object.freeze(["grid", "list"]);
 
-/** 三档写入权限：完全开放 / 智能保护（改旧卡须审批）/ 逐步拦截（每步先确认）。 */
-export const PERMISSION_MODES = Object.freeze(["open", "smart_guard", "step_intercept"]);
+/** 两档写入权限：自动（机器人可直接写非锁定、非问题卡）/ 需确认（人类卡改动先进提案）。 */
+export const PERMISSION_MODES = Object.freeze(["auto", "confirm"]);
+
+/** 旧权限名读入迁移：open → auto；smart_guard / step_intercept → confirm；缺省或非法 → confirm。 */
+export function normalizePermissionMode(raw) {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (value === "auto" || value === "open") return "auto";
+  if (value === "confirm" || value === "smart_guard" || value === "step_intercept") return "confirm";
+  return "confirm";
+}
 
 /** 前沿决策四态：已拍板锁定 / 当前待定 / 前置未满足受阻 / 已否决。 */
 export const FRONTIER_STATUSES = Object.freeze(["locked", "frontier", "blocked", "rejected"]);
 
-/** 折叠强度：展开在主视野 / 半折收进抽屉。 */
+/** 折叠强度：新数据用 open；旧画布里的 half 只读兼容。 */
 export const ARCHIVE_TIERS = Object.freeze(["open", "half"]);
 
 /** 分区映射允许的取值：只在画布自己声明时才有意义，绝不默认套用。 */
@@ -138,11 +182,11 @@ export function cleanStandardCanvas(canvasObj) {
   return { nodes, edges };
 }
 
-/** 空的扩展元数据结构（版本 2）。pendingOps 是「逐步拦截」档下的待确认队列。 */
+/** 空的扩展元数据结构（版本 2）。默认「需确认」档；pendingOps 仅保留旧文件里的历史队列。 */
 export function createEmptyMeta() {
   return {
     version: META_VERSION,
-    permissionMode: "smart_guard",
+    permissionMode: "confirm",
     nodesMeta: {},
     edgesMeta: {},
     proposals: [],
@@ -193,6 +237,28 @@ function normalizeOriginPos(raw) {
   return out;
 }
 
+/** 新建文件夹的默认标题：就地改名留空时也回落到这里。 */
+export const DEFAULT_FOLDER_TITLE = "新建文件夹";
+
+/**
+ * 分组快照：分组框一键收成文件夹时记下的原分组结构，用来双向还原。
+ * 只认 id 与四个有限数字（宽高必须为正），label / color 可缺省。
+ */
+function normalizeOriginGroup(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const id = str(raw.id).trim();
+  if (!id) return null;
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  const out = { id, label: str(raw.label), x, y, width, height };
+  const color = str(raw.color).trim();
+  if (color) out.color = color;
+  return out;
+}
+
 /** 牌堆标题：单行、去首尾空白、最长 40 字，空值回退空串。 */
 export function stackTitleOf(raw) {
   return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
@@ -210,7 +276,7 @@ export function cardTitleOf(raw) {
 export function isStackEntry(meta, id) {
   if (!id) return false;
   const entry = meta && meta.nodesMeta ? meta.nodesMeta[id] : null;
-  return Boolean(entry && entry.role === "stack");
+  return Boolean(entry && (entry.container === "folder" || entry.role === "stack"));
 }
 
 /**
@@ -260,7 +326,7 @@ function normalizeProposal(raw, nodeIds, usedIds) {
 }
 
 /**
- * 单条待确认操作：逐步拦截档下机器人发起的改动先停在这里，等人放行。
+ * 单条待确认操作：旧协议遗留的待确认队列条目，新版只读兼容、不再新增。
  * 只保留动作名、摘要与原始载荷，不预先修改画布。
  */
 function normalizePendingOp(raw, usedIds) {
@@ -283,10 +349,19 @@ function normalizePendingOp(raw, usedIds) {
 
 function nodeMetaEntry(node, raw, idSet) {
   const entry = {};
-  // 分组框不带视觉角色，只有明确声明时才记，避免元数据里堆无用字段。
-  if (node.type !== "group" || ROLES.includes(raw.role)) {
-    entry.role = ROLES.includes(raw.role) ? raw.role : "card";
+  const migrated = migrateRole(raw.role);
+  const isFolder = migrated.container === "folder" || raw.container === "folder";
+  if (isFolder) {
+    // 文件夹是容器不是语义角色：role 省去，容器标记独立记在 container。
+    entry.container = "folder";
+  } else if (node.type !== "group" || (typeof raw.role === "string" && raw.role.trim())) {
+    entry.role = migrated.role || "claim";
   }
+  // 无框形态从旧角色收进 display，样式与蓝图判定改认 display，角色本身不受影响。
+  const display = DISPLAY_FORMS.includes(raw.display)
+    ? raw.display
+    : (DISPLAY_FORMS.includes(raw.role) ? migrated.display : "");
+  if (display && !isFolder) entry.display = display;
   // 标题独立于正文：.canvas 仍是一段纯正文，单行标题只在侧车里记一笔。
   const title = cardTitleOf(raw.title);
   if (title) entry.title = title;
@@ -314,18 +389,27 @@ function nodeMetaEntry(node, raw, idSet) {
   if (typeof raw.heightLocked === "boolean") entry.heightLocked = raw.heightLocked;
   if (str(raw.verifiedAt)) entry.verifiedAt = str(raw.verifiedAt);
   if (typeof raw.stale === "boolean") entry.stale = raw.stale;
-  // —— 牌堆白名单：代表自己记标题与成员表，成员只记归属与归位参照 ——
-  if (raw.role === "stack") {
+  // —— 文件夹白名单：代表自己记标题与成员表，成员只记归属与归位参照 ——
+  if (isFolder) {
     const title = stackTitleOf(raw.stackTitle);
     if (title) entry.stackTitle = title;
-    // 收起是牌堆的默认姿态：只有明确写 false 才当摊开。
+    // 收起是文件夹的默认姿态：只有明确写 false 才当摊开。
     entry.collapsed = raw.collapsed !== false;
     entry.memberIds = Array.isArray(raw.memberIds)
       ? [...new Set(raw.memberIds.filter((id) => typeof id === "string" && idSet.has(id)))]
       : [];
     entry.fanLayout = STACK_FAN_LAYOUTS.includes(raw.fanLayout) ? raw.fanLayout : "grid";
-    // 分组一键收成的文件夹记一枚来源标记，方便界面辨认；普通成叠不写。
-    if (raw.packedFromGroup === true) entry.packedFromGroup = true;
+    // 分组一键收成的文件夹记一枚来源标记 + 原分组快照，方便双向还原；普通成叠不写。
+    if (raw.packedFromGroup === true) {
+      entry.packedFromGroup = true;
+      const originGroup = normalizeOriginGroup(raw.originGroup);
+      if (originGroup) entry.originGroup = originGroup;
+    }
+    // 用户主动新建 / 清空 / 全部弹出的空文件夹：0 成员也长期留在盘上，不被自净误删。
+    if (raw.explicitEmpty === true) entry.explicitEmpty = true;
+    // V14：文件夹 18 色调色同步在 meta.color（与代表节点官方 color 字段同值），只认白名单色值。
+    const folderColor = str(raw.color).trim();
+    if (folderColor && isWheelColor(folderColor)) entry.color = folderColor;
   }
   if (typeof raw.stackId === "string" && raw.stackId && idSet.has(raw.stackId)) {
     entry.stackId = raw.stackId;
@@ -358,14 +442,15 @@ export function pruneStackMeta(nodesMeta) {
     changed = false;
     for (const [id, entry] of Object.entries(nodesMeta)) {
       if (!entry || typeof entry !== "object") continue;
-      if (entry.role === "stack") {
+      if (isStackEntry({ nodesMeta }, id)) {
         const members = (Array.isArray(entry.memberIds) ? entry.memberIds : [])
           .filter((memberId) => memberId !== id && nodesMeta[memberId]);
         if (members.length !== (entry.memberIds || []).length) {
           entry.memberIds = members;
           changed = true;
         }
-        if (!members.length) {
+        if (!members.length && entry.explicitEmpty !== true) {
+          // 只清理旧版「无成员且非用户空建」的孤立代表卡；显式空夹 0 成员也保留。
           delete nodesMeta[id];
           changed = true;
         }
@@ -398,7 +483,11 @@ export function pruneGhostStackNodes(canvasObj, rawMetaObj, cleanMetaObj) {
     : {};
   const ghostIds = new Set(
     nodes
-      .filter((node) => rawNodes[node.id] && rawNodes[node.id].role === "stack" && !cleanNodes[node.id])
+      .filter((node) => {
+        const rawEntry = rawNodes[node.id];
+        const isFolder = rawEntry && (rawEntry.container === "folder" || rawEntry.role === "stack");
+        return isFolder && !cleanNodes[node.id];
+      })
       .map((node) => node.id),
   );
   if (!ghostIds.size) return { nodes, edges, removedIds: [] };
@@ -407,6 +496,69 @@ export function pruneGhostStackNodes(canvasObj, rawMetaObj, cleanMetaObj) {
     edges: edges.filter((edge) => !ghostIds.has(edge.fromNode) && !ghostIds.has(edge.toNode)),
     removedIds: [...ghostIds],
   };
+}
+
+/**
+ * 校对扩展元数据：清掉已不在画布内的孤立节点/连线 ID，补全默认结构。
+ * 版本 1 的老文件读进来后原样接住旧字段，再补成版本 2，不丢任何人的手写状态。
+ * 每次加载与保存前都跑一次，保证样式与内容始终对齐。
+ */
+/**
+ * 视口归一：只收 { zoom, x, y, w, h } 五个有限数，zoom 必须大于 0。
+ * 旧数据只有 { x, y, zoom } 时照样接住，w / h 缺省补 0；不合法返回 null，不写脏字段。
+ */
+export function normalizeViewport(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const zoom = Number(raw.zoom);
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  if (![zoom, x, y].every(Number.isFinite) || zoom <= 0) return null;
+  const w = Number(raw.w);
+  const h = Number(raw.h);
+  return {
+    zoom,
+    x,
+    y,
+    w: Number.isFinite(w) && w >= 0 ? w : 0,
+    h: Number.isFinite(h) && h >= 0 ? h : 0,
+  };
+}
+
+/** 选中节点 ID 列表归一：去空白、去重，只留字符串；不是数组返回 null。 */
+export function normalizeSelection(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function isPlainJsonObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * 顶层 extensions 命名空间：逐键保留值为纯 JSON 对象的扩展（如后续 L1 的 problem-harness）。
+ * 不按节点/连线 ID 清理，不认识的命名空间也原样带着；为空或非法时返回 null，不凭空写字段。
+ */
+export function normalizeExtensions(raw) {
+  if (!isPlainJsonObject(raw)) return null;
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key || !isPlainJsonObject(value)) continue;
+    try {
+      out[key] = JSON.parse(JSON.stringify(value));
+    } catch {
+      // 含循环引用等非纯 JSON 值的扩展单独跳过，不拖垮整张画布。
+    }
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /**
@@ -458,7 +610,7 @@ export function reconcileMeta(canvasObj, metaObj) {
       return next;
     });
 
-  const permissionMode = PERMISSION_MODES.includes(src.permissionMode) ? src.permissionMode : "smart_guard";
+  const permissionMode = normalizePermissionMode(src.permissionMode);
 
   const out = {
     version: META_VERSION,
@@ -475,6 +627,18 @@ export function reconcileMeta(canvasObj, metaObj) {
   // 分区映射是可选白名单：画布没自己声明，就不替它写进干净元数据。
   const zoneMap = normalizeZoneMap(src.zoneMap);
   if (zoneMap) out.zoneMap = zoneMap;
+  // 扩展命名空间原样保留（未知键也不按孤立节点误删），为空时不写。
+  const extensions = normalizeExtensions(src.extensions);
+  if (extensions) out.extensions = extensions;
+  // 视图态只存画布旁的 .canvas.meta.json，绝不写进 .canvas 官方键；
+  // 空视口与空选中不落字段，选中 ID 必须仍存在于当前画布。
+  const viewport = normalizeViewport(src.viewport);
+  if (viewport) out.viewport = viewport;
+  const selection = normalizeSelection(src.selection);
+  if (selection) {
+    const picked = selection.filter((id) => idSet.has(id));
+    if (picked.length) out.selection = picked;
+  }
   return out;
 }
 
@@ -497,7 +661,7 @@ function requireNode(canvasObj, id, action) {
   return node;
 }
 
-/** 成员校验：必须真实存在、不能是分组框、不能是问题卡、不能是另一叠的代表。 */
+/** 成员校验：必须真实存在、不能是分组框、不能是问题卡、不能是锁定卡、不能是另一叠的代表。 */
 function requirePlainMember(canvasObj, meta, id, action) {
   const node = requireNode(canvasObj, id, action);
   if (node.type === "group") {
@@ -505,7 +669,11 @@ function requirePlainMember(canvasObj, meta, id, action) {
   }
   const entry = meta && meta.nodesMeta ? meta.nodesMeta[node.id] : null;
   if (entry && entry.role === "problem") {
-    throw new StackOpError(`（${action}）问题卡是画布起点锚点，不能收进普通文件夹：${id}`);
+    throw new StackOpError(`（${action}）问题卡是画布起点（problem），受保护不能收进普通文件夹：${id}`);
+  }
+  // 锁定卡物理拒写：不论走成叠还是叠入，锁住的卡都不得被静默收进文件夹。
+  if (entry && entry.locked === true) {
+    throw new StackOpError(`（${action}）已锁定的卡片不能收进文件夹，请先解锁：${id}`);
   }
   if (isStackEntry(meta, node.id)) {
     throw new StackOpError(`（${action}）牌堆不能再套进另一个牌堆：${id}`);
@@ -579,7 +747,7 @@ export function planStack(canvasObj, metaObj, options = {}) {
   });
   const nodesMeta = {};
   nodesMeta[stackId] = {
-    role: "stack",
+    container: "folder",
     stackTitle: title,
     collapsed: options.collapsed !== false,
     memberIds,
@@ -608,6 +776,9 @@ export function planAddToStack(canvasObj, metaObj, options = {}) {
   const stackId = str(options.stackId).trim();
   if (!isStackEntry({ nodesMeta }, stackId)) {
     throw new StackOpError(`（addToStack）这不是一个牌堆：${stackId || "空"}`);
+  }
+  if (nodesMeta[stackId].locked === true) {
+    throw new StackOpError(`（addToStack）这个文件夹已锁定，请先解锁：${stackId}`);
   }
   const nodeId = str(options.nodeId).trim();
   const node = requirePlainMember(canvas, meta, nodeId, "addToStack");
@@ -667,15 +838,20 @@ export function planRemoveFromStack(canvasObj, metaObj, options = {}) {
   const nextMeta = { ...nodesMeta };
   if (remaining.length) {
     nextMeta[stackId] = { ...stackEntry, memberIds: remaining };
+  } else if (stackEntry.explicitEmpty === true) {
+    // 用户亲手建 / 清空过的显式空文件夹：最后一张拖出后空夹仍然留着，计数归 0。
+    nextMeta[stackId] = { ...stackEntry, memberIds: [], explicitEmpty: true };
   } else {
-    // 最后一个成员移出后空文件夹不留在画布上：代表卡与元数据一并退场。
+    // 普通成叠最后一个成员移出后空文件夹不留在画布上：代表卡与元数据一并退场。
     delete nextMeta[stackId];
   }
   nextMeta[nodeId] = withCleanStackId(nodesMeta[nodeId]);
   const out = { stackId, memberIds: remaining, nodesMeta: nextMeta };
   const dropPos = normalizeDropPos(options.dropPos);
   if (dropPos) out.dropPos = dropPos;
-  if (!remaining.length && getNode(canvas, stackId)) out.removedNodeIds = [stackId];
+  if (!remaining.length && stackEntry.explicitEmpty !== true && getNode(canvas, stackId)) {
+    out.removedNodeIds = [stackId];
+  }
   return out;
 }
 
@@ -761,7 +937,7 @@ export function planPackGroupToFolder(canvasObj, metaObj, options = {}) {
     if (node.type === "group") return false;
     if (!centerInside(node, groupNode)) return false;
     const entry = sourceMeta[node.id] || {};
-    if (entry.role === "stack" || isStackEntry({ nodesMeta: sourceMeta }, node.id)) return false;
+    if (isStackEntry({ nodesMeta: sourceMeta }, node.id)) return false;
     if (entry.stackId) return false;
     if (entry.role === "problem") return false;
     if (entry.locked === true) return false;
@@ -796,13 +972,23 @@ export function planPackGroupToFolder(canvasObj, metaObj, options = {}) {
     height,
     text: title,
   });
+  const originGroupSnapshot = {
+    id: groupId,
+    label: str(groupNode.label),
+    x: Number(groupNode.x),
+    y: Number(groupNode.y),
+    width: Number(groupNode.width),
+    height: Number(groupNode.height),
+  };
+  if (str(groupNode.color)) originGroupSnapshot.color = str(groupNode.color);
   nodesMeta[stackId] = {
-    role: "stack",
+    container: "folder",
     stackTitle: title,
     collapsed: options.collapsed !== false,
     memberIds: members.map((node) => node.id),
     fanLayout: STACK_FAN_LAYOUTS.includes(options.fanLayout) ? options.fanLayout : "grid",
     packedFromGroup: true,
+    originGroup: originGroupSnapshot,
   };
 
   const packedAnnotationIds = [];
@@ -833,33 +1019,257 @@ export function planPackGroupToFolder(canvasObj, metaObj, options = {}) {
   };
 }
 
+// —— 持久容器 · V05：新建空夹、就地改名、三动作分离与分组可逆 ——
+
+/** 文件夹动作共用的成员清单：保留声明顺序、去重、只认画布里真实存在的节点。 */
+function folderMembersOf(canvasObj, stackEntry, stackId) {
+  const listed = Array.isArray(stackEntry.memberIds) ? stackEntry.memberIds : [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of listed) {
+    const id = str(raw).trim();
+    if (!id || id === stackId || seen.has(id)) continue;
+    const node = getNode(canvasObj, id);
+    if (!node) continue;
+    seen.add(id);
+    out.push(node);
+  }
+  return out;
+}
+
+/** 成员归位清单：回 originPos（没有记过就用当前坐标兜底），供调用方原样套回节点。 */
+function memberHomeListOf(canvasObj, nodesMeta, stackEntry, stackId) {
+  return folderMembersOf(canvasObj, stackEntry, stackId).map((node) => {
+    const home = originPosOf(node, nodesMeta[node.id]);
+    return { id: node.id, x: home.x, y: home.y, width: home.width, height: home.height };
+  });
+}
+
+/** 文件夹被弹出 / 清空 / 删除 / 还原时，归属它的手绘笔画回画布可见（只清 stackId，点列与工具不动）。 */
+function releaseFolderAnnotations(meta, stackId) {
+  const sourceAnnotations = Array.isArray(meta.annotations) ? meta.annotations : [];
+  return sourceAnnotations.map((ann) => {
+    if (!ann || ann.stackId !== stackId) return ann;
+    const next = { ...ann };
+    delete next.stackId;
+    return next;
+  });
+}
+
+function requireFolder(canvasObj, metaObj, stackId, action) {
+  const canvas = { nodes: canvasObj?.nodes || [], edges: canvasObj?.edges || [] };
+  const meta = metaObj && typeof metaObj === "object" ? metaObj : { nodesMeta: {} };
+  const nodesMeta = meta.nodesMeta && typeof meta.nodesMeta === "object" ? meta.nodesMeta : {};
+  const id = str(stackId).trim();
+  if (!isStackEntry({ nodesMeta }, id)) {
+    throw new StackOpError(`（${action}）这不是一个文件夹：${id || "空"}`);
+  }
+  return { canvas, meta, nodesMeta, stackId: id, entry: nodesMeta[id] };
+}
+
+/**
+ * 新建文件夹计划：允许 0 成员空文件夹长期存在（explicitEmpty: true），只写官方 text 代表节点与元数据。
+ */
+export function planCreateFolder(canvasObj, metaObj, options = {}) {
+  const canvas = { nodes: canvasObj?.nodes || [], edges: canvasObj?.edges || [] };
+  const meta = metaObj && typeof metaObj === "object" ? metaObj : { nodesMeta: {} };
+  const sourceMeta = meta.nodesMeta && typeof meta.nodesMeta === "object" ? meta.nodesMeta : {};
+  const folderId = str(options.folderId).trim() || newId();
+  if (getNode(canvas, folderId) || sourceMeta[folderId]) {
+    throw new StackOpError(`（createFolder）这个文件夹 ID 已被占用：${folderId}`);
+  }
+  const title = stackTitleOf(options.title) || DEFAULT_FOLDER_TITLE;
+  const x = Number.isFinite(Number(options.x)) ? Number(options.x) : 120;
+  const y = Number.isFinite(Number(options.y)) ? Number(options.y) : 120;
+  const width = Math.max(280, Number(options.width) || 320);
+  const height = Math.max(176, Number(options.height) || 200);
+  const node = createTextNode({ id: folderId, x, y, width, height, text: title });
+  return {
+    stackId: folderId,
+    title,
+    node,
+    nodesMeta: {
+      ...sourceMeta,
+      [folderId]: {
+        container: "folder",
+        stackTitle: title,
+        collapsed: options.collapsed !== false,
+        memberIds: [],
+        fanLayout: "grid",
+        explicitEmpty: true,
+      },
+    },
+  };
+}
+
+/** 就地改名计划：写入 meta 的 stackTitle；空名自动回落「新建文件夹」，旧标题不影响回落值。 */
+export function planRenameStack(metaObj, options = {}) {
+  const meta = metaObj && typeof metaObj === "object" ? metaObj : { nodesMeta: {} };
+  const nodesMeta = meta.nodesMeta && typeof meta.nodesMeta === "object" ? meta.nodesMeta : {};
+  const stackId = str(options.stackId).trim();
+  if (!isStackEntry({ nodesMeta }, stackId)) {
+    throw new StackOpError(`（renameStack）这不是一个文件夹：${stackId || "空"}`);
+  }
+  const title = stackTitleOf(options.title) || DEFAULT_FOLDER_TITLE;
+  return {
+    stackId,
+    title,
+    nodesMeta: { ...nodesMeta, [stackId]: { ...nodesMeta[stackId], stackTitle: title } },
+  };
+}
+
+/**
+ * 动作一 · Eject All（全部弹出回原位）：
+ * 所有成员回到各自 originPos（精确落位，误差 <= 1px），清掉 stackId / stackOrder / originPos；
+ * 文件夹本体留作显式空夹（计数 0，不被自净误删）；归属笔画松绑回画布。一步可撤销。
+ */
+export function planEjectAll(canvasObj, metaObj, options = {}) {
+  const { canvas, meta, nodesMeta, stackId, entry } = requireFolder(canvasObj, metaObj, options.stackId, "ejectAll");
+  const members = memberHomeListOf(canvas, nodesMeta, entry, stackId);
+  const nextMeta = { ...nodesMeta };
+  for (const member of members) nextMeta[member.id] = withCleanStackId(nodesMeta[member.id]);
+  nextMeta[stackId] = { ...entry, collapsed: true, memberIds: [], explicitEmpty: true };
+  return {
+    stackId,
+    action: "ejectAll",
+    title: stackTitleOf(entry.stackTitle),
+    memberIds: members.map((member) => member.id),
+    members,
+    keptFolder: true,
+    removedNodeIds: [],
+    nodesMeta: nextMeta,
+    annotations: releaseFolderAnnotations(meta, stackId),
+  };
+}
+
+/**
+ * 动作二 · 清空文件夹：只移除成员归属关系，成员保持在各自当前画布坐标（不搬动），
+ * 文件夹本体作为空夹保留、计数归 0；一步可撤销。
+ */
+export function planClearFolder(canvasObj, metaObj, options = {}) {
+  const { canvas, meta, nodesMeta, stackId, entry } = requireFolder(canvasObj, metaObj, options.stackId, "clearFolder");
+  const members = folderMembersOf(canvas, entry, stackId);
+  const nextMeta = { ...nodesMeta };
+  for (const node of members) nextMeta[node.id] = withCleanStackId(nodesMeta[node.id]);
+  nextMeta[stackId] = { ...entry, collapsed: true, memberIds: [], explicitEmpty: true };
+  return {
+    stackId,
+    action: "clear",
+    title: stackTitleOf(entry.stackTitle),
+    memberIds: members.map((node) => node.id),
+    keptFolder: true,
+    removedNodeIds: [],
+    nodesMeta: nextMeta,
+    annotations: releaseFolderAnnotations(meta, stackId),
+  };
+}
+
+/**
+ * 动作三 · 删除文件夹：仅移除文件夹本身（代表卡与成员记录退场），成员按 originPos 回到画布原位；
+ * 归属笔画松绑回画布。绝不静默调用：界面先确认，确认后入历史栈，一步撤销整体还原。
+ */
+export function planDeleteFolder(canvasObj, metaObj, options = {}) {
+  const { canvas, meta, nodesMeta, stackId, entry } = requireFolder(canvasObj, metaObj, options.stackId, "deleteFolder");
+  const members = memberHomeListOf(canvas, nodesMeta, entry, stackId);
+  const nextMeta = { ...nodesMeta };
+  delete nextMeta[stackId];
+  for (const member of members) nextMeta[member.id] = withCleanStackId(nodesMeta[member.id]);
+  return {
+    stackId,
+    action: "delete",
+    title: stackTitleOf(entry.stackTitle),
+    memberIds: members.map((member) => member.id),
+    members,
+    keptFolder: false,
+    removedNodeIds: getNode(canvas, stackId) ? [stackId] : [],
+    nodesMeta: nextMeta,
+    annotations: releaseFolderAnnotations(meta, stackId),
+  };
+}
+
+/**
+ * 分组 ↔ 文件夹双向可逆：把由分组框收成的文件夹还原成原分组框。
+ * 精确恢复原 group 节点（id / label / x / y / width / height / color），成员原生坐标与数量不变；
+ * 原文件夹代表卡与元数据彻底退场（无残留空分组、无残留代表卡）；撤销 / 重做由调用方历史栈负责。
+ */
+export function planUnpackFolderToGroup(canvasObj, metaObj, options = {}) {
+  const { canvas, meta, nodesMeta, stackId, entry } = requireFolder(canvasObj, metaObj, options.stackId, "unpackFolderToGroup");
+  const originGroup = normalizeOriginGroup(entry.originGroup);
+  if (entry.packedFromGroup !== true || !originGroup) {
+    throw new StackOpError("（unpackFolderToGroup）这个文件夹不是从分组框收成的，不能还原成分组");
+  }
+  if (getNode(canvas, originGroup.id) || (nodesMeta[originGroup.id] && originGroup.id !== stackId)) {
+    throw new StackOpError(`（unpackFolderToGroup）原分组 ID 已被占用：${originGroup.id}`);
+  }
+  const members = memberHomeListOf(canvas, nodesMeta, entry, stackId);
+  const groupRaw = {
+    id: originGroup.id,
+    type: "group",
+    x: originGroup.x,
+    y: originGroup.y,
+    width: originGroup.width,
+    height: originGroup.height,
+    label: originGroup.label,
+  };
+  if (originGroup.color) groupRaw.color = originGroup.color;
+  const group = normalizeNode(groupRaw);
+  const nextMeta = { ...nodesMeta };
+  delete nextMeta[stackId];
+  for (const member of members) nextMeta[member.id] = withCleanStackId(nodesMeta[member.id]);
+  nextMeta[group.id] = { archiveTier: "open" };
+  return {
+    stackId,
+    action: "unpackToGroup",
+    title: stackTitleOf(entry.stackTitle),
+    groupId: group.id,
+    group,
+    memberIds: members.map((member) => member.id),
+    members,
+    keptFolder: false,
+    removedNodeIds: getNode(canvas, stackId) ? [stackId] : [],
+    nodesMeta: nextMeta,
+    annotations: releaseFolderAnnotations(meta, stackId),
+  };
+}
+
 /**
  * 纯函数：统一写入守卫的人机判定，不碰磁盘。
- * 三道闸一次查完：锁卡（任何自动通道都不可碰）、逐步拦截（机器人不能直接写）、
- * 智能保护（机器人不能改写或删除已有节点）。
+ * 三道闸一次查完：锁卡（任何通道都不可碰锁定节点）、问题卡保护（机器人不得改写/移动/删除、
+ * 也不得收进文件夹）、需确认档（机器人不能直接改写或删除人类卡，先出提案）。
+ * 自动档下机器人可写非锁定、非问题卡；仍需可撤销，不得解锁、切权限、替人拍板或自批提案（由服务端拦截）。
  * 返回被拦下的 id 清单，由调用方决定报错措辞与日志。
  */
 export function judgeWrite({
   actor = "ai",
-  mode = "smart_guard",
+  mode = "confirm",
   targetIds = [],
   existingIds = new Set(),
   nodesMeta = {},
 } = {}) {
   const ids = [...new Set((Array.isArray(targetIds) ? targetIds : []).filter(Boolean))];
+  const effectiveMode = normalizePermissionMode(mode);
   const metaOf = (id) => (nodesMeta && nodesMeta[id] && typeof nodesMeta[id] === "object" ? nodesMeta[id] : {});
   const lockedIds = ids.filter((id) => metaOf(id).locked === true);
-  const stepBlocked = actor !== "human" && mode === "step_intercept" ? ids : [];
+  // 问题卡是画布起点：机器人任何权限档下都不得改写、移动、删除或收进文件夹。
+  const problemBlocked = actor !== "human" ? ids.filter((id) => metaOf(id).role === "problem") : [];
   // 机器人自建的未锁、未被人改过的草稿卡：允许增量修订与移动，不按拦截卡处理。
   const robotDraft = (id) => {
     const entry = metaOf(id);
     const kind = entry.origin && typeof entry.origin === "object" ? entry.origin.kind : "";
     return (kind === "robot" || kind === "ai") && entry.locked !== true && entry.humanEdited !== true;
   };
-  const smartBlocked = actor !== "human" && mode === "smart_guard"
+  const confirmBlocked = actor !== "human" && effectiveMode === "confirm"
     ? ids.filter((id) => existingIds && typeof existingIds.has === "function" && existingIds.has(id) && !robotDraft(id))
     : [];
-  return { ids, lockedIds, stepBlocked, smartBlocked };
+  return {
+    ids,
+    lockedIds,
+    problemBlocked,
+    confirmBlocked,
+    // 兼容旧调用点的字段名：smartBlocked 与 confirmBlocked 同义，stepBlocked 恒为空数组。
+    smartBlocked: confirmBlocked,
+    stepBlocked: [],
+  };
 }
 
 export function getNode(canvasObj, id) {

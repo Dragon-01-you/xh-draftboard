@@ -238,7 +238,7 @@ export const DEMO_OVERVIEW = {
       name: "提问先行",
       kind: "skill",
       path: "skills/提问先行.skill.md",
-      summary: "先只放一张问题锚点卡：谁卡住、卡在什么现象、做到什么程度算解决；写不清就不许往下铺卡。",
+      summary: "先只放一张问题卡（problem）：谁卡住、卡在什么现象、做到什么程度算解决；写不清就不许往下铺卡。",
       mtimeMs: hoursAgo(20),
     },
     {
@@ -262,7 +262,7 @@ export const DEMO_OVERVIEW = {
       name: "三栏笔记",
       kind: "layout",
       path: "skills/三栏笔记.layout.json",
-      summary: "布局模板：锚点左、主线中、边界右的三栏骨架，起手后再按真实问题自己挪。",
+      summary: "布局模板：问题卡左、主线中、边界右的三栏骨架，起手后再按真实问题自己挪。",
       mtimeMs: hoursAgo(72),
     },
   ],

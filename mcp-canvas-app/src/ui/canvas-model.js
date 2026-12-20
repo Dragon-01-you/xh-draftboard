@@ -3,7 +3,7 @@
  * 只做纯数据换算，不碰 DOM、不碰磁盘。
  */
 
-import { cleanStandardCanvas, createEmptyMeta, isStackEntry } from "../core/canvas-store.js";
+import { cleanStandardCanvas, createEmptyMeta, isStackEntry, migrateRole } from "../core/canvas-store.js";
 import { isBlueprintNode } from "../core/blueprint.js";
 
 export const SIDES = ["top", "right", "bottom", "left"];
@@ -29,16 +29,20 @@ export function isBlueprint(node, metaEntry) {
 }
 
 export function roleOf(metaEntry) {
-  return (metaEntry && metaEntry.role) || "card";
+  return migrateRole(metaEntry && metaEntry.role).role || "claim";
+}
+
+/** 无框视觉形态：读入时旧角色可能还在，这里统一迁到 display。 */
+export function displayOf(metaEntry) {
+  if (!metaEntry) return "";
+  if (metaEntry.display === "frameless-title" || metaEntry.display === "frameless-media") return metaEntry.display;
+  return migrateRole(metaEntry.role).display || "";
 }
 
 const ROLE_FLAGS = Object.freeze({
-  anchor: "锚点",
+  material: "材料",
   decision: "待定",
-  spine: "主干",
-  fact: "事实",
-  evidence: "证据",
-  draft: "草稿",
+  action: "行动",
 });
 
 /**
@@ -210,6 +214,85 @@ export function diffLines(before, after) {
   return out.slice(0, 40);
 }
 
+/** 图片与短视频走素材卡，不参与「临时文件摞」的自动叠放。 */
+const FILE_STACK_EXCLUDE_RE = /\.(png|jpe?g|webp|gif|svg|bmp|avif|mp4|webm|mov|m4v)$/i;
+
+/** 单个节点是不是可叠成临时文件摞的文件：只认带 file 字段的非图片 / 非视频节点。 */
+export function isFileStackMember(node) {
+  if (!node || !node.id || node.hidden) return false;
+  const data = node.data && typeof node.data === "object" ? node.data : {};
+  const file = String(data.file ?? node.file ?? "").trim();
+  if (!file) return false;
+  if (FILE_STACK_EXCLUDE_RE.test(file)) return false;
+  const type = String(node.type || "");
+  if (type === "frame" || type === "stack" || type === "group" || type === "blueprint" || type === "fileStack") return false;
+  return true;
+}
+
+/**
+ * 检测临时文件摞（Stack）：几份 PDF / 文件落在几乎同一个位置（斜向错峰或完全重合）时自然成一摞。
+ * 纯视图计算：只读节点位置与文件名，不写 folderId、不写文件夹标题 / 染色，也不改 .canvas 任何字段。
+ */
+export function detectFileStacks(nodes, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const opts = options && typeof options === "object" ? options : {};
+  const threshold = Number.isFinite(Number(opts.threshold)) ? Math.max(0, Number(opts.threshold)) : 48;
+  const candidates = list.filter(isFileStackMember).map((node, order) => {
+    const pos = node.position || { x: Number(node.x) || 0, y: Number(node.y) || 0 };
+    return { node, order, x: Number(pos.x) || 0, y: Number(pos.y) || 0 };
+  });
+  const parent = candidates.map((_, index) => index);
+  const find = (index) => {
+    let cur = index;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const union = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  for (let i = 0; i < candidates.length; i += 1) {
+    for (let j = i + 1; j < candidates.length; j += 1) {
+      const dx = Math.abs(candidates[i].x - candidates[j].x);
+      const dy = Math.abs(candidates[i].y - candidates[j].y);
+      if (dx > threshold || dy > threshold) continue;
+      const sameSpot = dx <= 0.5 && dy <= 0.5;
+      const diagonal = dx > 0.5 && dy > 0.5 && Math.abs(dx - dy) <= 12;
+      if (sameSpot || diagonal) union(i, j);
+    }
+  }
+  const groups = new Map();
+  for (let i = 0; i < candidates.length; i += 1) {
+    const root = find(i);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(candidates[i]);
+  }
+  const stacks = [];
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    members.sort((a, b) => a.order - b.order);
+    const cover = members[0].node;
+    const files = members.map(({ node }) => {
+      const data = node.data && typeof node.data === "object" ? node.data : {};
+      const file = String(data.file ?? node.file ?? "");
+      return { id: node.id, name: String(file).split("/").pop() || "未命名文件", file };
+    });
+    stacks.push({
+      id: `filestack:${cover.id}`,
+      coverId: cover.id,
+      memberIds: members.map(({ node }) => node.id),
+      count: members.length,
+      title: files[0].name,
+      files,
+    });
+  }
+  return stacks;
+}
+
 /** 画布对象 → react-flow 节点数组。 */
 export function toFlowNodes(canvas, meta) {
   const nodesMeta = (meta && meta.nodesMeta) || {};
@@ -224,11 +307,11 @@ export function toFlowNodes(canvas, meta) {
     titleById.set(node.id, nodeTitleOf({ data: node }, nodesMeta[node.id]));
   }
 
-  // 牌堆共识：收起态成员收进代表卡，代表自己不被收；摊开态反过来，代表退场、成员回到台面。
+  // 文件夹收纳共识：收起态成员收进代表卡，代表自己不被收；摊开态反过来，代表退场、成员回到台面。
   const stacks = [];
   for (const node of canvas.nodes || []) {
     const entry = nodesMeta[node.id] || {};
-    if (entry.role !== "stack") continue;
+    if (!isStackEntry({ nodesMeta }, node.id)) continue;
     stacks.push({
       id: node.id,
       title: String(entry.stackTitle || titleOf(node.text || node.label || "") || "未命名文件夹"),
@@ -249,7 +332,7 @@ export function toFlowNodes(canvas, meta) {
       hidden: false,
     };
     const color = String(node.color || "");
-    if (entry.role === "stack") {
+    if (isStackEntry({ nodesMeta }, node.id)) {
       const stack = stacks.find((item) => item.id === node.id);
       return {
         ...common,
@@ -285,6 +368,7 @@ export function toFlowNodes(canvas, meta) {
         data: {
           file: String(node.file || ""),
           role: roleOf(entry),
+          display: displayOf(entry),
           caption: String(node.file || "").split("/").pop(),
           locked: entry.locked === true,
           proposal,
@@ -300,6 +384,7 @@ export function toFlowNodes(canvas, meta) {
           text: String(node.text || ""),
           title: String(entry.title || ""),
           role: roleOf(entry),
+          display: displayOf(entry),
           locked: entry.locked === true,
           proposal,
           color,
@@ -313,6 +398,7 @@ export function toFlowNodes(canvas, meta) {
         text: String(node.text || ""),
         title: String(entry.title || ""),
         role: roleOf(entry),
+        display: displayOf(entry),
         locked: entry.locked === true,
         heightLocked: entry.heightLocked === true,
         stale: entry.stale === true,
@@ -363,7 +449,7 @@ export function collectStackView(meta) {
       .filter((id) => id !== containerId && nodesMeta[id]);
     for (const memberId of members) {
       const memberEntry = nodesMeta[memberId];
-      if (memberEntry.role === "stack") {
+      if (isStackEntry({ nodesMeta }, memberId)) {
         if (collapsed.has(memberId)) {
           // 叠里套着的一层也是收起的：它整张跟着外层藏起来，内部成员继续归外层。
           hiddenIds.add(memberId);
@@ -393,13 +479,13 @@ export function applyStackMeta(nodes, meta) {
   if (!view.hiddenIds.size) return list;
   return list.map((node) => {
     if (!view.hiddenIds.has(node.id)) return node;
-    // 已经半折收进抽屉的卡不再叠第二次：抽屉优先，免得两套收纳互相抢视线。
+    // 已经收起收纳的卡不再叠第二次：收纳优先，免得两套收纳互相抢视线。
     if (node.hidden) return node;
     return { ...node, hidden: true };
   });
 }
 
-/** 渲染层连线收束：成员与外部之间的线改挂到收起叠的代表锚点，叠内互连在收起态隐身。 */
+/** 渲染层连线收束：成员与外部之间的线改挂到收起文件夹的代表卡，文件夹内互连在收起态隐身。 */
 export function remapStackEdges(edges, meta) {
   const list = Array.isArray(edges) ? edges : [];
   const view = collectStackView(meta);
@@ -470,7 +556,7 @@ export function toFlowEdges(canvas, meta) {
 }
 
 /**
- * 祖先聚光灯：只保留「问题锚点 + 目标卡 + 它真正的上游链路」。
+ * 祖先聚光灯：只保留「问题卡（problem）+ 目标卡 + 它真正的上游链路」。
  * 纯函数，画布格式（fromNode/toNode）与视图格式（source/target）都吃得下。
  * 旁路分支不进来：只沿指向当前节点的连线反向一层层往上收。
  * @returns {{nodeIds: Set<string>, edgeIds: Set<string>, chainTitles: string[], chainIds: string[], steps: number}}
@@ -516,7 +602,7 @@ export function computeAncestorSpotlight(targetId, nodes, edges, meta) {
   const ordered = [...depth.keys()].sort((a, b) => depth.get(b) - depth.get(a));
   const nodesMeta = (meta && meta.nodesMeta) || {};
   const anchorIds = list
-    .filter((node) => node && node.id && (nodesMeta[node.id] || {}).role === "anchor")
+    .filter((node) => node && node.id && roleOf(nodesMeta[node.id]) === "problem")
     .map((node) => node.id);
 
   const chainIds = [];
@@ -542,7 +628,7 @@ export function toCanvas(nodes, edges) {
   const official = [];
   for (const node of nodes) {
     if (node.hidden) {
-      // 半折抽屉里的卡仍在盘上，位置与尺寸照旧，只是不进主视野。
+      // 收起态里的卡仍在盘上，位置与尺寸照旧，只是不进主视野。
     }
     const width = Math.round(Number(node.width || node.style?.width) || 0) || undefined;
     const height = Math.round(Number(node.height || node.style?.height) || 0) || undefined;
@@ -558,7 +644,7 @@ export function toCanvas(nodes, edges) {
     if (color) base.color = color;
     if (node.type === "frame") {
       official.push({ ...base, type: "group", label: String(node.data?.label || "") });
-    } else if (node.type === "media") {
+    } else if (node.type === "media" || node.type === "fileStack") {
       official.push({ ...base, type: "file", file: String(node.data?.file || "") });
     } else if (node.type === "blueprint") {
       official.push({ ...base, type: "text", text: String(node.data?.text || "") });

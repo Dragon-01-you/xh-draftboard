@@ -8,7 +8,7 @@
 
 给用本地 AI 代理做真实问题的非技术自学者：一张留在自己文件夹里、AI 改之前要先过权限的思考画布
 
-> 给 **用本地 AI 代理（Antigravity / Claude Code 等）做真实问题、却总被 AI 一把梭代做的非技术自学者** 的 **本地优先思考画布**：数据是本地 `.canvas` 文件，AI 只能按三档权限写，Obsidian 随时能打开
+> 给 **用本地 AI 代理（Antigravity / Claude Code 等）做真实问题、却总被 AI 一把梭代做的非技术自学者** 的 **本地优先思考画布**：数据是本地 `.canvas` 文件，AI 只能按两档权限（自动 / 需确认）写，Obsidian 随时能打开
 
 ## 竞争替代品
 
@@ -29,7 +29,7 @@
 | 属性（别人没有的） | 价值（用户得到什么） | 证据（可验证） |
 |---|---|---|
 | `.canvas` 只写标准 JSON Canvas 1.0 官方键，扩展样式另存同名 `.canvas.meta.json` | 产出随时能用 Obsidian 原生打开；AI 改完不丢你手写的样式 | `test-vault/05-工程思维写作.canvas` 是纯标准节点与连线；`npm test` 断言标准轨零自定义键 |
-| 本地 MCP 服务是唯一写者：三档权限（开放 / 智能保护 / 逐步拦截）+ 节点锁定 + 改前审批 + `mtimeMs` 冲突拒写 | AI 不能偷偷改你手写的卡；外部改动冲突时另存 `.conflict-*.canvas`，绝不覆盖 | `mcp-canvas-app/server.mjs` 的 `judgeWrite` 与 `expectedMtimeMs`；`npm test` 99 组断言通过 |
+| 本地 MCP 服务是唯一写者（stdio + 回环 `127.0.0.1:8787/mcp`）：两档权限（自动 / 需确认）+ 节点与 `problem` 保护 + 改前审批 + `mtimeMs` 冲突拒写 | AI 不能偷偷改你手写的卡；外部改动冲突时另存 `.conflict-*.canvas`，绝不覆盖 | `mcp-canvas-app/server.mjs` 的 `judgeWrite` 与 `expectedMtimeMs`；`npm test` 142 组断言通过 |
 | 知识卡片是 `test-vault/skills/*.card.md` 纯文本，带 `trigger` 触发词；软件本体不写死教法 | 换一套教学方法只改卡片，不改代码；卡片可自己增删改 | `DEFAULT-AGENT-PLAYBOOK.md` + 4 张默认知识卡片，改卡即生效 |
 
 ## 谁最在意

@@ -111,6 +111,7 @@ export function SheetModal({
   const isCodeDoc = isFileNode && TEXT_RE.test(file) && !isPdf;
   const isBlueprint = isNode && !isFileNode && (
     node.type === "blueprint"
+    || metaEntry.display === "frameless-media"
     || metaEntry.role === "frameless-media"
     || /<svg[\s>]/i.test(String(node.data?.text || ""))
   );

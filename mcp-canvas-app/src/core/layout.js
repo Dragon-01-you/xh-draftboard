@@ -12,14 +12,15 @@ import {
   createEmptyMeta,
   makeSummary,
   newId,
-  ROLES,
+  migrateRole,
+  normalizeViewport,
 } from "./canvas-store.js";
 
 const GRID = 8;
 const ZONE_COLOR = "#A49E96";
 const ACCENT = "#BC5215";
 
-/** 新建画布的唯一默认起手：偏左上方一张问题锚点卡。 */
+/** 新建画布的唯一默认起手：偏左上方一张问题卡（problem）。 */
 export const ANCHOR_SEED = Object.freeze({ x: 80, y: 80, width: 380, height: 180 });
 
 const SLOT_GAP = 24;
@@ -146,7 +147,7 @@ export function buildSixZoneTemplate(canvasObj) {
 
   const nodesMeta = {};
   for (const node of nodes) {
-    if (node.type !== "group") nodesMeta[node.id] = { role: "card" };
+    if (node.type !== "group") nodesMeta[node.id] = { role: "claim" };
   }
   const edgesMeta = {};
   for (const edge of edges) edgesMeta[edge.id] = { route: "ortho" };
@@ -171,7 +172,7 @@ function seedCriteria(criteria) {
 }
 
 /**
- * 新建画布的单锚点起手：只出 1 张问题锚点卡，绝不默认铺六分区。
+ * 新建画布的单问题卡起手：只出 1 张问题卡（role: problem），绝不默认铺六分区。
  * 六分区母版降级为空白处手动调用的 buildSixZoneTemplate。
  */
 export function buildAnchorSeed(title, criteria) {
@@ -193,7 +194,7 @@ export function buildAnchorSeed(title, criteria) {
     color: ACCENT,
   });
   const meta = createEmptyMeta();
-  meta.nodesMeta[node.id] = { role: "anchor", locked: false, archiveTier: "open" };
+  meta.nodesMeta[node.id] = { role: "problem", locked: false, archiveTier: "open" };
   return {
     nodes: [node],
     edges: [],
@@ -212,9 +213,9 @@ function overlapsPlaced(nodes, x, y, width, height) {
 }
 
 /**
- * 外部无坐标编排的相对槽位：给一个锚点与方位，算出 8px 网格上不压现有节点的落点。
+ * 外部无坐标编排的相对槽位：给一张参照卡（anchorId）与方位，算出 8px 网格上不压现有节点的落点。
  * 只读现有坐标，绝不挪动任何已存在的节点。
- * direction：right（右侧同排）/ below（正下方）/ mirror（右下照镜对角）/ drawer（左下抽屉区）。
+ * direction：right（右侧同排）/ below（正下方）/ mirror（右下照镜对角）/ drawer（下方留白区）。
  */
 export function placeRelativeSlot(canvasObj, slotSpec = {}) {
   const nodes = canvasObj && Array.isArray(canvasObj.nodes) ? canvasObj.nodes : [];
@@ -231,7 +232,7 @@ export function placeRelativeSlot(canvasObj, slotSpec = {}) {
 
   const bounds = canvasBounds({ nodes });
   const anchor = slotSpec.anchorId ? nodes.find((n) => n.id === slotSpec.anchorId) : null;
-  if (slotSpec.anchorId && !anchor) throw new Error(`找不到锚点节点：${slotSpec.anchorId}`);
+  if (slotSpec.anchorId && !anchor) throw new Error(`找不到参照节点：${slotSpec.anchorId}`);
   const base = anchor || { x: bounds.x, y: bounds.y, width: 0, height: 0 };
 
   let startX;
@@ -256,6 +257,152 @@ export function placeRelativeSlot(canvasObj, slotSpec = {}) {
     if (!overlapsPlaced(nodes, x, y, width, height)) return { x, y };
   }
   return { x: snap8(startX), y: snap8(startY) };
+}
+
+const NEAR_GAP = 32;
+
+function ceil8(value) {
+  return Math.ceil(value / GRID) * GRID;
+}
+
+function floor8(value) {
+  return Math.floor(value / GRID) * GRID;
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.width
+    && b.x < a.x + a.width
+    && a.y < b.y + b.height
+    && b.y < a.y + a.height;
+}
+
+/**
+ * 视口 { zoom, x, y, w, h } 换算成画布世界坐标的可见矩形。
+ * React Flow 的屏幕坐标 = 世界坐标 * zoom + 平移量，所以世界矩形左上角是 (-x/zoom, -y/zoom)。
+ * 缺宽高或宽高为 0 时返回 null（没有可夹紧的可见区域）。
+ */
+export function viewportWorldRect(rawViewport) {
+  const vp = normalizeViewport(rawViewport);
+  if (!vp || !(vp.w > 0) || !(vp.h > 0)) return null;
+  const left = -vp.x / vp.zoom;
+  const top = -vp.y / vp.zoom;
+  const right = (vp.w - vp.x) / vp.zoom;
+  const bottom = (vp.h - vp.y) / vp.zoom;
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+    zoom: vp.zoom,
+    x: vp.x,
+    y: vp.y,
+    w: vp.w,
+    h: vp.h,
+  };
+}
+
+/**
+ * 把新卡中心放到当前视口中心：落 8px 栅格，并夹紧在可见区域内。
+ * 没有可用视口时回退到世界中心 (0, 0)。
+ */
+export function placeAtViewportCenter(spec = {}) {
+  const width = Math.max(120, Number(spec.width) || 360);
+  const height = Math.max(80, Number(spec.height) || 200);
+  const rect = viewportWorldRect(spec.viewport);
+  if (!rect) {
+    return {
+      x: snap8(-width / 2),
+      y: snap8(-height / 2),
+      viewportCenter: { x: 0, y: 0 },
+      usedViewport: false,
+    };
+  }
+  const centerX = (rect.left + rect.right) / 2;
+  const centerY = (rect.top + rect.bottom) / 2;
+  let x = snap8(centerX - width / 2);
+  let y = snap8(centerY - height / 2);
+  const minX = ceil8(rect.left);
+  const maxX = floor8(rect.right - width);
+  const minY = ceil8(rect.top);
+  const maxY = floor8(rect.bottom - height);
+  if (maxX >= minX) x = Math.min(maxX, Math.max(minX, x));
+  else x = minX;
+  if (maxY >= minY) y = Math.min(maxY, Math.max(minY, y));
+  else y = minY;
+  return {
+    x,
+    y,
+    viewportCenter: { x: centerX, y: centerY },
+    usedViewport: true,
+  };
+}
+
+/**
+ * 在目标节点旁边找新卡落点：间距 32px、落 8px 栅格、与所有已有节点零重叠。
+ * placement 固定 right / left / below 时沿该方向排开；auto 按 right → below → left → above 依次尝试。
+ * 有视口时优先选完全落在可见区域内的候选点。
+ */
+export function placeNearSlot(canvasObj, spec = {}) {
+  const nodes = canvasObj && Array.isArray(canvasObj.nodes) ? canvasObj.nodes : [];
+  const target = nodes.find((node) => node.id === spec.nearId);
+  if (!target) throw new Error(`找不到节点：${spec.nearId}`);
+  const width = Math.max(120, Number(spec.width) || 360);
+  const height = Math.max(80, Number(spec.height) || 200);
+  const placement = ["right", "left", "below", "auto"].includes(spec.placement) ? spec.placement : "auto";
+  const dirs = placement === "auto" ? ["right", "below", "left", "above"] : [placement];
+  const excluded = spec.excludeId ? new Set([String(spec.excludeId)]) : null;
+  const obstacles = nodes.filter((node) => !(excluded && excluded.has(node.id)));
+  const rect = viewportWorldRect(spec.viewport);
+  const stepX = snap8(width + NEAR_GAP);
+  const stepY = snap8(height + NEAR_GAP);
+
+  const baseFor = (dir) => {
+    if (dir === "right") return { x: ceil8(target.x + target.width + NEAR_GAP), y: snap8(target.y) };
+    if (dir === "left") return { x: floor8(target.x - NEAR_GAP - width), y: snap8(target.y) };
+    if (dir === "below") return { x: snap8(target.x), y: ceil8(target.y + target.height + NEAR_GAP) };
+    return { x: snap8(target.x), y: floor8(target.y - NEAR_GAP - height) };
+  };
+
+  let firstFree = null;
+  let firstInside = null;
+  for (const dir of dirs) {
+    const base = baseFor(dir);
+    for (let out = 0; out < 24; out += 1) {
+      for (let side = 0; side < 32; side += 1) {
+        const offset = side === 0 ? 0 : (side % 2 === 1 ? Math.ceil(side / 2) : -Math.floor(side / 2));
+        let x = base.x;
+        let y = base.y;
+        if (dir === "right") {
+          x = base.x + out * stepX;
+          y = base.y + offset * stepY;
+        } else if (dir === "left") {
+          x = base.x - out * stepX;
+          y = base.y + offset * stepY;
+        } else if (dir === "below") {
+          x = base.x + offset * stepX;
+          y = base.y + out * stepY;
+        } else {
+          x = base.x + offset * stepX;
+          y = base.y - out * stepY;
+        }
+        const candidate = { x, y, width, height };
+        if (obstacles.some((other) => rectsOverlap(candidate, other))) continue;
+        if (!firstFree) firstFree = { x, y, placement: dir };
+        if (rect
+          && x >= rect.left && y >= rect.top
+          && x + width <= rect.right && y + height <= rect.bottom) {
+          if (!firstInside) firstInside = { x, y, placement: dir };
+        }
+      }
+    }
+  }
+  if (firstInside) return firstInside;
+  if (firstFree) return firstFree;
+  // 极端拥挤时的兜底：沿目标右侧继续向外平移，仍保持 8px 栅格。
+  const fallbackBase = baseFor(dirs[0]);
+  return { x: snap8(fallbackBase.x + 24 * stepX), y: snap8(fallbackBase.y), placement: dirs[0] };
 }
 
 /**
@@ -509,7 +656,10 @@ function finalizePlanNodes(localNodes, offset) {
       color: item.color,
     });
     nodes.push(node);
-    const meta = { role: item.role, archiveTier: "open" };
+    const role = migrateRole(item.role).role || "claim";
+    const meta = { role, archiveTier: "open" };
+    const display = migrateRole(item.role).display;
+    if (display) meta.display = display;
     if (item.title) meta.title = item.title;
     nodesMeta[node.id] = meta;
   }
@@ -564,7 +714,7 @@ export function planSpineLayout(canvasObj, spec = {}) {
     const matSizes = materials.map((item) => planSizeOf(item, 280, 160));
     const colWidth = Math.max(size.width, ...matSizes.map((item) => item.width));
     const id = reserveId(step.id, "步骤卡");
-    const role = ROLES.includes(step.role) ? step.role : "card";
+    const role = migrateRole(step.role).role || "claim";
     const stepNode = {
       id,
       x: cursorX,
@@ -583,6 +733,7 @@ export function planSpineLayout(canvasObj, spec = {}) {
       let matX = snap8(cursorX + (colWidth - mSize.width) / 2);
       if (matX < cursorX) matX = cursorX;
       if (matX + mSize.width > cursorX + colWidth) matX = snap8(cursorX + colWidth - mSize.width);
+      const matRawRole = typeof item.role === "string" ? item.role.trim() : "";
       const matNode = {
         id: reserveId(item.id, "材料卡"),
         x: matX,
@@ -590,7 +741,7 @@ export function planSpineLayout(canvasObj, spec = {}) {
         width: mSize.width,
         height: mSize.height,
         text: planTextOf(item, "（未命名材料）"),
-        role: ROLES.includes(item.role) ? item.role : "card",
+        role: matRawRole ? migrateRole(matRawRole).role || "material" : "material",
         title: planTitleOf(item.title),
       };
       matBottom = matNode.y;
@@ -678,7 +829,7 @@ export function planMindmapLayout(canvasObj, spec = {}) {
       width: size.width,
       height: size.height,
       text: planTextOf(item, depth === 0 ? "中心主题" : "（未命名分支）"),
-      role: ROLES.includes(item && item.role) ? item.role : "card",
+      role: migrateRole(item && item.role).role || "claim",
       title: planTitleOf(item && item.title),
       children,
       subtreeH: Math.max(size.height, sumH),

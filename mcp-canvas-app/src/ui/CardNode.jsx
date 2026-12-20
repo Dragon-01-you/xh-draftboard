@@ -11,31 +11,25 @@ import {
   titleOf,
 } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
+import { MarkdownView } from "./MarkdownView.jsx";
 import { ProposalOverlay } from "./ProposalOverlay.jsx";
+import { HarnessShell } from "./HarnessShell.jsx";
+import { hasUnclarifiedSkip } from "../core/harness-shell.js";
+import {
+  clampInlineEditorHeight,
+  guardInlineEdit,
+  inlineDraftOf,
+  planInlineCommit,
+  planInlineEntry,
+} from "../core/inline-note.js";
 
 const POS = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 
-/** 极简行内标记：**加粗**、`- ` 项目符号、其余按段落。 */
-function BodyText({ lines }) {
-  return (
-    <>
-      {lines.map((line, index) => {
-        const bullet = /^\s*[-*]\s+/.test(line);
-        const text = bullet ? line.replace(/^\s*[-*]\s+/, "") : line;
-        const parts = text.split(/(\*\*[^*]+\*\*)/g).filter((part) => part !== "");
-        const content = parts.map((part, i) => (
-          part.startsWith("**") && part.endsWith("**")
-            ? <strong key={i}>{part.slice(2, -2)}</strong>
-            : <span key={i}>{part}</span>
-        ));
-        return (
-          <p key={index} className={bullet ? "bullet" : undefined}>
-            {content}
-          </p>
-        );
-      })}
-    </>
-  );
+/** 原地编辑面随内容舒展：高度夹在上下界之间，超出上限交给内部滚动。 */
+function autoSizeInlineEditor(field) {
+  if (!field) return;
+  field.style.height = "auto";
+  field.style.height = `${clampInlineEditorHeight(field.scrollHeight)}px`;
 }
 
 function LockIcon({ locked }) {
@@ -79,9 +73,16 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
   const [editor, setEditor] = useState("");
   const [titleDraft, setTitleDraft] = useState("");
   const [bodyDraft, setBodyDraft] = useState("");
+  // 退出原地编辑后给 Markdown 视图补一段收缩动效（var(--dur-close)），动画结束即摘掉标记。
+  const [bodyExited, setBodyExited] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
   const composing = useRef(false);
   const autoFocused = useRef(false);
+  // 原地编辑会话：用 ref 做同步守卫，失焦与点外面几乎同时到达也只提交一次。
+  const bodyOpenRef = useRef(false);
+  const bodyDraftRef = useRef("");
+  const finishBodyRef = useRef(null);
+  const cardRef = useRef(null);
   const titleRef = useRef(null);
   const areaRef = useRef(null);
 
@@ -95,15 +96,20 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
 
   const ownTitle = String(data.title || "").replace(/\s+/g, " ").trim();
   const rawText = String(data.text || "");
-  // 空白卡：既没有独立标题，正文也一个字没有 —— 第一下双击先去写标题。
-  const blank = !ownTitle && !rawText.trim();
+  // 无框视觉形态单独记在 display：角色收敛到 5 个后，frameless-title 等样式仍靠它保留。
+  const display = String(data.display || "");
+  const longForm = isLongFormText(rawText);
+  // 退出编辑后按 Markdown 渲染的正文：有独立标题就是全文，老卡跳过被当作标题的首行。
+  const bodyText = inlineDraftOf(rawText, Boolean(ownTitle));
 
   useEffect(() => {
     if (!editor) return;
     const field = editor === "title" ? titleRef.current : areaRef.current;
     if (!field) return;
     field.focus();
+    // 光标落在正文末尾：长文进入后直接接着写，光标不丢在组件外。
     field.setSelectionRange(field.value.length, field.value.length);
+    if (editor === "body") autoSizeInlineEditor(field);
   }, [editor]);
 
   // 选中一撤，色点小条跟着收起：浮条只服务当前这张卡。
@@ -111,17 +117,22 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
     if (!selected) setColorOpen(false);
   }, [selected]);
 
-  /** 老卡的首行原本被当标题念：正文编辑器里不再重复它，标题一个字不动。 */
-  const legacyBodyOf = (text) => {
-    const lines = String(text || "").split("\n");
-    const idx = lines.findIndex((line) => line.trim());
-    if (idx < 0) return "";
-    return lines.slice(idx + 1).join("\n").replace(/^\n+/, "");
-  };
+  // 点旁边（画布空白或其他卡）：捕获阶段先收原地编辑并保存，失焦同路只提交一次。
+  useEffect(() => {
+    if (editor !== "body") return undefined;
+    const onPointerDown = (event) => {
+      const root = cardRef.current;
+      if (root && event.target && typeof root.contains === "function" && root.contains(event.target)) return;
+      if (typeof finishBodyRef.current === "function") finishBodyRef.current();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [editor]);
 
   const startTitleEdit = () => {
-    if (data.locked) {
-      api.notify("这张卡已锁定：选中后在卡外上方浮条或右键解锁，再改标题");
+    const verdict = guardInlineEdit(data.locked);
+    if (!verdict.allowed) {
+      api.notify(verdict.notice);
       return;
     }
     setTitleDraft(ownTitle || titleOf(data.text, 0));
@@ -133,17 +144,32 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
       api.notify("这张卡已锁定：选中后在卡外上方浮条或右键解锁，再改字");
       return;
     }
-    setBodyDraft(ownTitle ? rawText : legacyBodyOf(rawText));
+    const draft = inlineDraftOf(rawText, Boolean(ownTitle));
+    bodyDraftRef.current = draft;
+    setBodyDraft(draft);
+    bodyOpenRef.current = true;
+    composing.current = false;
+    setBodyExited(false);
     setEditor("body");
   };
 
   const startEdit = () => {
-    // 空白卡先写标题；长文仍进居中纸面；其余原地写正文。
-    if (blank) {
+    // 锁卡先拦截；空白卡写标题；蓝图卡仍走右侧读写栏；文本 / 长文卡原地进入单一编辑面。
+    const verdict = planInlineEntry({
+      text: rawText,
+      title: ownTitle,
+      display,
+      locked: data.locked,
+    });
+    if (verdict.route === "blocked") {
+      api.notify(verdict.notice);
+      return;
+    }
+    if (verdict.route === "title") {
       startTitleEdit();
       return;
     }
-    if (isLongFormText(rawText)) {
+    if (verdict.route === "sheet") {
       api.openSheet(id);
       return;
     }
@@ -160,43 +186,104 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
     api.updateTitle(id, next);
   };
 
-  const commitBody = () => {
-    if (editor !== "body") return;
-    setEditor("");
-    const next = bodyDraft.replace(/\s+$/, "");
-    if (ownTitle) {
-      if (next !== rawText.replace(/\s+$/, "")) api.updateText(id, next);
-      return;
+  /** 三条收起路径共用：Esc / 失焦 / 点旁边都先算好提交决策，再退出单一编辑面。 */
+  const finishBodyEdit = () => {
+    if (!bodyOpenRef.current) return;
+    bodyOpenRef.current = false;
+    composing.current = false;
+    const plan = planInlineCommit({
+      originalText: rawText,
+      draft: bodyDraftRef.current,
+      hasOwnTitle: Boolean(ownTitle),
+    });
+    if (plan.action === "save") {
+      // updateText 内部在改动前压入一步快照：一次完整编辑 = 一步撤销；
+      // 没改字（unchanged）与空文本回退（empty）都不压多余历史帧。
+      api.updateText(id, plan.text);
+    } else if (plan.action === "empty") {
+      api.notify(plan.notice);
     }
-    // 老卡：首行仍是标题，正文只换首行之后的段落。
-    const lines = rawText.split("\n");
-    const idx = lines.findIndex((line) => line.trim());
-    const head = idx < 0 ? [] : lines.slice(0, idx + 1);
-    const merged = [...head, next].join("\n").replace(/\s+$/, "");
-    if (merged !== rawText) api.updateText(id, merged);
+    setEditor("");
+    setBodyExited(true);
+  };
+  finishBodyRef.current = finishBodyEdit;
+
+  const onBodyChange = (event) => {
+    const value = event.target.value;
+    bodyDraftRef.current = value;
+    setBodyDraft(value);
+    autoSizeInlineEditor(event.target);
   };
 
-  const cancel = () => {
+  const onBodyCompositionStart = () => {
+    composing.current = true;
+  };
+
+  const onBodyCompositionEnd = (event) => {
+    // 组词落定后以输入框的真实值为准，并把高度跟着内容重新量一次。
+    composing.current = false;
+    const value = event.target.value;
+    bodyDraftRef.current = value;
+    setBodyDraft(value);
+    autoSizeInlineEditor(event.target);
+  };
+
+  const onBodyBlur = (event) => {
+    if (event && event.target && typeof event.target.value === "string") {
+      bodyDraftRef.current = event.target.value;
+    }
+    finishBodyEdit();
+  };
+
+  const onBodyKeyDown = (event) => {
+    const native = event.nativeEvent || {};
+    const composingNow = composing.current || native.isComposing === true;
+    if (event.key === "Escape") {
+      // 中文输入法组词中按 Esc 只收候选，绝不误触发保存 / 收起。
+      if (composingNow) return;
+      event.preventDefault();
+      // 阻止冒泡：Esc 只退这一层原地编辑，绝不误清当前卡片的选中态。
+      event.stopPropagation();
+      if (typeof native.stopImmediatePropagation === "function") native.stopImmediatePropagation();
+      finishBodyEdit();
+      return;
+    }
+    if (event.key === "Enter") {
+      // 组词期间回车只是选词，不提前提交，也不打乱换行。
+      if (composingNow) return;
+      if (event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        finishBodyEdit();
+      }
+    }
+  };
+
+  const cancelTitle = () => {
     // 合成中被 Esc 打断时，合成标记可能收不到 end：一并复位，免得之后回车一直不提交。
     composing.current = false;
     setEditor("");
   };
 
-  const onKeyDown = (event, commit) => {
+  const onTitleKeyDown = (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      cancel();
+      event.stopPropagation();
+      cancelTitle();
       return;
     }
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || editor === "title")) {
+    if (event.key === "Enter") {
       // 中文输入法合成中按回车只是选词，绝不提前提交。
       if (composing.current || event.nativeEvent.isComposing) return;
       event.preventDefault();
-      commit();
+      commitTitle();
     }
   };
 
-  const role = data.role || "card";
+  const role = data.role || "claim";
+  // 可选 Harness 壳只服务问题卡：普通卡与未加载扩展的问题卡都拿不到 ext，渲染面零变化。
+  const harnessExt = role === "problem" ? (data.harnessExt || null) : null;
+  const harnessSkip = Boolean(harnessExt && hasUnclarifiedSkip(harnessExt));
   // 近景读整行标题，远景读 26 字兜底标题：两档都绝不落成空白方块。
   const title = ownTitle || titleOf(data.text, 0) || "空白卡";
   const farTitle = ownTitle || titleOf(data.text) || "空白卡";
@@ -224,11 +311,16 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         onResizeEnd={(_, params) => api.resizeNode(id, params)}
       />
       <div
-        className={`card-node is-${role}`}
+        ref={cardRef}
+        className={`card-node is-${role}${display ? ` is-${display}` : ""}`}
         data-frontier={data.frontierStatus || undefined}
         data-stale={data.stale ? "true" : undefined}
         data-height-locked={data.heightLocked ? "true" : undefined}
         data-tint={tint === "none" ? undefined : tint}
+        data-inline-editing={editor === "body" ? "true" : undefined}
+        data-inline-long={longForm ? "true" : undefined}
+        data-harness={harnessExt ? "true" : undefined}
+        data-harness-skip={harnessSkip ? "true" : undefined}
         onDoubleClick={(event) => {
           event.stopPropagation();
           startEdit();
@@ -255,7 +347,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
               onCompositionEnd={() => { composing.current = false; }}
               onChange={(event) => setTitleDraft(event.target.value)}
               onBlur={commitTitle}
-              onKeyDown={(event) => onKeyDown(event, commitTitle)}
+              onKeyDown={onTitleKeyDown}
               onDoubleClick={(event) => event.stopPropagation()}
             />
           ) : (
@@ -275,9 +367,9 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
           {role === "problem" ? (
             <span
               className="card-problem-badge"
-              title="问题卡是画布锚点：受保护，不可误进普通文件夹"
+              title="问题卡（problem）是画布起点：受保护，不可误进普通文件夹"
             >
-              问题锚点
+              问题卡
             </span>
           ) : null}
           {flag ? <span className="card-flag quiet">{flag}</span> : null}
@@ -289,8 +381,8 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         </div>
 
         {role === "problem" ? (
-          <p className="card-problem-note" title="问题卡是画布锚点：受保护，不可误进普通文件夹">
-            锚点保护 · 不可误进普通文件夹
+          <p className="card-problem-note" title="问题卡（problem）是画布起点：受保护，不可误进普通文件夹">
+            起点保护 · 不可误进普通文件夹
           </p>
         ) : null}
 
@@ -307,22 +399,37 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         {editor === "body" ? (
           <textarea
             ref={areaRef}
-            className="card-editor nodrag nopan nowheel"
+            className="card-editor card-editor-inline nodrag nopan nowheel"
+            data-inline-editor="true"
+            aria-label="卡片正文（原地单一编辑面）"
             value={bodyDraft}
             spellCheck={false}
             placeholder="写点什么。"
-            onChange={(event) => setBodyDraft(event.target.value)}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-            onBlur={commitBody}
-            onKeyDown={(event) => onKeyDown(event, commitBody)}
+            onChange={onBodyChange}
+            onCompositionStart={onBodyCompositionStart}
+            onCompositionEnd={onBodyCompositionEnd}
+            onBlur={onBodyBlur}
+            onKeyDown={onBodyKeyDown}
             onDoubleClick={(event) => event.stopPropagation()}
           />
         ) : (
-          <div className="card-body">
-            {body.length ? <BodyText lines={body} /> : <p style={{ opacity: 0.6 }}>双击写点什么。</p>}
+          <div
+            className="card-body"
+            data-inline-exit={bodyExited ? "true" : undefined}
+            onAnimationEnd={() => setBodyExited(false)}
+          >
+            {body.length ? <MarkdownView text={bodyText} /> : <p style={{ opacity: 0.6 }}>双击写点什么。</p>}
           </div>
         )}
+
+        {role === "problem" && harnessExt ? (
+          <HarnessShell
+            ext={harnessExt}
+            onConfirmGate={(gateId, answerText) => api.harnessConfirmGate?.(gateId, answerText)}
+            onSkipGate={(gateId, reason) => api.harnessSkipGate?.(gateId, reason)}
+            onModeChange={(nextMode) => api.harnessSetMode?.(nextMode)}
+          />
+        ) : null}
 
         {/* 卡面只留纯被动状态提示，不放小按钮：确认 / 拍板 / 否决统一走选中后的卡外浮条。 */}
         {data.stale ? (

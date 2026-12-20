@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * 构建脚本：src/main.js（React + @xyflow/react）与全部 CSS 打包后内联进 src/template.html。
- * 产物 dist/app.html 零外部脚本、零外部样式、零网络请求，体积不超过 2 MiB。
+ * 产物 dist/app.html 零外部脚本、零外部样式、零网络请求。
+ * 体积门槛改为软建议（raw <= 1.5 MiB / gzip <= 400 KiB）：超出只打告警提示，不报错退出。
  */
 
 import { build, transform } from "esbuild";
@@ -9,6 +10,7 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(dir, "dist");
@@ -17,7 +19,9 @@ const cssPath = path.join(dir, "src", "styles.css");
 const entryPath = path.join(dir, "src", "main.js");
 const xyflowCssPath = path.join(dir, "node_modules", "@xyflow", "react", "dist", "style.css");
 
-const LIMIT = 2 * 1024 * 1024;
+/** 软建议门槛：只提醒不阻断，真超了也照常出包。 */
+const SOFT_RAW_LIMIT = 1.5 * 1024 * 1024;
+const SOFT_GZIP_LIMIT = 400 * 1024;
 
 const bundle = await build({
   entryPoints: [entryPath],
@@ -59,10 +63,15 @@ await fs.mkdir(distDir, { recursive: true });
 const outPath = path.join(distDir, "app.html");
 await fs.writeFile(outPath, html, "utf8");
 
-const bytes = Buffer.byteLength(html, "utf8");
+const buffer = Buffer.from(html, "utf8");
+const bytes = buffer.length;
 const kb = (bytes / 1024).toFixed(1);
-if (bytes > LIMIT) {
-  console.error(`构建失败：dist/app.html 为 ${kb} KiB，超过 2 MiB 上限`);
-  process.exit(1);
+const gzipBytes = gzipSync(buffer, { level: 9 }).length;
+const gzipKb = (gzipBytes / 1024).toFixed(1);
+if (bytes > SOFT_RAW_LIMIT) {
+  console.warn(`软提醒：dist/app.html 原始体积 ${kb} KiB（${bytes} 字节），超过软建议 ${(SOFT_RAW_LIMIT / 1024 / 1024).toFixed(1)} MiB；仍照常出包。`);
 }
-console.log(`已生成 dist/app.html · ${kb} KiB · 单文件零外链`);
+if (gzipBytes > SOFT_GZIP_LIMIT) {
+  console.warn(`软提醒：dist/app.html gzip 体积 ${gzipKb} KiB（${gzipBytes} 字节），超过软建议 ${SOFT_GZIP_LIMIT / 1024} KiB；仍照常出包。`);
+}
+console.log(`已生成 dist/app.html · ${kb} KiB · gzip ${gzipKb} KiB · 原始 ${bytes} 字节 · gzip ${gzipBytes} 字节 · 单文件零外链`);

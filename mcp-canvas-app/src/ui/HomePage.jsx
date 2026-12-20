@@ -171,7 +171,7 @@ export function HomePage({
     setOpenSkill((current) => (current === (skill.id || skill.path) ? "" : (skill.id || skill.path)));
   }
 
-  /** 顶栏直接开画布：名字当题目，落一张单锚点画布并直达第 3 页。 */
+  /** 顶栏直接开画布：名字当题目，落一张单问题卡画布并直达第 3 页。 */
   async function submitCanvas() {
     const name = String(canvasDraft || "").replace(/\s+/g, " ").trim();
     if (!name) {
