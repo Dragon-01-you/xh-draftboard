@@ -1453,6 +1453,46 @@ html[data-theme="dark"] {
   .conflict-bar button:hover { background: var(--orange); color: var(--on-orange); }
 }
 
+/* —— 启动加载占位：不闪空白「未命名」，只在真实取回画布前出现 —— */
+.canvas-loading {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 19;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  background: var(--overlay);
+  color: var(--ink-2);
+  font-size: var(--text-ui);
+  line-height: 1.5;
+  pointer-events: none;
+}
+.canvas-loading-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--orange);
+  opacity: 0.7;
+  animation: ff-canvas-loading-pulse 1.2s var(--ease-viscous) infinite;
+}
+@keyframes ff-canvas-loading-pulse {
+  0%, 100% { opacity: 0.32; }
+  50% { opacity: 0.86; }
+}
+
+/* —— 外部写入提示条：沿用冲突条骨架，单点暖橙区分提醒态 —— */
+.external-sync-bar {
+  z-index: 25;
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-loading-dot { animation: none; }
+}
+
 /* —— 问 AI 浮条：选中一张卡，只把这张卡作为指针发出去 —— */
 .ask-bar {
   position: fixed;
@@ -5918,11 +5958,17 @@ html[data-theme="dark"] {
   background: var(--diff-add);
 }
 .shell-save-dot[data-state="saving"] .shell-save-mark,
-.shell-save-dot[data-state="dirty"] .shell-save-mark {
+.shell-save-dot[data-state="dirty"] .shell-save-mark,
+.shell-save-dot[data-state="loading"] .shell-save-mark {
   background: var(--ink);
 }
 .shell-save-dot[data-state="conflict"] .shell-save-mark {
   background: var(--danger);
+}
+.shell-save-dot[data-state="external"] .shell-save-mark {
+  background: var(--ink-2);
+  outline: 2px solid var(--ink-2);
+  outline-offset: 2px;
 }
 .shell-save-dot[data-state="standalone"] .shell-save-mark {
   background: transparent;

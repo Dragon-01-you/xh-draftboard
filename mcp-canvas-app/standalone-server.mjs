@@ -50,6 +50,7 @@ const BODY_LIMIT = 32 * 1024 * 1024;
 const UI_STATE_LIMIT = 1024 * 1024;
 const MCP_PATH = "/mcp";
 const UI_STATE_PATH = "/api/ui-state";
+const CANVAS_VERSION_PATH = "/api/canvas-version";
 const UI_SESSION_COOKIE = "xh_session";
 const UI_SESSION_HINT = "仅限画布界面会话访问；外部进程请改走 /mcp 提案通道";
 const LOOPBACK_ORIGIN_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -340,6 +341,7 @@ export async function startStandaloneServer(options = {}) {
     toolEndpoint: "/api/tool",
     aiEndpoint: "/api/ai",
     uiStateEndpoint: UI_STATE_PATH,
+    canvasVersionEndpoint: CANVAS_VERSION_PATH,
     appToken,
     vaultRoot: path.basename(vaultRoot),
   })};</script>`;
@@ -483,6 +485,80 @@ export async function startStandaloneServer(options = {}) {
       model: AI_BASE_URL ? `remote:${AI_MODEL}` : "local-mock",
       elapsedMs: Date.now() - started,
     };
+  }
+
+  /**
+   * 只读检查画布文件版本：回环 + 同源 + 界面凭证已由路由层校验；
+   * 这里只做词法越界与真实路径核对，只回 { ok, exists, canvasPath, mtimeMs, size }，绝不带令牌。
+   */
+  async function inspectCanvasVersion(rawPath) {
+    const raw = String(rawPath || "").trim().replace(/\\/g, "/");
+    if (!raw || raw.includes("\0")) {
+      return { status: 400, payload: { error: "缺少 canvasPath" } };
+    }
+    const normalized = raw.replace(/^\.\//, "");
+    const target = path.resolve(vaultRoot, normalized);
+    const rel = path.relative(vaultRoot, target);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      return { status: 403, payload: { error: "越界访问被拒绝" } };
+    }
+    const relKey = rel.split(path.sep).join("/");
+    let rootReal = "";
+    try {
+      rootReal = await fs.realpath(vaultRoot);
+    } catch {
+      return { status: 500, payload: { error: "读取画布版本失败" } };
+    }
+    const insideRoot = (candidateReal) => {
+      const relReal = path.relative(normalizePathForCompare(rootReal), normalizePathForCompare(candidateReal));
+      return Boolean(relReal) && !relReal.startsWith("..") && !path.isAbsolute(relReal);
+    };
+    let targetReal = "";
+    try {
+      targetReal = await fs.realpath(target);
+    } catch (err) {
+      if (!err || (err.code !== "ENOENT" && err.code !== "ENOTDIR")) {
+        return { status: 500, payload: { error: "读取画布版本失败" } };
+      }
+      // 文件不存在时也核对最近已存在父目录的真实路径：经联结点越界照样 403。
+      let parent = path.dirname(target);
+      while (parent && parent.startsWith(vaultRoot)) {
+        try {
+          const parentReal = await fs.realpath(parent);
+          if (!insideRoot(parentReal)) {
+            return { status: 403, payload: { error: "越界访问被拒绝" } };
+          }
+          break;
+        } catch (inner) {
+          if (!inner || (inner.code !== "ENOENT" && inner.code !== "ENOTDIR")) {
+            return { status: 500, payload: { error: "读取画布版本失败" } };
+          }
+          if (parent === vaultRoot) break;
+          const next = path.dirname(parent);
+          if (next === parent) break;
+          parent = next;
+        }
+      }
+      return { status: 200, payload: { ok: true, exists: false, canvasPath: relKey, mtimeMs: 0, size: 0 } };
+    }
+    if (!insideRoot(targetReal)) {
+      return { status: 403, payload: { error: "越界访问被拒绝" } };
+    }
+    try {
+      const stat = await fs.stat(targetReal);
+      if (!stat.isFile()) {
+        return { status: 200, payload: { ok: true, exists: false, canvasPath: relKey, mtimeMs: 0, size: 0 } };
+      }
+      return {
+        status: 200,
+        payload: { ok: true, exists: true, canvasPath: relKey, mtimeMs: stat.mtimeMs, size: stat.size },
+      };
+    } catch (err) {
+      if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) {
+        return { status: 200, payload: { ok: true, exists: false, canvasPath: relKey, mtimeMs: 0, size: 0 } };
+      }
+      return { status: 500, payload: { error: "读取画布版本失败" } };
+    }
   }
 
   /** 把任意传入路径规范成相对工作区的正斜杠键，与 canvas_state.canvasPath 对齐。 */
@@ -839,6 +915,33 @@ export async function startStandaloneServer(options = {}) {
       }
       json(res, 200, { ok: true });
       setTimeout(() => { close().finally(() => process.exit(0)); }, 20);
+      return;
+    }
+
+    if (url.pathname === CANVAS_VERSION_PATH) {
+      if (req.method !== "GET") {
+        json(res, 405, { error: "方法不支持" });
+        return;
+      }
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问画布版本接口" });
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
+      const headerToken = String(req.headers["x-xh-app-token"] || "").trim();
+      if (!tokenEquals(headerToken, appToken)) {
+        uiUnauthorized(res, Boolean(headerToken));
+        return;
+      }
+      try {
+        const inspected = await inspectCanvasVersion(url.searchParams.get("canvasPath") || "");
+        json(res, inspected.status, inspected.payload);
+      } catch {
+        json(res, 500, { error: "读取画布版本失败" });
+      }
       return;
     }
 

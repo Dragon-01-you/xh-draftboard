@@ -87,8 +87,17 @@ import { FileMenu } from "./FileMenu.jsx";
 import { DetectivePop } from "./DetectivePop.jsx";
 import { AskAiBar } from "./AskAiBar.jsx";
 import { CloseoutModal } from "./CloseoutModal.jsx";
-import { CONFLICT_COPY, PERMISSION_LABEL } from "./labels.js";
+import { CONFLICT_COPY, EXTERNAL_SYNC_COPY, PERMISSION_LABEL } from "./labels.js";
 import { isConflictCopyPath } from "../core/conflict-policy.js";
+import {
+  CANVAS_SESSION_KEY,
+  EXTERNAL_MTIME_TOLERANCE_MS,
+  EXTERNAL_POLL_MS,
+  buildCanvasUrl,
+  missingCanvasNotice,
+  parseInitialCanvasPath,
+  planExternalSync,
+} from "../core/canvas-url.js";
 import { copyOf } from "./home-copy.js";
 import { addDemoFolder } from "./home-demo.js";
 import { HomePage } from "./HomePage.jsx";
@@ -231,6 +240,32 @@ function readLang() {
   }
 }
 
+function readSessionCanvasPath() {
+  try {
+    return sessionStorage.getItem(CANVAS_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+/** 把当前画布写进地址栏（replaceState 不占历史）并同步 sessionStorage 兜底。 */
+function persistCanvasLocation(canvasPath) {
+  const path = String(canvasPath || "").trim();
+  try {
+    const nextSearch = buildCanvasUrl(window.location.search, path);
+    const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash || ""}`;
+    window.history.replaceState(null, "", nextUrl);
+  } catch {
+    /* 地址栏不可写时仍保留会话存储兜底 */
+  }
+  try {
+    if (path) sessionStorage.setItem(CANVAS_SESSION_KEY, path);
+    else sessionStorage.removeItem(CANVAS_SESSION_KEY);
+  } catch {
+    /* 无会话存储只影响刷新兜底，不影响当前画布 */
+  }
+}
+
 /**
  * 落页规则：夹具 / 演示 / 点名画布 / 480px 窄栏都直进第 3 页思考画布，
  * 其余桌面宽屏先停在玄关，让人从主题匣里挑。
@@ -239,7 +274,7 @@ function initialPage() {
   try {
     const params = new URLSearchParams(location.search);
     if (params.get("page") === "home") return "home";
-    if (params.has("fixture") || params.has("demo") || params.get("page") === "canvas") return "canvas";
+    if (params.has("fixture") || params.has("demo") || params.get("page") === "canvas" || params.has("canvas")) return "canvas";
     if (window.innerWidth <= NARROW_MAX) return "canvas";
   } catch {
     /* 读不到 URL 就按玄关落页，绝不白屏 */
@@ -374,6 +409,7 @@ function Shell({ bridge }) {
         apiRef={wbRef}
         mode={mode}
         setMode={setMode}
+        page={page}
         theme={theme}
         lang={lang}
         onToggleTheme={toggleTheme}
@@ -416,9 +452,10 @@ function Shell({ bridge }) {
   );
 }
 
-function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, onNavigate }) {
+function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleTheme, onNavigate }) {
   const flowInstance = useReactFlow();
   const conflictCopy = CONFLICT_COPY[lang === "en" ? "en" : "zh"];
+  const externalCopy = EXTERNAL_SYNC_COPY[lang === "en" ? "en" : "zh"];
   const fitRef = useRef(flowInstance);
   fitRef.current = flowInstance;
   const projectRef = useRef(flowInstance);
@@ -436,6 +473,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
   const [toastSeq, setToastSeq] = useState(0);
   const [conflictPath, setConflictPath] = useState("");
   const [conflictBusy, setConflictBusy] = useState(false);
+  const [externalChange, setExternalChange] = useState(null);
+  const [externalBusy, setExternalBusy] = useState(false);
+  const [bootError, setBootError] = useState("");
   const [showFiles, setShowFiles] = useState(false);
   const [canvases, setCanvases] = useState([]);
   const [showDetective, setShowDetective] = useState(false);
@@ -527,6 +567,10 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
   const lastStackIdRef = useRef("");
   const expandedStackIdRef = useRef("");
   const saveStateRef = useRef("synced");
+  // 外部写入轮询：互斥标记避免上一轮未回又发下一轮；被用户选择「先不覆盖」的磁盘版本先压住，避免反复提醒。
+  const externalPollBusyRef = useRef(false);
+  const externalMutedMtimeRef = useRef(0);
+  const externalCopyRef = useRef(externalCopy);
   // 手绘笔画进行中的草稿与橡皮按压状态：用 ref 给指针事件实时读写。
   const penDraftRef = useRef(null);
   const erasingRef = useRef(false);
@@ -562,6 +606,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
   searchIndexRef.current = searchIndex;
   expandedStackIdRef.current = expandedStackId;
   saveStateRef.current = saveState;
+  externalCopyRef.current = externalCopy;
   exportOpenRef.current = exportOpen;
   ctxMenuRef.current = ctxMenu;
   moreMenuRef.current = moreMenuOpen;
@@ -816,6 +861,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
 
   async function saveNow() {
     if (modeRef.current !== "live") return;
+    // 外部写入提醒态下暂停自动写盘，等用户明确选择同步磁盘新版或保留自己的编辑。
+    if (saveStateRef.current === "external") return;
     const doc = docRef.current;
     if (!doc.canvasPath) return;
     // 并发存盘串行等待间隔（互斥轮询，不是动效等待）。
@@ -838,6 +885,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
       });
       if (result && result.conflict) {
         // 默认冲突探测只回报冲突：不落盘、不生副本，主画布路径与当前编辑内容都留着。
+        const latestMtime = Number(result.latestMtimeMs);
+        if (Number.isFinite(latestMtime) && latestMtime > 0) externalMutedMtimeRef.current = latestMtime;
+        setExternalChange(null);
         setConflictPath(result.conflictPath || "");
         setSaveState("conflict");
         return;
@@ -846,6 +896,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
         const next = { ...doc, mtimeMs: Number(result.mtimeMs) || doc.mtimeMs };
         docRef.current = next;
         setDocInfo(next);
+        externalMutedMtimeRef.current = 0;
+        setExternalChange(null);
+        setExternalBusy(false);
         setSaveState("synced");
       }
     } catch (err) {
@@ -918,6 +971,12 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
 
   function markDirty() {
     if (modeRef.current !== "live") return;
+    // 外部写入提醒条还在时继续编辑：保持提醒态并暂停自动落盘，绝不拿旧基线覆盖磁盘新版。
+    if (saveStateRef.current === "external") {
+      clearTimeout(saveTimer.current);
+      setSaveState("external");
+      return;
+    }
     setSaveState("dirty");
     scheduleSave();
   }
@@ -934,6 +993,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
     setPairedCard(null);
     setConflictPath("");
     setConflictBusy(false);
+    setExternalChange(null);
+    setExternalBusy(false);
+    externalMutedMtimeRef.current = 0;
   }
 
   /** 独立预览里从玄关点进来的画布：单张问题卡起手，纯本地演示态，不写盘。 */
@@ -1084,6 +1146,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
     setEdges(toFlowEdges(canvasObj, nextMeta));
     setConflictPath("");
     setConflictBusy(false);
+    setExternalChange(null);
+    setExternalBusy(false);
+    externalMutedMtimeRef.current = 0;
     setSaveState("synced");
     setMode("live");
     if (!options.keepHistory) {
@@ -1117,6 +1182,120 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, 
     const result = await bridge.loadCanvas(canvasPath);
     applyLoad(result);
     setShowFiles(false);
+  }
+
+  /**
+   * 启动加载：URL 的 canvas 参数 → sessionStorage 兜底 → 默认画布。
+   * 指定画布在磁盘上找不到 / 读取失败时给出明确提示，清掉无效 URL 参数后安全回退默认画布。
+   */
+  async function loadInitialCanvas() {
+    const wanted = parseInitialCanvasPath(
+      typeof location !== "undefined" ? location.search : "",
+      readSessionCanvasPath(),
+    );
+    if (wanted) {
+      let missing = false;
+      if (typeof bridge.checkCanvasVersion === "function") {
+        try {
+          const version = await bridge.checkCanvasVersion(wanted);
+          if (version && version.exists === false) missing = true;
+        } catch {
+          /* 版本端点不可用时交给下面的真实读取判定 */
+        }
+      }
+      if (!missing) {
+        try {
+          const result = await bridge.loadCanvas(wanted);
+          // mtimeMs > 0 才算磁盘上真实存在的画布；缺失文件返回 0，绝不把空壳当新画布起手保存。
+          if (result && Number(result.mtimeMs) > 0) {
+            bootLoadedRef.current = true;
+            setBootError("");
+            applyLoad(result);
+            return result;
+          }
+          missing = true;
+        } catch {
+          missing = true;
+        }
+      }
+      if (missing) {
+        // 找不到画布时提示“找不到画布 xxx，已回到默认画布”，并清掉无效的 canvas 参数。
+        notify(missingCanvasNotice(wanted));
+        persistCanvasLocation("");
+      }
+    }
+    const result = await bridge.loadCanvas();
+    bootLoadedRef.current = true;
+    setBootError("");
+    applyLoad(result);
+    return result;
+  }
+
+  /**
+   * 独立模式轮询磁盘版本：外部写入后，干净态自动同步最新画布；
+   * 有未保存改动时立刻切换为提醒态并停下自动保存，绝不静默覆盖用户编辑。
+   */
+  async function pollCanvasVersion() {
+    if (modeRef.current !== "live") return;
+    if (!bridge.httpMode || typeof bridge.checkCanvasVersion !== "function") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (externalPollBusyRef.current || savingRef.current) return;
+    const state = saveStateRef.current;
+    if (state === "conflict" || state === "saving" || state === "external") return;
+    const docs = docRef.current;
+    const canvasPath = docs && docs.canvasPath;
+    if (!canvasPath) return;
+    externalPollBusyRef.current = true;
+    try {
+      const version = await bridge.checkCanvasVersion(canvasPath);
+      if (!version) return;
+      if (modeRef.current !== "live") return;
+      if (docRef.current.canvasPath !== canvasPath) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const plan = planExternalSync({
+        saveState: saveStateRef.current,
+        version,
+        currentMtimeMs: docRef.current.mtimeMs,
+        toleranceMs: EXTERNAL_MTIME_TOLERANCE_MS,
+        mutedMtimeMs: externalMutedMtimeRef.current,
+      });
+      if (plan === "auto") {
+        const fresh = await bridge.loadCanvas(canvasPath);
+        if (modeRef.current !== "live" || docRef.current.canvasPath !== canvasPath) return;
+        if (!fresh || !(Number(fresh.mtimeMs) > 0)) return;
+        // 载入期间用户开始编辑：改为提醒，绝不覆盖当前改动。
+        if (saveStateRef.current !== "synced") {
+          clearTimeout(saveTimer.current);
+          const now = saveStateRef.current;
+          if (now !== "conflict" && now !== "saving") {
+            setExternalChange({
+              canvasPath,
+              diskMtimeMs: Number(version.mtimeMs) || 0,
+              diskSize: Number(version.size) || 0,
+            });
+            setSaveState("external");
+          }
+          return;
+        }
+        // 干净态自动同步提示：检测到外部写入，已自动同步最新画布。
+        applyLoad(fresh, { keepHistory: true });
+        notify(externalCopyRef.current.autoSynced);
+      } else if (plan === "prompt") {
+        const current = saveStateRef.current;
+        if (current === "conflict" || current === "saving" || current === "external") return;
+        clearTimeout(saveTimer.current);
+        setExternalChange({
+          canvasPath,
+          diskMtimeMs: Number(version.mtimeMs) || 0,
+          diskSize: Number(version.size) || 0,
+        });
+        setSaveState("external");
+      }
+    } catch {
+      /* 轮询失败静默跳过：端点暂不可用不打断当前编辑 */
+    } finally {
+      externalPollBusyRef.current = false;
+    }
   }
 
   function selectNode(nodeId) {
@@ -3265,6 +3444,33 @@ function clearInhale(stackId) {
     }
   }
 
+  /** 外部写入提醒条之「同步磁盘新版」：保留当前画布路径与历史栈，重载磁盘最新内容。 */
+  async function syncExternalLatest() {
+    if (modeRef.current !== "live" || externalBusy) return;
+    clearTimeout(saveTimer.current);
+    setExternalBusy(true);
+    try {
+      const fresh = await bridge.loadCanvas(docRef.current.canvasPath);
+      applyLoad(fresh, { keepHistory: true });
+      notify(externalCopy.autoSynced);
+    } catch (err) {
+      notify(externalCopy.syncFailed(err && err.message ? err.message : err));
+    } finally {
+      setExternalBusy(false);
+    }
+  }
+
+  /** 外部写入提醒条之「保留我的编辑（先不覆盖）」：收起提醒、保留当前内容与旧写盘基线，暂不覆盖磁盘。 */
+  function keepExternalMine() {
+    const diskMtime = Number(externalChange && externalChange.diskMtimeMs);
+    if (Number.isFinite(diskMtime) && diskMtime > 0) externalMutedMtimeRef.current = diskMtime;
+    clearTimeout(saveTimer.current);
+    setExternalChange(null);
+    setExternalBusy(false);
+    setSaveState("dirty");
+    notify(externalCopy.keptMine);
+  }
+
   /** 冲突三选一之「保留磁盘新版」：重载磁盘最新内容，主画布路径保持不变。 */
   async function reloadLatest() {
     if (modeRef.current !== "live") return;
@@ -3940,19 +4146,24 @@ function clearInhale(stackId) {
         else notify("独立预览模式：未连接宿主，可看可改但不写盘");
         return;
       }
-      // 宿主桥首轮消息宽限（连接调度，不是动效等待）。
-      setTimeout(async () => {
-        if (bootLoadedRef.current) return;
+      // 独立模式立即加载；宿主模式保留首轮消息宽限（连接调度，不是动效等待）。
+      const runBootLoad = async () => {
+        if (cancelled || bootLoadedRef.current) return;
         try {
-          // ?canvas= 只给独立桥预览指定画布用：带不上就退回默认画布。
-          const wanted = new URLSearchParams(location.search).get("canvas") || undefined;
-          const result = await bridge.loadCanvas(wanted);
-          bootLoadedRef.current = true;
-          applyLoad(result);
+          await loadInitialCanvas();
         } catch (err) {
-          notify(`读取画布失败：${err && err.message ? err.message : err}`);
+          if (cancelled) return;
+          bootLoadedRef.current = true;
+          const message = err && err.message ? err.message : String(err);
+          setBootError(message);
+          notify(`读取画布失败：${message}`);
         }
-      }, 1500);
+      };
+      if (bridge.httpMode) {
+        await runBootLoad();
+      } else {
+        setTimeout(runBootLoad, 1500);
+      }
     })();
 
     return () => {
@@ -3964,6 +4175,21 @@ function clearInhale(stackId) {
       saveViewportNow();
     };
     // 只在挂载时接线一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 当前画布写入地址栏与 sessionStorage：刷新后仍停在当前画布，replaceState 不污染历史栈。
+  useEffect(() => {
+    if (page !== "canvas" || mode !== "live" || !docInfo.canvasPath) return;
+    persistCanvasLocation(docInfo.canvasPath);
+  }, [page, mode, docInfo.canvasPath]);
+
+  // 独立模式每 2.5 秒对比磁盘版本；页面不可见 / 冲突态 / 保存中 / 已在提醒态时由轮询内部跳过。
+  useEffect(() => {
+    if (!bridge.httpMode || typeof bridge.checkCanvasVersion !== "function") return undefined;
+    const timer = setInterval(() => { pollCanvasVersion(); }, EXTERNAL_POLL_MS);
+    return () => clearInterval(timer);
+    // 依赖全是 ref 与稳定 setter：挂载后只建一枚轮询定时器
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -4870,6 +5096,12 @@ function clearInhale(stackId) {
             </button>
           )}
         </ReactFlow>
+        {mode === "boot" ? (
+          <div className="canvas-loading" role="status" aria-live="polite">
+            <span className="canvas-loading-dot" aria-hidden="true" />
+            <span>{bootError ? `画布载入失败：${bootError}` : "正在载入画布…"}</span>
+          </div>
+        ) : null}
         <svg
           ref={penOverlayRef}
           className="pen-overlay"
@@ -5006,9 +5238,9 @@ function clearInhale(stackId) {
       ) : null}
 
       <TopLeft
-        canvasName={canvasName}
-        problemQuestion={problemQuestion}
-        saveState={mode === "boot" ? "saving" : saveState}
+        canvasName={mode === "boot" ? (bootError ? "未载入画布" : "载入画布…") : canvasName}
+        problemQuestion={mode === "boot" ? "正在读取磁盘画布，请稍候" : problemQuestion}
+        saveState={mode === "boot" ? "loading" : saveState}
         onBack={() => {
           saveViewportNow();
           onNavigate("home");
@@ -5659,6 +5891,20 @@ function clearInhale(stackId) {
             <button type="button" onClick={reloadLatest}>{conflictCopy.keepDisk}</button>
             <button type="button" onClick={saveConflictCopy} disabled={conflictBusy}>{conflictCopy.saveCopy}</button>
             <button type="button" onClick={cancelConflict} disabled={conflictBusy}>{conflictCopy.cancel}</button>
+          </div>
+        </div>
+      ) : null}
+
+      {saveState === "external" ? (
+        <div
+          className="conflict-bar external-sync-bar"
+          role="alertdialog"
+          aria-label="外部写入提醒：磁盘有新变化（外部写入）/ 同步磁盘新版 / 保留我的编辑（先不覆盖）"
+        >
+          <span>{externalCopy.lead}</span>
+          <div className="conflict-actions">
+            <button type="button" onClick={syncExternalLatest} disabled={externalBusy}>{externalCopy.syncDisk}</button>
+            <button type="button" onClick={keepExternalMine} disabled={externalBusy}>{externalCopy.keepMine}</button>
           </div>
         </div>
       ) : null}

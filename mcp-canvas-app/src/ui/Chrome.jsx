@@ -4,8 +4,10 @@ import { PERMISSION_LABEL } from "./labels.js";
 const SAVE_TEXT = {
   synced: "已同步",
   saving: "保存中",
+  loading: "载入中",
   dirty: "未保存",
   conflict: "冲突",
+  external: "有外部更新",
   standalone: "独立预览",
 };
 

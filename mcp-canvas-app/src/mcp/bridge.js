@@ -45,6 +45,7 @@ function standaloneEndpoints() {
     toolEndpoint: String(cfg.toolEndpoint),
     aiEndpoint: cfg.aiEndpoint ? String(cfg.aiEndpoint) : "",
     uiStateEndpoint: cfg.uiStateEndpoint ? String(cfg.uiStateEndpoint) : "",
+    canvasVersionEndpoint: cfg.canvasVersionEndpoint ? String(cfg.canvasVersionEndpoint) : "",
     appToken: typeof cfg.appToken === "string" ? cfg.appToken : "",
   };
 }
@@ -194,6 +195,24 @@ export function createBridge() {
     },
     async saveCanvas(payload) {
       return callTool("app_save_canvas", payload);
+    },
+    /**
+     * 独立浏览器模式专用：只读检查磁盘画布的 mtimeMs 与大小，用于感知外部写入。
+     * 非独立模式或无该端点时返回 null，由调用方跳过轮询。
+     */
+    async checkCanvasVersion(canvasPath) {
+      if (!bridge.httpMode || !bridge.endpoints || !bridge.endpoints.canvasVersionEndpoint) return null;
+      const path = String(canvasPath || "").trim();
+      if (!path) return null;
+      const uiToken = bridge.endpoints.appToken || hostToken();
+      const headers = {};
+      if (uiToken) headers["x-xh-app-token"] = uiToken;
+      const endpoint = bridge.endpoints.canvasVersionEndpoint;
+      const sep = endpoint.includes("?") ? "&" : "?";
+      const res = await fetch(`${endpoint}${sep}canvasPath=${encodeURIComponent(path)}`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `检查画布版本失败（HTTP ${res.status}）`);
+      return data;
     },
     async readVaultAsset(filePath, options) {
       const args = { filePath };
