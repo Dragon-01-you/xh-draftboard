@@ -3,6 +3,7 @@ import { titleOf } from "./canvas-model.js";
 import {
   FOLDER_SNAP_RADIUS,
   applySlotSnapAndSwap,
+  computeAdaptiveShelfLayout,
   computeFolderSlots,
   findNearestSlot,
 } from "../core/folder-spatial.js";
@@ -45,7 +46,7 @@ function sizeOfMember(node) {
 }
 
 /** 图片成员：通过只读素材通道取回小缩略图；读不到时退回扩展名徽标，绝不空白。 */
-function ImageThumb({ file, caption }) {
+function ImageThumb({ file, caption, onNaturalSize }) {
   const api = useCanvasApi();
   const [src, setSrc] = useState("");
   useEffect(() => {
@@ -62,7 +63,22 @@ function ImageThumb({ file, caption }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file]);
   if (src) {
-    return <img className="stack-member-thumb" src={src} alt={caption} draggable={false} />;
+    return (
+      <img
+        className="stack-member-thumb"
+        src={src}
+        alt={caption}
+        draggable={false}
+        onLoad={(event) => {
+          const img = event.currentTarget;
+          const width = Number(img.naturalWidth);
+          const height = Number(img.naturalHeight);
+          if (width > 0 && height > 0 && typeof onNaturalSize === "function") {
+            onNaturalSize({ width, height });
+          }
+        }}
+      />
+    );
   }
   return (
     <div className="stack-member-thumb is-empty">
@@ -94,7 +110,7 @@ function TextFileExcerpt({ file }) {
 }
 
 /** 成员卡正文：图片给缩略图，PDF 给扩展名徽标，文本 / 代码给徽标加摘录，文本卡给标题与摘要。 */
-function MemberBody({ node }) {
+function MemberBody({ node, onNaturalSize }) {
   const file = String(node.data?.file || "");
   if (!file) {
     return <p className="stack-member-snippet">{snippetOf(node.data?.text) || "（没有更多正文）"}</p>;
@@ -103,7 +119,7 @@ function MemberBody({ node }) {
   if (IMAGE_RE.test(file)) {
     return (
       <div className="stack-member-media">
-        <ImageThumb file={file} caption={caption} />
+        <ImageThumb file={file} caption={caption} onNaturalSize={onNaturalSize} />
       </div>
     );
   }
@@ -179,6 +195,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
   const orderKey = memberIds
     .map((id) => String((nodesMeta[id] && nodesMeta[id].stackOrder) ?? ""))
     .join("|");
+  const savedPosKey = JSON.stringify(entry.memberShelfPos || {});
   const slotOrderSeed = useMemo(
     () => buildSlotOrder(memberIds, nodesMeta),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -208,8 +225,12 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
   const [drag, setDrag] = useState(null);
   const [dragGhost, setDragGhost] = useState(null);
   const [status, setStatus] = useState("");
+  const [naturalSizes, setNaturalSizes] = useState({});
+  const [pendingPos, setPendingPos] = useState({});
+  const [compactOpen, setCompactOpen] = useState(false);
 
-  const slots = useMemo(() => {
+  // 保留 V05 自适应槽位：480×800 窄屏 2 列修复不回退，同时作为自适应书架空数据时的兜底。
+  const classicSlots = useMemo(() => {
     const slotCount = Math.max(order.length, 4);
     const sizes = Array.from({ length: slotCount }, (_, index) => {
       const member = nodeById.get(order[index]);
@@ -217,9 +238,73 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
     });
     // 不再写死 4 列：舞台宽度不足 640px（如 480×800 窄屏）时由 computeFolderSlots 自动切 2 列，标题与按钮不裁切。
     return computeFolderSlots(order.length, stage.width, stage.height, { sizes, gap: 18, padding: 30 });
-  }, [order, nodeById, stage.width, stage.height, stage]);
+  }, [order, nodeById, stage.width, stage.height]);
+
+  // V08：按成员真实比例做内容感知初始书架摆放；手拖坐标从 meta.memberShelfPos 恢复并保留。
+  const adaptive = useMemo(() => {
+    const items = [];
+    for (const id of order) {
+      if (!id) continue;
+      const member = nodeById.get(id);
+      if (!member) continue;
+      const size = sizeOfMember(member);
+      const natural = naturalSizes[id] || {};
+      const file = String(member.data?.file || "");
+      const reservedWidth = Number(member.data?.reservedWidth);
+      const reservedHeight = Number(member.data?.reservedHeight);
+      items.push({
+        id,
+        kind: IMAGE_RE.test(file) ? "image" : (file ? "file" : "note"),
+        title: labelOf(member),
+        width: size.width,
+        height: size.height,
+        naturalWidth: Number(natural.width) > 0 ? natural.width : (reservedWidth > 0 ? reservedWidth : size.width),
+        naturalHeight: Number(natural.height) > 0 ? natural.height : (reservedHeight > 0 ? reservedHeight : size.height),
+      });
+    }
+    const saved = {
+      ...(entry.memberShelfPos && typeof entry.memberShelfPos === "object" ? entry.memberShelfPos : {}),
+      ...pendingPos,
+    };
+    return computeAdaptiveShelfLayout(items, stage.width, stage.height, {
+      gap: 24,
+      padding: 24,
+      clearance: 24,
+      memberShelfPos: saved,
+      stackOrder: order.filter(Boolean),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order, nodeById, stage.width, stage.height, naturalSizes, pendingPos, savedPosKey]);
+
+  const slots = useMemo(() => {
+    if (!adaptive.items.length) return classicSlots;
+    return adaptive.items
+      .map((item) => ({
+        ...item,
+        index: order.indexOf(item.id),
+        cx: item.x + item.width / 2,
+        cy: item.y + item.height / 2,
+      }))
+      .sort((a, b) => a.index - b.index);
+  }, [adaptive, classicSlots, order]);
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
+  const slotByMember = useMemo(
+    () => new Map(slots.filter((slot) => slot.id).map((slot) => [slot.id, slot])),
+    [slots],
+  );
+  const shelfIndexById = useMemo(() => {
+    const map = new Map();
+    order.filter(Boolean).forEach((id, index) => map.set(id, index));
+    return map;
+  }, [order]);
+  const rememberNaturalSize = (id, size) => {
+    setNaturalSizes((prev) => {
+      const cur = prev[id];
+      if (cur && cur.width === size.width && cur.height === size.height) return prev;
+      return { ...prev, [id]: size };
+    });
+  };
 
   const close = () => {
     if (typeof api.collapseStack === "function") api.collapseStack();
@@ -335,14 +420,37 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
       const center = { x: rawLeft + state.width / 2, y: rawTop + state.height / 2 };
       const nearest = findNearestSlot(center, slotsRef.current, FOLDER_SNAP_RADIUS);
       if (!nearest) {
-        setStatus("松手回到原槽位：距槽位中心超过 54px 不吸附");
+        // V08：不再锁死槽位——手拖松手即记为自由坐标，写进 meta.memberShelfPos，重开仍保留。
+        const pad = 24;
+        const maxLeft = Math.max(pad, rect.width - state.width - pad);
+        const maxTop = Math.max(pad, rect.height - state.height - pad);
+        const pos = {
+          x: Math.round(Math.min(maxLeft, Math.max(pad, rawLeft)) * 100) / 100,
+          y: Math.round(Math.min(maxTop, Math.max(pad, rawTop)) * 100) / 100,
+          width: state.width,
+          height: state.height,
+        };
+        setPendingPos((prev) => ({ ...prev, [state.id]: pos }));
+        if (typeof api.setMemberShelfPos === "function") {
+          api.setMemberShelfPos(stackId, state.id, pos, { silentHistory: false });
+        }
+        setStatus("已记录自由位置，重开仍保留");
         return;
       }
       const result = applySlotSnapAndSwap(orderRef.current, state.id, nearest.index);
       if (!result.snapped) return;
       orderRef.current = result.orderIds;
       setOrder(result.orderIds);
+      setPendingPos((prev) => {
+        if (!prev[state.id]) return prev;
+        const next = { ...prev };
+        delete next[state.id];
+        return next;
+      });
       if (typeof api.setStackOrder === "function") api.setStackOrder(stackId, result.orderIds);
+      if (typeof api.setMemberShelfPos === "function") {
+        api.setMemberShelfPos(stackId, state.id, null, { silentHistory: true });
+      }
       setStatus("已吸附对齐");
     };
     const onPointerUp = (event) => finishDrag(event, false);
@@ -375,7 +483,13 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
   }, []);
 
   return (
-    <div className="stack-sheet ff-stage-inside" data-layout="grid" data-narrow={narrow ? "true" : undefined}>
+    <div
+      className="stack-sheet ff-stage-inside"
+      data-layout="grid"
+      data-layout-mode={adaptive.mode}
+      data-compact={adaptive.compactGrid ? "true" : undefined}
+      data-narrow={narrow ? "true" : undefined}
+    >
       <div
         className="stack-sheet-scrim"
         role="presentation"
@@ -404,6 +518,17 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
             <h3 className="stack-sheet-title">{title}</h3>
           </div>
           <span className="stack-sheet-count">{orderedMembers.length} 项</span>
+          {adaptive.compactGrid ? (
+            <button
+              type="button"
+              className="text-btn ff-compact-hint"
+              data-compact-open={compactOpen ? "true" : "false"}
+              title="紧凑网格只是可选查看态：点一下在紧凑网格与自由画布之间切换，成员仍可手拖"
+              onClick={() => setCompactOpen((open) => !open)}
+            >
+              {adaptive.showAllHint || `查看全部 ${orderedMembers.length} 项`}
+            </button>
+          ) : null}
           <button
             type="button"
             className="text-btn ff-stage-rename"
@@ -419,14 +544,20 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
           <span className="ff-stage-status" role="status" data-snapped={status === "已吸附对齐" ? "true" : undefined}>{status || "拖动卡片靠近槽位中心 54px 会高亮并磁吸"}</span>
         </header>
 
-        <div className="ff-stage" ref={stageRef}>
+        <div
+          className="ff-stage"
+          ref={stageRef}
+          data-layout-mode={adaptive.mode}
+          data-compact={adaptive.compactGrid ? "true" : undefined}
+          data-compact-open={compactOpen ? "true" : "false"}
+        >
           {slots.map((slot) => {
-            const occupantId = order[slot.index];
+            const occupantId = slot.id || order[slot.index];
             const occupied = Boolean(occupantId && nodeById.get(occupantId));
             const hot = Boolean(drag && drag.snapIndex === slot.index && drag.id !== occupantId);
             return (
               <div
-                key={slot.index}
+                key={`${slot.index}-${slot.id || "empty"}`}
                 className="ff-slot"
                 data-empty={occupied ? undefined : "true"}
                 data-highlight={hot ? "true" : undefined}
@@ -440,7 +571,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
 
           {orderedMembers.map((node) => {
             const slotIndex = order.indexOf(node.id);
-            const slot = slots[slotIndex];
+            const slot = slotByMember.get(node.id) || slots[slotIndex];
             if (!slot) return null;
             const locked = Boolean(node.data?.locked || entry.locked);
             const highlighted = highlightedMemberId === node.id;
@@ -451,18 +582,28 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
             const width = active ? drag.width : slot.width;
             const height = active ? drag.height : slot.height;
             const swapTarget = Boolean(drag && drag.snapIndex === slotIndex && drag.id !== node.id);
+            const staggerIndex = shelfIndexById.get(node.id) ?? slotIndex;
             return (
               <article
                 key={node.id}
                 ref={(el) => { memberRefs.current[node.id] = el; }}
                 className="stack-member ff-slot-card"
                 data-slot-index={slotIndex}
+                data-layout-mode={adaptive.mode}
+                data-saved={slot.saved ? "true" : undefined}
+                data-shelf-row={slot.row}
                 data-highlighted={highlighted ? "true" : undefined}
                 data-dragging={active ? "true" : undefined}
                 data-snapping={active && drag.snapIndex === slotIndex ? "true" : undefined}
                 data-swap-target={swapTarget ? "true" : undefined}
                 data-media={isImage ? "image" : undefined}
-                style={{ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` }}
+                style={{
+                  left: `${left}px`,
+                  top: `${top}px`,
+                  width: `${width}px`,
+                  height: `${height}px`,
+                  "--stagger-i": staggerIndex,
+                }}
                 onPointerDown={(event) => {
                   if (locked) return;
                   if (event.button !== undefined && event.button !== 0 && event.pointerType === "mouse") return;
@@ -493,7 +634,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
                   {node.data?.locked ? <span className="stack-member-lock">已锁定</span> : null}
                 </div>
                 <div className="ff-slot-card-body">
-                  <MemberBody node={node} />
+                  <MemberBody node={node} onNaturalSize={(size) => rememberNaturalSize(node.id, size)} />
                 </div>
                 <div className="stack-member-acts">
                   <button
@@ -564,7 +705,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
 
         <footer className="stack-sheet-foot">
           <span className="stack-sheet-note">
-            按住卡片拖到另一个槽位中心 54px 内松手会吸附对齐并交换位置；拖出面板松手落回外部画布（吸附误差 ≤ {SNAP_MAX_ERROR_PX}px）。
+            按住卡片拖到另一个槽位中心 54px 内松手会吸附对齐并交换位置；松手在槽位半径外则记为自由坐标，重开仍保留；拖出面板松手落回外部画布（吸附误差 ≤ {SNAP_MAX_ERROR_PX}px）。
           </span>
           <button type="button" className="text-btn" onClick={close}>收拢</button>
         </footer>

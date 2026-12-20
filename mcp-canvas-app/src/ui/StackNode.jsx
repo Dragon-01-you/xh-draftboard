@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { folderInkWashStyle } from "../core/color-wheel.js";
+import { folderIconById } from "../core/folder-icons.js";
 import { SIDES } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
 
@@ -8,6 +9,40 @@ const POS = { top: Position.Top, right: Position.Right, bottom: Position.Bottom,
 
 /** 衬底最多三张：再多只是重复的边角，反而看不清是一个文件夹。 */
 const BACKINGS = [1, 2, 3];
+
+/** 收起态成员缩略 peek：最多 3 张，图片走真实缩略，其他用类型字标兜底。 */
+function PeekThumb({ item, index }) {
+  const api = useCanvasApi();
+  const [src, setSrc] = useState("");
+  const kind = String(item?.kind || "text");
+  const file = String(item?.file || "");
+  useEffect(() => {
+    let alive = true;
+    if (kind === "image" && file && typeof api.readAsset === "function") {
+      Promise.resolve(api.readAsset(file))
+        .then((data) => {
+          if (alive && typeof data === "string" && data) setSrc(data);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [api, kind, file]);
+  if (!item) return null;
+  const mark = kind === "image" ? "图" : (kind === "file" ? "件" : "文");
+  return (
+    <span
+      className="stack-peek-thumb"
+      data-kind={kind}
+      data-peek-index={index}
+      title={String(item.title || "")}
+    >
+      {src ? <img src={src} alt="" draggable={false} /> : <span className="stack-peek-mark" aria-hidden="true">{mark}</span>}
+      <span className="stack-peek-title">{String(item.title || "")}</span>
+    </span>
+  );
+}
 
 /**
  * 文件夹收起态（画布统一文件夹外观）：
@@ -29,6 +64,18 @@ export const StackNode = memo(function StackNode({ id, data, selected }) {
   const memberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
   const memberTitles = Array.isArray(data.memberTitles) ? data.memberTitles.filter(Boolean) : [];
   const count = memberIds.length;
+  const sizeTier = String(data.sizeTier || (count === 0 ? "small" : (count <= 2 ? "medium" : "large")));
+  const peekCount = Number.isFinite(Number(data.peekCount)) ? Math.min(3, Math.max(0, Number(data.peekCount))) : Math.min(3, count);
+  const peekOverflow = Number.isFinite(Number(data.peekOverflow)) ? Math.max(0, Number(data.peekOverflow)) : Math.max(0, count - 3);
+  const memberPeek = Array.isArray(data.memberPeek) && data.memberPeek.length
+    ? data.memberPeek.slice(0, 3)
+    : memberIds.slice(0, 3).map((memberId, index) => ({
+      id: memberId,
+      title: memberTitles[index] || `第 ${index + 1} 项`,
+      file: "",
+      kind: "text",
+    }));
+  const peekLabel = count > 3 ? "3+" : String(peekCount);
   const kindSummary = String(data.kindSummary || "");
   const previewTitles = memberTitles.slice(0, 3);
   const dropOver = data.dropOver === true;
@@ -37,6 +84,7 @@ export const StackNode = memo(function StackNode({ id, data, selected }) {
   const folderColor = String(data.color || "");
   const theme = data.theme === "dark" ? "dark" : "light";
   const inkWash = folderColor ? folderInkWashStyle(folderColor, theme) : null;
+  const folderIcon = folderIconById(data.folderIcon);
   const colorConfirm = data.colorConfirm === true;
   const fanCards = Array.from({ length: Math.min(4, Math.max(1, count)) }, (_, index) => ({
     id: memberIds[index] || `fan-${index}`,
@@ -121,10 +169,18 @@ export const StackNode = memo(function StackNode({ id, data, selected }) {
       data-color-preview={data.colorPreview === true ? "true" : undefined}
       data-color-confirm={colorConfirm ? "true" : undefined}
       data-folder-color={folderColor || undefined}
+      data-folder-icon={folderIcon.id}
+      data-size-tier={sizeTier}
+      data-peek-count={peekCount}
+      data-peek-label={peekLabel}
+      data-peek-overflow={peekOverflow}
+      data-member-count={count}
     >
       <span className="stack-tab" aria-hidden="true">
-        <svg viewBox="0 0 18 14" width="15" height="12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
-          <path d="M1.6 3.2a1.2 1.2 0 0 1 1.2-1.2h3.4l1.5 1.6h7.5a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H2.8a1.2 1.2 0 0 1-1.2-1.2z" />
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+          {folderIcon.paths.map((d, index) => (
+            <path key={index} d={d} />
+          ))}
         </svg>
       </span>
       <div className="stack-backings" aria-hidden="true">
@@ -193,13 +249,23 @@ export const StackNode = memo(function StackNode({ id, data, selected }) {
 
         <div className="stack-head">
           <span className="stack-kicker">
-            <svg viewBox="0 0 18 14" width="12" height="10" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
-              <path d="M1.6 3.2a1.2 1.2 0 0 1 1.2-1.2h3.4l1.5 1.6h7.5a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H2.8a1.2 1.2 0 0 1-1.2-1.2z" />
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {folderIcon.paths.map((d, index) => (
+                <path key={index} d={d} />
+              ))}
             </svg>
             文件夹
           </span>
           {data.locked ? <span className="stack-locked">已锁定</span> : null}
         </div>
+        {peekCount > 0 ? (
+          <div className="stack-peek-strip" data-peek-count={peekCount} data-peek-label={peekLabel} aria-hidden="true">
+            {memberPeek.map((item, index) => (
+              <PeekThumb key={item.id || index} item={item} index={index} />
+            ))}
+            {peekOverflow > 0 ? <span className="stack-peek-more" data-peek-more={peekOverflow}>+{peekOverflow}</span> : null}
+          </div>
+        ) : null}
         {renaming ? (
           <input
             ref={inputRef}

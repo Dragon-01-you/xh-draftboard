@@ -2,6 +2,23 @@
 
 记录本仓库主要可验证的工程改动；所有条目的断言数与构建体积均来自本地实际运行结果。
 
+## [Unreleased / v1 Complete (15/16 Slices)] - 2026-12-20
+
+本批完成 LobeHub MCP 索引优化（`7d93f82`：3 Prompts / 2 只读 Resources / `server.json` / `smithery.yaml` / `glama.json` / 官方认领徽章）与 Spec `#15` 剩余 6 票（`#22` V07 / `#23` V08 / `#24` V09 / `#27` V12 / `#28` V13 / `#30` V15）。截至本批，`#16–#30` 共 15 张业务垂直切片全部验证关闭，仅 `#31`（V16 独立 `component` 仓库建仓抽取）待主创确认建仓。
+
+### 新增与完善
+- **全卡型编辑、图标与外观面板（`#22` V07）**：新增 `src/core/folder-icons.js`（8 枚单色线性图标白名单）与 `src/ui/AppearancePanel.jsx`（复用 `theme-config.js` 的 9 项白名单 token 覆写、纯白/注入拦截、镜像 `meta.themeOverrides`、一键恢复默认 Flexoki）；蓝图非法 SVG 保留上次合法画面；媒体卡支持标题/说明与安全替换文件；普通卡保留 5 档低饱和纸色 + 无色。
+- **自适应文件夹布局与媒体自然比例（`#23` V08）**：收起态三档尺寸 `200×88` / `244×104` / `300×136`（封顶 `320×168`）与 `0/1/2/3+` 缩略 peek；内容感知 shelf 初始摆放（`>12` 项切紧凑网格、`meta.memberShelfPos` 记住手拖坐标）；媒体卡自然比例 `220–520` 不裁图；新增只读 MCP 工具 `describe_asset`（含 7 色参考色板与防穿越）。
+- **零依赖导出与可恢复备份（`#24` V09）**：新增 `src/core/export-bundle.js`（标准 CRC32 + UTF-8 ZIP 编解码）与 `src/ui/ExportPanel.jsx`（`⌘/Ctrl+E`，先看文件树再导出）；分离 `Markdown 包 (.zip)` 与 `结构化备份 (.zip)` / 恢复两条出口；`server.mjs` 新增 `app_export_markdown` / `app_export_backup` / `app_restore_backup`，往返逐项差值 `diffs.total = 0`。
+- **Harness 完整关卡与学会验收（`#27` V12）**：在 `extensions["problem-harness"]` 上补齐证据（事实/假设+来源）、方案取舍（非简单题 `>= 2` 方案+代价/反例/`changeMindWhen`）、`<= 30` 分钟行动+判据、复盘四段可复用卡（`/api/ai` 只提问挑刺不代写）、`L1→L4` 学会等级判定（未过 L3 不标「已学会」）与全部跳过印章导出至 `harness.md`。
+- **四角外壳、键鼠语法表与视觉纪律（`#28` V13）**：新增 `src/core/interaction-grammar.js` 与 `src/ui/ShortcutHelp.jsx`（`?` 打开）；收敛为四角圆形/胶囊外壳（触控 `>= 40px` / 主操作 `>= 44px`，无重顶栏）；统一 `Esc` 严格五层退出栈；亮色对比度 `4.97–18.62:1` / 暗色 `4.67–10.77:1`，暗色外壳去发光白块。
+- **原理蓝图三样张、白名单消毒与旧标注迁移（`#30` V15）**：`src/core/blueprint.js` 新增冻结三样张（`flowchart` / `mindmap` / `architecture`）；强化 SVG 白名单消毒与导出 `.svg` 强制消毒；统一三档语义缩放（`>= 0.8` / `>= 0.55` / `< 0.55`）与 `PillEdge` `140ms` 淡切；`migrateLegacyDslAnnotations` 幂等迁入 `annotations[]` 并移除旧键。
+
+### 验证
+- `mcp-canvas-app/test/smoke.test.mjs`：**177 组断言全部通过**（`0` 失败）。
+- `mcp-canvas-app/dist/app.html`：单文件零外链、零纯白，原始 **1260.5 KiB（1,290,772 字节）** / gzip **355.6 KiB（364,086 字节）**。
+- 真机双视口全链路 E2E（`1280×800` 与 `480×800`，覆盖四角外壳、Harness 轨道与澄清关、`ShortcutHelp`、`ExportPanel`、`V06` 原地单一编辑面）：**0 Console Error / 0 Pageerror**。
+
 ## [Unreleased / v1 Core + V14] - 2026-12-20
 
 本批完成 Spec `#15` 核心主链 8 票（`#16` V01 / `#25` V10 / `#17` V02 / `#18` V03 / `#19` V04 / `#20` V05 / `#21` V06 / `#26` V11）及弹性目标 `#29`（V14 调色圆球）+ 最小挂载层 `#28` 底部上下文胶囊。

@@ -425,9 +425,10 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         {role === "problem" && harnessExt ? (
           <HarnessShell
             ext={harnessExt}
-            onConfirmGate={(gateId, answerText) => api.harnessConfirmGate?.(gateId, answerText)}
-            onSkipGate={(gateId, reason) => api.harnessSkipGate?.(gateId, reason)}
+            onConfirmGate={(gateId, answerText, patch) => api.harnessConfirmGate?.(gateId, answerText, patch)}
+            onSkipGate={(gateId, reason, patch) => api.harnessSkipGate?.(gateId, reason, patch)}
             onModeChange={(nextMode) => api.harnessSetMode?.(nextMode)}
+            onPatch={(patch, note) => api.harnessPatch?.(patch, note)}
           />
         ) : null}
 

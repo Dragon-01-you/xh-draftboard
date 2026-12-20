@@ -35,6 +35,7 @@ import {
 import {
   HARNESS_KEY,
   buildClarifyFirstResponse,
+  buildReviewCritiqueResponse,
   readHarnessExtension,
   shouldClarifyFirst,
 } from "./src/core/harness-shell.js";
@@ -372,6 +373,31 @@ export async function startStandaloneServer(options = {}) {
           stageId: clarify.stageId,
           questions: clarify.questions,
           hint: clarify.hint,
+        },
+        model: AI_BASE_URL ? `remote:${AI_MODEL}` : "local-mock",
+        elapsedMs: Date.now() - started,
+      };
+    }
+    // V12 复盘挑刺：复盘阶段或提问涉及总结 / 写卡时，只指出四段缺项与追问，绝不代写可复用卡正文并落盘。
+    const critique = harnessExt
+      ? buildReviewCritiqueResponse({ question, reviewCard: harnessExt.reviewCard, ext: harnessExt })
+      : null;
+    if (critique) {
+      return {
+        nodeId,
+        nodeTitle,
+        question,
+        nodeTextChars: Array.from(nodeText).length,
+        answer: critique.text,
+        clarifyFirst: false,
+        critique: true,
+        review: {
+          stageId: critique.stageId,
+          missingSections: critique.missingSections,
+          filledSections: critique.filledSections,
+          questions: critique.questions,
+          hint: critique.hint,
+          mastery: critique.mastery,
         },
         model: AI_BASE_URL ? `remote:${AI_MODEL}` : "local-mock",
         elapsedMs: Date.now() - started,

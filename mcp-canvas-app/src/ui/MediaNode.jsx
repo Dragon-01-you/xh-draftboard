@@ -2,6 +2,11 @@
 import { Handle, Position } from "@xyflow/react";
 import { SIDES } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
+import {
+  MEDIA_PLACEHOLDER_DIMENSIONS,
+  MEDIA_PLACEHOLDER_LABEL,
+  clampMediaDimensions,
+} from "../core/folder-spatial.js";
 
 const POS = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 
@@ -37,6 +42,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
   const [note, setNote] = useState("");
   const [excerpt, setExcerpt] = useState("");
   const [loading, setLoading] = useState(false);
+  const [broken, setBroken] = useState(false);
+  const [dims, setDims] = useState(() => clampMediaDimensions(data.reservedWidth, data.reservedHeight));
 
   const file = String(data.file || "");
   const isPdf = PDF_RE.test(file);
@@ -46,7 +53,11 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
   const isText = !isPdf && !isImage && !isVideo && TEXT_RE.test(file);
   // 既不是图 / 视频，也不是纸面能读的文本：只给文件摘要，绝不让它卡在「正在取图」。
   const isOtherFile = !isPdf && !isImage && !isVideo && !isText;
-  const caption = file.split("/").pop() || "未命名素材";
+  const fileName = file.split("/").pop() || "未命名素材";
+  const ownTitle = String(data.title || "").replace(/\s+/g, " ").trim();
+  const ownCaption = String(data.caption || "").replace(/\s+/g, " ").trim();
+  const displayName = ownTitle || fileName;
+  const altText = ownCaption || displayName;
   const offline = Boolean(api.assetOffline);
   const badge = isImage
     ? "IMG"
@@ -62,6 +73,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
     setNote("");
     setExcerpt("");
     setLoading(false);
+    setBroken(false);
+    setDims(clampMediaDimensions(data.reservedWidth, data.reservedHeight));
     if (!file) {
       setNote("这个节点还没有绑定文件：删掉重拖一张，或让宿主补上文件路径。");
       return () => { alive = false; };
@@ -101,7 +114,26 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
         setNote(`读取失败：${err && err.message ? err.message : err}。可双击在右侧栏重试，或点「系统打开原文件」。`);
       });
     return () => { alive = false; };
-  }, [file, isPdf, isText, isOtherFile, isVideo, offline, api]);
+  }, [file, isPdf, isText, isOtherFile, isVideo, offline, api, data.reservedWidth, data.reservedHeight]);
+
+  const applyNaturalSize = (naturalWidth, naturalHeight) => {
+    const next = clampMediaDimensions(naturalWidth, naturalHeight);
+    if (next.fallback) return;
+    setBroken(false);
+    setDims(next);
+  };
+
+  const onMediaError = () => {
+    setBroken(true);
+    setDims(clampMediaDimensions(0, 0));
+    setNote(MEDIA_PLACEHOLDER_LABEL);
+  };
+
+  const frameStyle = {
+    aspectRatio: `${dims.width} / ${dims.height}`,
+    "--media-w": `${dims.width}px`,
+    "--media-h": `${dims.height}px`,
+  };
 
   const openDrawer = (event) => {
     if (event) event.stopPropagation();
@@ -128,7 +160,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
             <span className="pdf-badge">PDF</span>
             <span className="pdf-card-size">{sizeLabel(data.bytes) || "文档"}</span>
           </div>
-          <div className="pdf-card-name" title={file}>{caption}</div>
+          <div className="pdf-card-name" title={file}>{displayName}</div>
+          {ownCaption ? <div className="pdf-card-caption" title={ownCaption}>{ownCaption}</div> : null}
           <div className="pdf-card-path" title={file}>{file}</div>
           <p className="pdf-card-note">
             {offline ? OFFLINE_NOTE : "双击在右侧栏预览 PDF；翻页与批注交给系统阅读器。"}
@@ -141,14 +174,21 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
   // 图片 / 短视频还没读到数据时：照样给徽章、文件名与原因，不渲染空框。
   if ((isImage || isVideo) && !src) {
     return (
-      <div className="media-node file-node" onDoubleClick={openDrawer} title="双击在右侧栏查看">
+      <div
+        className="media-node file-node"
+        data-reserved-width={dims.width}
+        data-reserved-height={dims.height}
+        onDoubleClick={openDrawer}
+        title="双击在右侧栏查看"
+      >
         {handles}
         <div className="file-card">
           <div className="file-card-head">
             <span className="file-badge">{badge}</span>
-            <span className="file-card-name" title={file}>{caption}</span>
+            <span className="file-card-name" title={file}>{displayName}</span>
             {sizeLabel(data.bytes) ? <span className="file-card-size">{sizeLabel(data.bytes)}</span> : null}
           </div>
+          {ownCaption ? <div className="file-card-caption" title={ownCaption}>{ownCaption}</div> : null}
           <div className="file-card-note">{note || (loading ? "正在读取素材……" : MISSING_NOTE)}</div>
           <div className="file-card-foot">
             <span className="file-card-path" title={file}>{file}</span>
@@ -165,9 +205,10 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
         <div className="file-card">
           <div className="file-card-head">
             <span className="file-badge">{badge}</span>
-            <span className="file-card-name" title={file}>{caption}</span>
+            <span className="file-card-name" title={file}>{displayName}</span>
             {sizeLabel(data.bytes) ? <span className="file-card-size">{sizeLabel(data.bytes)}</span> : null}
           </div>
+          {ownCaption ? <div className="file-card-caption" title={ownCaption}>{ownCaption}</div> : null}
           <pre className="file-card-body">{excerpt || note || (loading ? "正在读文件……" : MISSING_NOTE)}</pre>
           <div className="file-card-foot">
             <span className="file-card-path" title={file}>{file}</span>
@@ -182,29 +223,82 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
       className="media-node"
       data-empty={src ? "false" : "true"}
       data-svg={isSvg ? "true" : undefined}
+      data-broken={broken ? "true" : undefined}
+      data-natural-ratio={dims.ratio}
+      data-reserved-width={dims.width}
+      data-reserved-height={dims.height}
       onDoubleClick={openDrawer}
       title="双击在右侧栏查看"
     >
       {handles}
-      <div className="media-frame">
-        {src && isVideo ? <video src={src} controls preload="metadata" /> : null}
-        {src && !isVideo && isSvg ? (
+      <div className="media-frame" style={frameStyle}>
+        {src && isVideo ? (
+          <video
+            src={src}
+            controls
+            preload="metadata"
+            onLoadedMetadata={(event) => {
+              const video = event.currentTarget;
+              applyNaturalSize(video.videoWidth, video.videoHeight);
+            }}
+            onError={onMediaError}
+          />
+        ) : null}
+        {src && !isVideo && isSvg && !broken ? (
           <div className="media-svg-mat">
-            <img src={src} alt={caption} draggable={false} />
+            <img
+              src={src}
+              alt={altText}
+              draggable={false}
+              width={dims.width}
+              height={dims.height}
+              onLoad={(event) => {
+                const img = event.currentTarget;
+                applyNaturalSize(img.naturalWidth, img.naturalHeight);
+              }}
+              onError={onMediaError}
+            />
           </div>
         ) : null}
-        {src && !isVideo && !isSvg ? <img src={src} alt={caption} draggable={false} /> : null}
+        {src && !isVideo && !isSvg && !broken ? (
+          <img
+            src={src}
+            alt={altText}
+            draggable={false}
+            width={dims.width}
+            height={dims.height}
+            onLoad={(event) => {
+              const img = event.currentTarget;
+              applyNaturalSize(img.naturalWidth, img.naturalHeight);
+            }}
+            onError={onMediaError}
+          />
+        ) : null}
+        {broken ? (
+          <div className="media-broken" role="img" aria-label={MEDIA_PLACEHOLDER_LABEL}>
+            <span className="file-badge">{badge}</span>
+            <span className="media-broken-title">{MEDIA_PLACEHOLDER_LABEL}</span>
+            <span className="media-broken-file" title={file}>{fileName}</span>
+            <span className="media-broken-note">
+              占位 {MEDIA_PLACEHOLDER_DIMENSIONS.width}×{MEDIA_PLACEHOLDER_DIMENSIONS.height} · 文件可能损坏或格式不受支持
+            </span>
+          </div>
+        ) : null}
         {!src ? (
           <div className="file-card media-fallback-card">
             <div className="file-card-head">
               <span className="file-badge">{badge}</span>
-              <span className="file-card-name" title={file}>{caption}</span>
+              <span className="file-card-name" title={file}>{displayName}</span>
             </div>
+            {ownCaption ? <div className="file-card-caption" title={ownCaption}>{ownCaption}</div> : null}
             <div className="file-card-note">{note || (loading ? "正在读取素材……" : MISSING_NOTE)}</div>
           </div>
         ) : null}
       </div>
-      <div className="media-caption" title={file}>{caption}</div>
+      <div className="media-caption" title={file}>
+        <span className="media-caption-title">{displayName}</span>
+        {ownCaption ? <span className="media-caption-sub">{ownCaption}</span> : null}
+      </div>
     </div>
   );
 });

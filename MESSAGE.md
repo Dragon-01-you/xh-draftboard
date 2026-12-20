@@ -20,7 +20,7 @@
 ### 2. 写入受控：两档权限 + 改前审批
 
 - **主张**：默认智能保护：手写与锁定卡禁碰，改旧卡先审批，新增可撤销
-- **证据**：`mcp-canvas-app/server.mjs` 的 `judgeWrite` 按两档权限（自动 / 需确认）判定写入；`expectedMtimeMs` 对不上就拒写并另存 `.conflict-*.canvas`；`npm test` 142 组断言通过
+- **证据**：`mcp-canvas-app/server.mjs` 的 `judgeWrite` 按两档权限（自动 / 需确认）判定写入；`expectedMtimeMs` 对不上就拒写并另存 `.conflict-*.canvas`；`npm test` 177 组断言通过
 - **证据类型**：可复现案例（附原始数据）
 
 ### 3. 教法可换：改卡片不改代码
@@ -38,7 +38,7 @@
 | 1 | 我有 Obsidian Canvas，为什么还要它？ | Obsidian Canvas 要自己一张张拖；这里 AI 通过本地 MCP 读写同一份 `.canvas`，产出仍能用 Obsidian 原生打开。 |
 | 2 | AI 会不会把我的画布改乱？ | 默认「智能保护」：手写内容与锁定节点禁碰；改 / 移 / 删旧卡先预览审批；空白区新增可撤销；检测到外部改动就拒写并另存 `.conflict.canvas`。 |
 | 3 | 数据要不要上云？ | 不上。数据就是本地普通文件夹里的 `.canvas` 文件，没有账号、没有云数据库；MCP 服务只在本机跑 stdio。 |
-| 4 | 只支持 Antigravity 吗？ | 任何支持 MCP 的宿主都能连 `mcp-canvas-app/server.mjs`（stdio 或回环 `127.0.0.1:8787/mcp`）；前端是单文件 `dist/app.html`（1107.9 KiB，gzip 315.6 KiB，零外链），既可挂宿主侧栏，也可运行 `npm run standalone` 在本地浏览器可读写使用。 |
+| 4 | 只支持 Antigravity 吗？ | 任何支持 MCP 的宿主都能连 `mcp-canvas-app/server.mjs`（stdio 或回环 `127.0.0.1:8787/mcp`）；前端是单文件 `dist/app.html`（1260.5 KiB，gzip 355.6 KiB，零外链），既可挂宿主侧栏，也可运行 `npm run standalone` 在本地浏览器可读写使用。 |
 | 5 | 我不会写代码，能装吗？ | 需要 Node 20+ 和两条命令（`npm ci`、`node mcp-canvas-app/server.mjs`）；不需要账号，不需要虚拟环境。 |
 | 6 | 它和 AI 任务看板有什么不同？ | 任务看板让 AI 把活干完；这里 AI 只按知识卡片陪你走，不替人下结论，解决完还要本人手写「解决什么 / 怎么做 / 适用边界」才收成知识卡。 |
 

@@ -29,6 +29,7 @@ export function ContextCapsule({
   onPreviewColor,
   onEject,
   onMore,
+  onExport,
 }) {
   const hasSelection = selectedNodes.length > 0;
   const [mounted, setMounted] = useState(hasSelection);
@@ -158,6 +159,17 @@ export function ContextCapsule({
               onClick={() => onMore(single.id)}
             >
               更多
+            </button>
+          ) : null}
+          {typeof onExport === "function" ? (
+            <button
+              type="button"
+              className="context-capsule-btn"
+              data-action="export"
+              title="导出选中卡片：Markdown 包 / 结构化备份（⌘/Ctrl+E）"
+              onClick={() => onExport()}
+            >
+              导出
             </button>
           ) : null}
         </div>

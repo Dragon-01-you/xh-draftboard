@@ -13,6 +13,8 @@ import { buildAnchorSeed, snap8 } from "../core/layout.js";
 import {
   DEFAULT_FOLDER_TITLE,
   buildKnowledgeCardMarkdown,
+  cardCaptionOf,
+  cardTitleOf,
   createEmptyMeta,
   isStackEntry,
   newId,
@@ -23,6 +25,7 @@ import {
   planCreateFolder,
   planDeleteFolder,
   planEjectAll,
+  planFolderIconSet,
   planPackGroupToFolder,
   planRemoveFromStack,
   planRenameStack,
@@ -33,6 +36,7 @@ import {
   reconcileMeta,
   stackTitleOf,
 } from "../core/canvas-store.js";
+import { FOLDER_ICONS, folderIconById, normalizeFolderIcon } from "../core/folder-icons.js";
 import {
   CARD_HEIGHT_MAX,
   CARD_HEIGHT_MIN,
@@ -54,8 +58,12 @@ import {
 } from "./canvas-model.js";
 import { classifyFolderDropError } from "../core/folder-spatial.js";
 import { INLINE_EMPTY_NOTICE } from "../core/inline-note.js";
+import { resolveEscLayer } from "../core/interaction-grammar.js";
 import { CanvasCtx } from "./api.js";
 import { applyTheme, readTheme } from "./theme.js";
+import { applyThemeConfig, clearThemeOverrides, readThemeOverrides, saveThemeOverrides } from "./theme-config.js";
+import { AppearancePanel } from "./AppearancePanel.jsx";
+import { ExportPanel } from "./ExportPanel.jsx";
 import { CardNode, ColorDots } from "./CardNode.jsx";
 import { MediaNode } from "./MediaNode.jsx";
 import { BlueprintNode } from "./BlueprintNode.jsx";
@@ -72,7 +80,8 @@ import {
 } from "./FolderColorAdapter.js";
 import { StackSheet } from "./StackSheet.jsx";
 import { SheetModal } from "./SheetModal.jsx";
-import { TopLeft, TopRight } from "./Chrome.jsx";
+import { TopLeft, TopRight, BottomLeft, BottomRight } from "./Chrome.jsx";
+import { ShortcutHelp } from "./ShortcutHelp.jsx";
 import { Dock } from "./Dock.jsx";
 import { FileMenu } from "./FileMenu.jsx";
 import { DetectivePop } from "./DetectivePop.jsx";
@@ -87,6 +96,7 @@ import { motionDuration } from "./motion.js";
 import {
   HARNESS_KEY,
   confirmHarnessGate,
+  patchHarnessExtension,
   readHarnessExtension,
   skipHarnessGate,
   switchHarnessMode,
@@ -472,6 +482,15 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const [colorWheelOpen, setColorWheelOpen] = useState(false);
   const [folderColorPreview, setFolderColorPreview] = useState(null);
   const [colorConfirm, setColorConfirm] = useState(null);
+  // V07：外观面板开关（主题 token 覆写即时生效，可一键恢复默认 Flexoki）。
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  // V09：导出与备份面板开关（⌘/Ctrl+E），以及打开时预选的范围（画布 / 选中卡片）。
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportScopeIntent, setExportScopeIntent] = useState("canvas");
+  // V13：键鼠帮助面板、右上更多菜单与右下新建菜单的开关（Esc 逐层退出会先收这三层）。
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
 
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
@@ -513,6 +532,20 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const uiStateTimer = useRef(null);
   const colorConfirmTimer = useRef(null);
   const colorOpenIntentRef = useRef("");
+  const exportOpenRef = useRef(false);
+  // V13：Esc 逐层栈要读当前各层是否打开，用 ref 避免全局键盘监听闭包拿到旧 state。
+  const ctxMenuRef = useRef(null);
+  const moreMenuRef = useRef(false);
+  const newMenuRef = useRef(false);
+  const colorWheelRef = useRef(false);
+  const helpRef = useRef(false);
+  const appearanceRef = useRef(false);
+  const confirmDeleteStackRef = useRef(null);
+  const searchOpenRef = useRef(false);
+  const spotlightIdRef = useRef("");
+  const renamingStackIdRef = useRef("");
+  const edgeEditRef = useRef(null);
+  const sheetIdRef = useRef("");
 
   nodesRef.current = nodes;
   edgesRef.current = edges;
@@ -525,6 +558,19 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   searchIndexRef.current = searchIndex;
   expandedStackIdRef.current = expandedStackId;
   saveStateRef.current = saveState;
+  exportOpenRef.current = exportOpen;
+  ctxMenuRef.current = ctxMenu;
+  moreMenuRef.current = moreMenuOpen;
+  newMenuRef.current = newMenuOpen;
+  colorWheelRef.current = colorWheelOpen;
+  helpRef.current = helpOpen;
+  appearanceRef.current = appearanceOpen;
+  confirmDeleteStackRef.current = confirmDeleteStack;
+  searchOpenRef.current = searchOpen;
+  spotlightIdRef.current = spotlightId;
+  renamingStackIdRef.current = renamingStackId;
+  edgeEditRef.current = edgeEdit;
+  sheetIdRef.current = sheetId;
 
   // 宿主右侧 480px 窄栏：缩放下限与全览留白都跟着屏幕走。
   useEffect(() => {
@@ -596,6 +642,29 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setToastSeq((seq) => seq + 1);
     // 2800ms 是提示停留时长，不是动效等待；退场由 animationend 与上面的兜底定时器收口。
     if (text) toastTimer.current = setTimeout(beginToastExit, 2800);
+  }
+
+  // V09：打开「导出与备份」面板；入口可预选范围（顶栏默认整个画布，选中胶囊预选选中卡片）。
+  function openExportPanel(scope = "canvas") {
+    setExportScopeIntent(scope === "selection" ? "selection" : "canvas");
+    setShowFiles(false);
+    setExportOpen(true);
+  }
+
+  // —— V07：外观 token 覆写。localStorage 归 theme-config.js 管；同时镜像到侧车 meta.themeOverrides，导出可带走 ——
+
+  function syncThemeOverrides(nextOverrides, options) {
+    const merged = nextOverrides && typeof nextOverrides === "object" ? nextOverrides : readThemeOverrides();
+    applyThemeConfig(theme === "dark" ? "dark" : "light", merged);
+    const hasAny = Boolean(merged && Object.keys(merged).length);
+    setMeta((prev) => {
+      const next = { ...prev };
+      if (hasAny) next.themeOverrides = merged;
+      else delete next.themeOverrides;
+      return next;
+    });
+    markDirty();
+    if (options && options.reset) notify("已恢复默认 Flexoki 主题，并清掉画布留存覆写");
   }
 
   /**
@@ -855,6 +924,17 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     settleCamera(result);
   }
 
+  /** 右下角缩放胶囊的放大 / 缩小：每步 1.25 倍，夹在画布缩放下限与 2 倍之间，只走相机过渡。 */
+  function zoomBy(factor) {
+    const inst = fitRef.current;
+    if (!inst || typeof inst.zoomTo !== "function") return;
+    const current = typeof inst.getZoom === "function" ? Number(inst.getZoom()) || 1 : 1;
+    const minZoom = narrow ? 0.12 : 0.2;
+    const next = Math.min(2, Math.max(minZoom, Math.round(current * factor * 100) / 100));
+    if (Math.abs(next - current) < 0.001) return;
+    settleCamera(inst.zoomTo(next, { duration: motionDuration(220) }));
+  }
+
   /**
    * 单张问题卡起手：不居中摆一块孤岛，而是把问题卡落到左上可读位，右边留白等卡片长出来。
    * 旧病是首帧整块 fitView 缩到 29%–42%，这里改成按问题卡反推平移与缩放：
@@ -1070,6 +1150,10 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   function updateText(nodeId, text) {
     const node = nodesRef.current.find((item) => item.id === nodeId);
     if (!node) return;
+    if (isLockedId(nodeId)) {
+      notify("这张卡已锁定：先解锁再改正文");
+      return;
+    }
     const beforeText = String(node.data?.text ?? "");
     const nextText = String(text ?? "");
     // 数据层兜底：正文清空或只剩空白时绝不静默覆盖，保留原文本并给轻提示。
@@ -1186,6 +1270,129 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       return { ...prev, nodesMeta };
     });
     markDirty();
+  }
+
+  // —— V07：媒体卡标题 / 说明就地保存与替换文件（全部走锁卡守卫 + pushHistory） ——
+
+  /** 更新媒体卡侧车 meta.title / meta.caption，并同步到当前视图节点；空值删字段。 */
+  function updateMediaMeta(nodeId, patch) {
+    const node = nodesRef.current.find((item) => item.id === nodeId);
+    if (!node || (node.type !== "media" && node.type !== "file")) return false;
+    if (isLockedId(nodeId)) {
+      notify("这张卡已锁定：先解锁再改标题和说明");
+      return false;
+    }
+    const entry = (metaRef.current.nodesMeta || {})[nodeId] || {};
+    const prevTitle = cardTitleOf(node.data?.title ?? entry.title ?? "");
+    const prevCaption = cardCaptionOf(node.data?.caption ?? entry.caption ?? "");
+    const has = (key) => Boolean(patch) && Object.prototype.hasOwnProperty.call(patch, key);
+    const nextTitle = has("title") ? cardTitleOf(patch.title) : prevTitle;
+    const nextCaption = has("caption") ? cardCaptionOf(patch.caption) : prevCaption;
+    if (nextTitle === prevTitle && nextCaption === prevCaption) return false;
+    pushHistory();
+    setNodes((prev) => prev.map((item) => (
+      item.id === nodeId
+        ? { ...item, data: { ...item.data, title: nextTitle, caption: nextCaption } }
+        : item
+    )));
+    setMeta((prev) => {
+      const nodesMeta = { ...prev.nodesMeta };
+      const nextEntry = { ...(nodesMeta[nodeId] || {}), humanEdited: true };
+      if (nextTitle) nextEntry.title = nextTitle;
+      else delete nextEntry.title;
+      if (nextCaption) nextEntry.caption = nextCaption;
+      else delete nextEntry.caption;
+      nodesMeta[nodeId] = nextEntry;
+      return { ...prev, nodesMeta };
+    });
+    markDirty();
+    return true;
+  }
+
+  /**
+   * 替换媒体卡文件：选择本地文件 → app_import_asset 安全导入到 assets/ → 只换这条节点的 file。
+   * 旧文件原样留在 assets/，不删不改，其他引用同一文件的卡片继续可读；整步进撤销栈。
+   */
+  async function replaceMediaFile(nodeId, file) {
+    const node = nodesRef.current.find((item) => item.id === nodeId);
+    if (!node || (node.type !== "media" && node.type !== "file")) {
+      return { ok: false, reason: "not-media" };
+    }
+    if (isLockedId(nodeId)) {
+      notify("这张卡已锁定：先解锁再换文件");
+      return { ok: false, reason: "locked" };
+    }
+    if (!file) return { ok: false, reason: "missing-file" };
+    const canWrite = modeRef.current === "live" || Boolean(bridge && bridge.httpMode);
+    if (!canWrite) {
+      notify("独立预览：替换文件要接上宿主或 npm run standalone 才会落盘");
+      return { ok: false, reason: "readonly" };
+    }
+    const name = String(file.name || "");
+    if (!IMPORTABLE_RE.test(name)) {
+      notify(`这个文件类型不支持替换：${name || "未命名文件"}`);
+      return { ok: false, reason: "unsupported" };
+    }
+    try {
+      const base64 = await fileToBase64(file);
+      const imported = await bridge.importAsset({
+        filename: name,
+        mimeType: file.type || "",
+        base64,
+        canvasPath: docRef.current.canvasPath,
+      });
+      if (!imported || !imported.filePath) throw new Error("导入没有返回路径");
+      // 导入期间节点可能被删或被锁：落盘前用最新 ref 再核对一次。
+      const latest = nodesRef.current.find((item) => item.id === nodeId);
+      if (!latest) return { ok: false, reason: "missing-node" };
+      if (isLockedId(nodeId)) {
+        notify("这张卡已锁定：先解锁再换文件");
+        return { ok: false, reason: "locked" };
+      }
+      const prevFile = String(latest.data?.file || "");
+      if (prevFile === imported.filePath) {
+        notify("新文件和当前文件路径相同，未替换");
+        return { ok: false, reason: "same" };
+      }
+      pushHistory();
+      setNodes((prev) => prev.map((item) => (
+        item.id === nodeId
+          ? { ...item, data: { ...item.data, file: imported.filePath, bytes: imported.bytes } }
+          : item
+      )));
+      markDirty();
+      notify(`已替换为 ${imported.filePath.split("/").pop() || imported.filePath}：旧文件仍留在 assets/，可撤销`);
+      return { ok: true, filePath: imported.filePath };
+    } catch (err) {
+      const reason = err && err.message ? err.message : String(err);
+      notify(`替换失败，原文件保持不变：${reason}`);
+      return { ok: false, reason };
+    }
+  }
+
+  // —— V07：文件夹内置图标（白名单 8 枚，存侧车 meta.folderIcon） ——
+
+  function setFolderIcon(stackId, iconId) {
+    const entry = (metaRef.current.nodesMeta || {})[stackId] || {};
+    if (entry.locked === true) {
+      notify("这个文件夹已锁定：先解锁再改图标");
+      return false;
+    }
+    const plan = planFolderIconSet(metaRef.current, { stackId, icon: iconId });
+    if (!plan.ok) {
+      if (plan.invalid) notify("这个图标不在内置清单里：请从 8 枚线性图标里选");
+      else notify("找不到这个文件夹：可能已经被拆开或删除");
+      return false;
+    }
+    if (!plan.changed) return false;
+    pushHistory();
+    setMeta(plan.meta);
+    setNodes((prev) => prev.map((node) => (
+      node.id === stackId ? { ...node, data: { ...node.data, folderIcon: plan.icon } } : node
+    )));
+    markDirty();
+    notify(plan.icon ? `文件夹图标已改为「${folderIconById(plan.icon).label}」` : "文件夹已恢复标准图标");
+    return true;
   }
 
   /**
@@ -1724,7 +1931,42 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     markDirty();
   }
 
-  function clearInhale(stackId) {
+  /**
+ * V08：文件夹内部手拖自由坐标写进 meta.nodesMeta[stackId].memberShelfPos，重开仍保留。
+ * pos 传 null 清除该成员的自由坐标（重新吸附槽位时用）；silentHistory 表示并入上一笔撤销。
+ */
+function setMemberShelfPos(stackId, nodeId, pos, options = {}) {
+  const metaNow = metaRef.current;
+  if (!isStackEntry(metaNow, stackId) || !nodeId) return;
+  const entry = (metaNow.nodesMeta || {})[stackId] || {};
+  const map = { ...(entry.memberShelfPos && typeof entry.memberShelfPos === "object" ? entry.memberShelfPos : {}) };
+  const before = JSON.stringify(map);
+  if (pos == null) {
+    delete map[nodeId];
+  } else {
+    const x = Number(pos.x);
+    const y = Number(pos.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const nextPos = { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+    const width = Number(pos.width);
+    const height = Number(pos.height);
+    if (Number.isFinite(width) && width > 0) nextPos.width = Math.round(width * 100) / 100;
+    if (Number.isFinite(height) && height > 0) nextPos.height = Math.round(height * 100) / 100;
+    map[nodeId] = nextPos;
+  }
+  if (JSON.stringify(map) === before) return;
+  if (!options.silentHistory) pushHistory();
+  const nextEntry = { ...entry };
+  if (Object.keys(map).length) nextEntry.memberShelfPos = map;
+  else delete nextEntry.memberShelfPos;
+  setMeta({
+    ...metaNow,
+    nodesMeta: { ...(metaNow.nodesMeta || {}), [stackId]: nextEntry },
+  });
+  markDirty();
+}
+
+function clearInhale(stackId) {
     setInhale((prev) => (prev && (!stackId || prev.id === stackId) ? null : prev));
   }
 
@@ -2356,6 +2598,17 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     }
   }
 
+  /** V08：只读 MCP 工具 describe_asset（文件名 / 尺寸 / 日期 / 7 色参考色板）的界面通道。 */
+  async function describeAsset(filePath) {
+    if (modeRef.current !== "live" && !(bridge && bridge.httpMode)) return null;
+    if (!filePath || typeof bridge.describeAsset !== "function") return null;
+    try {
+      return await bridge.describeAsset(filePath);
+    } catch {
+      return null;
+    }
+  }
+
   /** 系统默认阅读器兜底：PDF 或代码文件在纸面窗里看不全时，交回本机程序打开。 */
   async function openVaultFile(filePath) {
     try {
@@ -2451,7 +2704,6 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
             file: imported.filePath,
             role: "material",
             display: "frameless-media",
-            caption: imported.filePath.split("/").pop(),
             bytes: imported.bytes,
             locked: false,
           },
@@ -3554,6 +3806,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       kind: node.type,
       frontier: node.data && node.data.frontierStatus === "frontier",
       locked: Boolean((entry && entry.locked === true) || (node.data && node.data.locked)),
+      folderIcon: normalizeFolderIcon(entry.folderIcon || node.data?.folderIcon || ""),
       count: picked.length,
       canUnpackGroup: node.type === "stack" && entry.packedFromGroup === true && Boolean(entry.originGroup),
     });
@@ -3682,7 +3935,29 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         return;
       }
 
+      // ?：打开 / 收起键鼠帮助（焦点不在输入框时）；Esc 再逐层退出。
+      if (key === "?" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        setHelpOpen((open) => !open);
+        return;
+      }
+
       if (!meta) return;
+      // ⌘/Ctrl+K：打开画布内搜索胶囊（F 同样可开）。
+      if (key === "k" && !typing && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        setMoreMenuOpen(false);
+        setNewMenuOpen(false);
+        openSearch();
+        return;
+      }
+      // ⌘/Ctrl+E：打开或收起「导出与备份」面板（覆盖浏览器默认的聚焦地址栏搜索）。
+      if (key === "e" && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        if (exportOpenRef.current) setExportOpen(false);
+        else openExportPanel("canvas");
+        return;
+      }
       if (key === "z" && !event.shiftKey) {
         if (typing) return;
         event.preventDefault();
@@ -3730,11 +4005,95 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       setTool(spaceToolRef.current);
       spaceToolRef.current = "";
     };
+    // V13：Esc 严格逐层退出——菜单 → 色轮 → 弹窗 → 原地编辑 / 文件夹内部 → 清空选中；
+    // 优先级由 interaction-grammar.js 的纯函数给出，每次只退最顶一层，绝不误删卡片。
     const onEsc = (event) => {
       if (event.key !== "Escape") return;
       if (event.defaultPrevented) return;
-      if (isTypingTarget(event.target)) return;
-      // 画笔 / 荧光笔 / 橡皮先退回选择工具：Esc 只退一层，不连视野一起打乱。
+      const typing = isTypingTarget(event.target);
+      const layer = resolveEscLayer({
+        ctxMenu: Boolean(ctxMenuRef.current),
+        moreMenu: moreMenuRef.current,
+        newMenu: newMenuRef.current,
+        colorWheel: colorWheelRef.current,
+        help: helpRef.current,
+        appearance: appearanceRef.current,
+        export: exportOpenRef.current,
+        confirm: Boolean(confirmDeleteStackRef.current),
+        inlineEdit: Boolean(renamingStackIdRef.current || edgeEditRef.current),
+        folderInside: Boolean(expandedStackIdRef.current || sheetIdRef.current),
+        selection: nodesRef.current.some((node) => node.selected),
+        search: searchOpenRef.current,
+        spotlight: Boolean(spotlightIdRef.current),
+        tool: toolRef.current === "pen" || toolRef.current === "highlighter" || toolRef.current === "eraser",
+      });
+
+      if (layer === "menu") {
+        if (moreMenuRef.current) {
+          setMoreMenuOpen(false);
+          return;
+        }
+        if (newMenuRef.current) {
+          setNewMenuOpen(false);
+          return;
+        }
+        if (ctxMenuRef.current) {
+          setCtxMenu(null);
+          return;
+        }
+        return;
+      }
+      if (layer === "colorWheel") {
+        if (colorWheelRef.current) {
+          setColorWheelOpen(false);
+          setFolderColorPreview(null);
+          return;
+        }
+        return;
+      }
+      if (layer === "dialog") {
+        if (helpRef.current) {
+          setHelpOpen(false);
+          return;
+        }
+        if (appearanceRef.current) {
+          setAppearanceOpen(false);
+          return;
+        }
+        if (exportOpenRef.current) {
+          setExportOpen(false);
+          return;
+        }
+        if (confirmDeleteStackRef.current) {
+          setConfirmDeleteStack(null);
+          return;
+        }
+        return;
+      }
+      // 输入框 / 可编辑区里按 Esc 让位给文字本身（原地编辑各自收束，不跳层清选中）。
+      if (typing) return;
+      if (layer === "editing") {
+        if (renamingStackIdRef.current) {
+          setRenamingStackId("");
+          return;
+        }
+        if (edgeEditRef.current) {
+          setEdgeEdit(null);
+          return;
+        }
+        if (expandedStackIdRef.current) {
+          setExpandedStackId("");
+          setHighlightedMemberId("");
+          return;
+        }
+        if (sheetIdRef.current) {
+          setSheetId("");
+          return;
+        }
+        return;
+      }
+
+      // 最后一层：清空选中之前，先逐个退掉画笔工具、检索与聚光灯，仍然一次只退一层。
       if (toolRef.current === "pen" || toolRef.current === "highlighter" || toolRef.current === "eraser") {
         penDraftRef.current = null;
         erasingRef.current = false;
@@ -3742,10 +4101,20 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         setTool("select");
         return;
       }
-      setSearchOpen((open) => (open ? false : open));
-      setSpotlightId((current) => (current ? "" : current));
-      // 打开的文件夹先收拢：Esc 只退一层视野，不连画布一起复位。
-      setExpandedStackId("");
+      if (searchOpenRef.current) {
+        setSearchOpen(false);
+        return;
+      }
+      if (spotlightIdRef.current) {
+        setSpotlightId("");
+        return;
+      }
+      if (nodesRef.current.some((node) => node.selected)) {
+        setNodes((prev) => prev.map((node) => (
+          node.selected ? { ...node, selected: false } : node
+        )));
+        return;
+      }
       setHighlightedMemberId("");
     };
     const onDragOver = (event) => {
@@ -4006,21 +4375,32 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     }
   }
 
-  function harnessConfirmGate(gateId, answerText) {
+  function harnessConfirmGate(gateId, answerText, patch) {
     const ext = readHarnessExtension(metaRef.current);
     if (!ext) return;
-    const next = confirmHarnessGate(ext, gateId, answerText);
+    const base = patch && typeof patch === "object" ? patchHarnessExtension(ext, patch) : null;
+    const next = base ? confirmHarnessGate(base, gateId, answerText) : confirmHarnessGate(ext, gateId, answerText);
     if (!next) return;
     const gate = (ext.gates || []).find((item) => item.id === gateId);
     persistHarnessExtension(next, `已确认过关${gate ? `：${gate.label}` : ""}`);
   }
 
-  function harnessSkipGate(gateId, reason) {
+  function harnessSkipGate(gateId, reason, patch) {
     const ext = readHarnessExtension(metaRef.current);
     if (!ext) return;
-    const next = skipHarnessGate(ext, gateId, reason);
+    const base = patch && typeof patch === "object" ? patchHarnessExtension(ext, patch) : null;
+    const next = base ? skipHarnessGate(base, gateId, reason) : skipHarnessGate(ext, gateId, reason);
     if (!next) return;
-    persistHarnessExtension(next, "已跳过此关（保留未澄清痕迹）");
+    persistHarnessExtension(next, "已跳过此关（保留跳过印章）");
+  }
+
+  // V12：证据 / 方案取舍 / 下一步 / 四段卡 / 教别人迁移的草稿与记录，统一经 extension_write（V03）落盘。
+  function harnessPatch(patch, note) {
+    const ext = readHarnessExtension(metaRef.current);
+    if (!ext || !patch || typeof patch !== "object") return;
+    const next = patchHarnessExtension(ext, patch);
+    if (!next) return;
+    persistHarnessExtension(next, note || "已保存关卡记录");
   }
 
   function harnessSetMode(nextMode) {
@@ -4046,6 +4426,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     updateEdgeLabel,
     resolveProposal,
     readAsset,
+    describeAsset,
     openVaultFile,
     setPermission,
     focusNodes,
@@ -4062,6 +4443,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     collapseStack,
     setStackLayout,
     setStackOrder,
+    setMemberShelfPos,
     clearInhale,
     openSheet,
     closeSheet,
@@ -4088,6 +4470,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     harnessConfirmGate,
     harnessSkipGate,
     harnessSetMode,
+    harnessPatch,
   });
 
   const spotlight = useMemo(() => {
@@ -4228,6 +4611,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           justCreated: createdStackId === node.id,
           canUnpackGroup: entry.packedFromGroup === true && Boolean(entry.originGroup),
           color: String(node.data?.color || ""),
+          folderIcon: normalizeFolderIcon(entry.folderIcon || node.data?.folderIcon || ""),
           theme: theme === "dark" ? "dark" : "light",
           colorPreview: Boolean(folderColorPreview && folderColorPreview.ids.includes(node.id)),
           colorConfirm: Boolean(colorConfirm && colorConfirm.ids.includes(node.id)),
@@ -4278,6 +4662,28 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   }, [showDetective, nodes, edges, meta]);
 
   const canvasName = useMemo(() => baseName(docInfo.canvasPath), [docInfo.canvasPath]);
+
+  // V09：导出与备份面板的数据源：文件夹候选、默认文件夹与选中卡片 id。
+  const exportFolders = useMemo(
+    () => nodes
+      .filter((node) => node && node.type === "stack")
+      .map((node) => ({
+        id: node.id,
+        title: (meta.nodesMeta && meta.nodesMeta[node.id] && meta.nodesMeta[node.id].stackTitle)
+          || node.data?.stackTitle
+          || "未命名文件夹",
+      })),
+    [nodes, meta],
+  );
+  const exportSelectedIds = useMemo(
+    () => selectedCards.filter((node) => node && node.id).map((node) => node.id),
+    [selectedCards],
+  );
+  const exportInitialFolderId = useMemo(() => {
+    if (selectedFolderIds.length === 1) return selectedFolderIds[0];
+    if (expandedStackId && exportFolders.some((item) => item.id === expandedStackId)) return expandedStackId;
+    return exportFolders.length ? exportFolders[0].id : "";
+  }, [selectedFolderIds, expandedStackId, exportFolders]);
 
   const problemQuestion = useMemo(() => {
     const nodesMeta = meta.nodesMeta || {};
@@ -4464,6 +4870,9 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           onRollback={rollbackCloseout}
           onOpenVaultFile={openVaultFile}
           onReadAsset={readAsset}
+          onDescribeAsset={describeAsset}
+          onSaveMediaMeta={updateMediaMeta}
+          onReplaceMediaFile={replaceMediaFile}
           onClose={() => setSheetId("")}
         />
       ) : null}
@@ -4562,8 +4971,112 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         }}
         theme={theme}
         onToggleTheme={onToggleTheme}
-        onClose={() => setShowCloseout(true)}
+        onOpenAppearance={() => {
+          setMoreMenuOpen(false);
+          setAppearanceOpen(true);
+        }}
+        onOpenExport={() => {
+          setMoreMenuOpen(false);
+          openExportPanel("canvas");
+        }}
+        onClose={() => {
+          setMoreMenuOpen(false);
+          setShowCloseout(true);
+        }}
+        onOpenSearch={() => {
+          setMoreMenuOpen(false);
+          setNewMenuOpen(false);
+          openSearch();
+        }}
+        onOpenHelp={() => {
+          setMoreMenuOpen(false);
+          setHelpOpen(true);
+        }}
+        moreOpen={moreMenuOpen}
+        onToggleMore={() => {
+          setMoreMenuOpen((open) => !open);
+          setNewMenuOpen(false);
+          setCtxMenu(null);
+        }}
+        onCloseMore={() => setMoreMenuOpen(false)}
       />
+
+      <BottomLeft
+        onOpenAppearance={() => setAppearanceOpen(true)}
+        onOpenHelp={() => {
+          setMoreMenuOpen(false);
+          setHelpOpen(true);
+        }}
+      />
+
+      <BottomRight
+        zoomPct={zoomPct}
+        onZoomIn={() => zoomBy(1.25)}
+        onZoomOut={() => zoomBy(0.8)}
+        onFit={fitAll}
+        onResetZoom={resetZoom}
+        canUndo={undoRef.current.length > 0}
+        canRedo={redoRef.current.length > 0}
+        onUndo={undo}
+        onRedo={redo}
+        newMenuOpen={newMenuOpen}
+        onToggleNewMenu={() => {
+          setNewMenuOpen((open) => !open);
+          setMoreMenuOpen(false);
+          setCtxMenu(null);
+        }}
+        onCloseNewMenu={() => setNewMenuOpen(false)}
+        onAddCard={() => addCard(projectRef.current
+          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+          : { x: 160, y: 160 }, "claim", { autoFocus: "title" })}
+        onAddProblem={() => addCard(projectRef.current
+          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 190, y: window.innerHeight / 2 - 100 })
+          : { x: 160, y: 160 }, "problem", { autoFocus: "title" })}
+        onAddGroup={() => addGroup(projectRef.current
+          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 260, y: window.innerHeight / 2 - 200 })
+          : { x: 120, y: 120 })}
+        onAddFolder={() => addFolder()}
+      />
+
+      {appearanceOpen ? (
+        <AppearancePanel
+          theme={theme}
+          metaOverrides={meta.themeOverrides || {}}
+          onOverridesChange={syncThemeOverrides}
+          onClose={() => setAppearanceOpen(false)}
+        />
+      ) : null}
+
+      {exportOpen ? (
+        <ExportPanel
+          bridge={bridge}
+          live={live}
+          canvasPath={docInfo.canvasPath}
+          canvasName={canvasName.replace(/\.canvas$/i, "")}
+          folders={exportFolders}
+          folderId={exportInitialFolderId}
+          initialScope={exportScopeIntent}
+          selectedIds={exportSelectedIds}
+          expectedMtimeMs={docInfo.mtimeMs}
+          onBeforeExport={async () => {
+            if (live && modeRef.current === "live") await saveNow();
+          }}
+          onRestored={async (res) => {
+            if (!res || !res.canvasPath) return;
+            try {
+              await loadCanvas(res.canvasPath);
+              if (typeof res.mtimeMs === "number" && Number.isFinite(res.mtimeMs)) {
+                docRef.current = { ...docRef.current, mtimeMs: Number(res.mtimeMs) };
+                setDocInfo(docRef.current);
+              }
+            } catch (err) {
+              notify(`恢复已落盘，但重新载入失败：${err && err.message ? err.message : err}`);
+            }
+          }}
+          onClose={() => setExportOpen(false)}
+          onNotify={notify}
+        />
+      ) : null}
 
       <Dock
         tool={tool}
@@ -4615,6 +5128,12 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           if (!node) return;
           openNodeMenuAt(node, Math.max(12, Math.round(window.innerWidth / 2 - 96)), Math.max(12, Math.round(window.innerHeight - 360)));
         }}
+        onExport={() => openExportPanel("selection")}
+      />
+
+      <ShortcutHelp
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
       />
 
       {askFor ? (
@@ -4635,6 +5154,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
           onCreate={createCanvas}
           onSwitch={loadCanvas}
           onExport={exportCanvas}
+          onOpenExport={() => openExportPanel("canvas")}
           onOpenFolder={openFolder}
           onClose={() => setShowFiles(false)}
         />
@@ -4736,7 +5256,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
       {ctxMenu ? (
         <div
           className="panel ctx-menu"
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 220) }}
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 230), top: Math.min(ctxMenu.y, Math.max(12, window.innerHeight - 460)) }}
           onClick={(event) => event.stopPropagation()}
           role="menu"
         >
@@ -4803,6 +5323,36 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
                 重命名
                 <small>就地改名：回车或失焦确认，Esc 还原旧名，空名回退「新建文件夹」</small>
               </button>
+              <div className="ctx-icon-block" role="group" aria-label="文件夹图标">
+                <span className="ctx-icon-title">文件夹图标</span>
+                <div className="ctx-icon-row">
+                  {FOLDER_ICONS.map((icon) => {
+                    const activeIcon = (ctxMenu.folderIcon || "folder") === icon.id;
+                    return (
+                      <button
+                        key={icon.id}
+                        type="button"
+                        className="ctx-icon-btn"
+                        data-on={activeIcon ? "true" : "false"}
+                        aria-label={`文件夹图标：${icon.label}`}
+                        aria-pressed={activeIcon}
+                        disabled={ctxMenu.locked}
+                        title={`${icon.label}${ctxMenu.locked ? "（已锁定，先解锁）" : ""}`}
+                        onClick={() => {
+                          const id = ctxMenu.nodeId;
+                          const nextIcon = activeIcon ? "" : (icon.id === "folder" ? "" : icon.id);
+                          setCtxMenu(null);
+                          setFolderIcon(id, nextIcon);
+                        }}
+                      >
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {icon.paths.map((d, index) => <path key={index} d={d} />)}
+                        </svg>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               {ctxMenu.canUnpackGroup ? (
                 <button
                   type="button"

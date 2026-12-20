@@ -45,6 +45,8 @@ export const BlueprintNode = memo(function BlueprintNode({ id, data }) {
       )}
       {/* 远景（< 55%）隐藏细碎矢量层，只展示放大后依然清晰的标题盖板，与普通卡语义缩放同级。 */}
       <div className="blueprint-far-title" aria-hidden="true">{farTitle}</div>
+      {/* 中景（55%–80%）收掉图内小字与装饰细节，用摘要标题压住结构骨架，切换走 var(--dur-blend) 淡切。 */}
+      <div className="blueprint-mid-title" aria-hidden="true">{farTitle}</div>
       <span className="blueprint-label">原理蓝图 · 透明底矢量</span>
     </div>
   );

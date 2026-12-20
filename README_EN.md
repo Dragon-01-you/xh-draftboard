@@ -67,7 +67,7 @@ Real screenshots from `test-vault/05-工程思维写作.canvas` and the mixed te
 ### Three steps
 
 ```bash
-# 1. Install dependencies and run all 142 smoke assertions
+# 1. Install dependencies and run all 177 smoke assertions
 cd mcp-canvas-app
 npm ci
 npm test
@@ -78,7 +78,7 @@ npm run standalone
 # 2B. Or run the local stdio MCP server for an AI host
 node server.mjs --root ../test-vault
 
-# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1107.9 KiB / gzip 315.6 KiB, zero external links)
+# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1260.5 KiB / gzip 355.6 KiB, zero external links)
 npm run build
 ```
 
@@ -124,8 +124,8 @@ flowchart LR
 | `standalone-server.mjs` | Local HTTP bridge reusing `server.mjs` single-writer safety |
 | React 18 + `@xyflow/react` | Infinite canvas, nodes, edges, semantic zoom, multi-select |
 | `SailingTocEngine` (zero external deps) | Native Euler-spring physics + SVG ship/route guide |
-| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1107.9 KiB / gzip 315.6 KiB) |
-| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 142 assertions running in temp directories |
+| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1260.5 KiB / gzip 355.6 KiB) |
+| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 177 assertions running in temp directories |
 
 ## Comparison
 
@@ -141,7 +141,7 @@ flowchart LR
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (142 assertions, isolated in temporary directories).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (177 assertions, isolated in temporary directories).
 
 ## Docs
 

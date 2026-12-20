@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BlueprintPreview, MarkdownView } from "./MarkdownView.jsx";
+import { MarkdownView } from "./MarkdownView.jsx";
 import { titleOf } from "./canvas-model.js";
-import { extractBlueprintSvg } from "../core/blueprint.js";
+import {
+  advanceBlueprintPreview,
+  getBlueprintSample,
+  listBlueprintSamples,
+  planBlueprintPreview,
+} from "../core/blueprint.js";
+import { cardCaptionOf, cardTitleOf } from "../core/canvas-store.js";
 
 /** 右侧读写栏能读的代码与日志后缀：双击这类文件卡直接滑出右侧栏。 */
 const TEXT_RE = /\.(md|markdown|txt|sql|json|csv|py|js|mjs|jsx|ts|tsx|html|css|log|ya?ml)$/i;
 const PDF_RE = /\.pdf$/i;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const VIDEO_RE = /\.(mp4|webm|mov)$/i;
+/** 替换媒体文件时的本机选择范围，与 app_import_asset 白名单保持一致。 */
+const REPLACE_ACCEPT = ".png,.jpg,.jpeg,.webp,.gif,.svg,.mp4,.webm,.mov,.pdf,.md,.markdown,.txt,.sql,.json,.csv,.py,.js,.mjs,.jsx,.ts,.tsx,.html,.css,.log,.yaml,.yml";
 
 /** 右侧栏宽度：默认 44%，可拖左边分隔条在 32%–78% 之间连续调宽；< 720px 自动铺满。 */
 const DRAWER_MIN = 32;
@@ -46,6 +54,91 @@ function blobUrlOf(dataUri) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+}
+
+/** V08：媒体摘要里的 7 色参考色板兜底色（低饱和纸灰，绝不含纯白）。 */
+const PALETTE_FALLBACK = Object.freeze([
+  "#F2F0E5", "#E0DED3", "#C4C2B8", "#8F8D86", "#5E5C57", "#2B2A28", "#BC5215",
+]);
+
+function safeHexColor(value) {
+  const raw = String(value || "").trim().toUpperCase();
+  return /^#[0-9A-F]{6}$/.test(raw) ? raw : "";
+}
+
+function ensureSevenPalette(colors) {
+  const out = [];
+  const list = Array.isArray(colors) ? colors : [];
+  for (const item of list) {
+    const hex = safeHexColor(item);
+    if (hex && !out.includes(hex)) out.push(hex);
+    if (out.length >= 7) break;
+  }
+  let cursor = 0;
+  while (out.length < 7 && cursor < PALETTE_FALLBACK.length) {
+    if (!out.includes(PALETTE_FALLBACK[cursor])) out.push(PALETTE_FALLBACK[cursor]);
+    cursor += 1;
+  }
+  while (out.length < 7) out.push(PALETTE_FALLBACK[out.length % PALETTE_FALLBACK.length]);
+  return out.slice(0, 7);
+}
+
+function formatAssetDate(iso) {
+  const date = new Date(String(iso || ""));
+  if (!iso || Number.isNaN(date.getTime())) return "—";
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function formatAssetBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${Math.round(n)} B`;
+}
+
+/** 从已加载的 img 上取真实像素，量化出最多 7 个代表色；失败时返回空表。 */
+function paletteFromImageElement(img) {
+  try {
+    if (typeof document === "undefined" || !img) return [];
+    const size = 48;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return [];
+    ctx.drawImage(img, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    const buckets = new Map();
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 24) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const cur = buckets.get(key) || { count: 0, r: 0, g: 0, b: 0 };
+      cur.count += 1;
+      cur.r += r;
+      cur.g += g;
+      cur.b += b;
+      buckets.set(key, cur);
+    }
+    const sorted = [...buckets.values()].sort((a, b) => b.count - a.count);
+    const picked = [];
+    for (const bucket of sorted) {
+      const r = Math.round(bucket.r / bucket.count);
+      const g = Math.round(bucket.g / bucket.count);
+      const b = Math.round(bucket.b / bucket.count);
+      const tooClose = picked.some((item) => Math.abs(item.r - r) + Math.abs(item.g - g) + Math.abs(item.b - b) < 18);
+      if (!tooClose) picked.push({ r, g, b });
+      if (picked.length >= 7) break;
+    }
+    return picked.map((item) => `#${[item.r, item.g, item.b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`);
+  } catch {
+    return [];
+  }
 }
 
 /** 提案差异：按行对齐，旧文划掉、新文加下划线，不做任何字符级炫技。 */
@@ -97,6 +190,9 @@ export function SheetModal({
   onRollback,
   onOpenVaultFile,
   onReadAsset,
+  onDescribeAsset,
+  onSaveMediaMeta,
+  onReplaceMediaFile,
   onClose,
   theme,
 }) {
@@ -122,6 +218,16 @@ export function SheetModal({
     || (isPdf ? "纸面文档" : "未命名卡");
 
   const [draft, setDraft] = useState(original);
+  const [bpPreview, setBpPreview] = useState(() => {
+    const plan = isBlueprint ? planBlueprintPreview(original) : { ok: false, svg: "", error: "" };
+    return { svg: plan.ok ? plan.svg : "", error: plan.ok ? "" : plan.error, seq: 0 };
+  });
+  const mediaBaseTitle = cardTitleOf(metaEntry.title || node?.data?.title || "");
+  const mediaBaseCaption = cardCaptionOf(metaEntry.caption || node?.data?.caption || "");
+  const [mediaTitle, setMediaTitle] = useState(mediaBaseTitle);
+  const [mediaCaption, setMediaCaption] = useState(mediaBaseCaption);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaError, setMediaError] = useState("");
   const [mode, setMode] = useState("preview");
   const [pdfUrl, setPdfUrl] = useState("");
   const [pdfState, setPdfState] = useState("idle");
@@ -129,6 +235,11 @@ export function SheetModal({
   const [mediaSrc, setMediaSrc] = useState("");
   const [mediaNote, setMediaNote] = useState("");
   const [mediaLoading, setMediaLoading] = useState(false);
+  // V08：媒体摘要（仅在选中媒体卡时只读加载）与从图片像素/工具摘要得到的 7 色参考色板。
+  const [assetInfo, setAssetInfo] = useState(null);
+  const [assetInfoLoading, setAssetInfoLoading] = useState(false);
+  const [naturalDims, setNaturalDims] = useState({ width: 0, height: 0 });
+  const [imagePalette, setImagePalette] = useState([]);
   const [filePage, setFilePage] = useState({
     offset: 0, end: 0, text: "", totalChars: 0, truncated: false,
     hasMore: false, nextOffset: null, loading: false, error: "",
@@ -140,16 +251,53 @@ export function SheetModal({
   const [narrow, setNarrow] = useState(isNarrowNow);
   const [dragging, setDragging] = useState(false);
   const draftRef = useRef(original);
+  const mediaTitleRef = useRef(mediaBaseTitle);
+  const mediaCaptionRef = useRef(mediaBaseCaption);
+  const mediaBaseRef = useRef({ title: mediaBaseTitle, caption: mediaBaseCaption, locked: metaEntry.locked === true });
+  const mediaFileRef = useRef(null);
   const blobRef = useRef("");
   const closedRef = useRef(false);
   const proposal = node?.data?.proposal || null;
+  const paletteSource = assetInfo && Array.isArray(assetInfo.palette) && assetInfo.palette.length
+    ? assetInfo.palette
+    : imagePalette;
+  const palette7 = ensureSevenPalette(paletteSource);
+  const realWidth = naturalDims.width || Number(assetInfo?.width) || 0;
+  const realHeight = naturalDims.height || Number(assetInfo?.height) || 0;
+  const assetFileName = String(assetInfo?.name || file.split("/").pop() || "未命名素材");
+  const assetDimText = realWidth > 0 && realHeight > 0
+    ? `${realWidth} × ${realHeight} px`
+    : (assetInfoLoading ? "读取中…" : "尺寸未知");
+  const assetDateText = assetInfo?.modifiedAt
+    ? formatAssetDate(assetInfo.modifiedAt)
+    : (assetInfoLoading ? "读取中…" : "—");
+  const assetBytesText = assetInfo
+    ? formatAssetBytes(assetInfo.sizeBytes)
+    : (assetInfoLoading ? "读取中…" : "—");
 
   draftRef.current = draft;
+  mediaTitleRef.current = mediaTitle;
+  mediaCaptionRef.current = mediaCaption;
+  mediaBaseRef.current = { title: mediaBaseTitle, caption: mediaBaseCaption, locked: metaEntry.locked === true };
 
   // 换节点就换草稿与文件状态：右侧栏永远对着当前这张卡，不把上一张的改动带过去。
   useEffect(() => {
     setDraft(original);
     draftRef.current = original;
+    const initialPlan = isBlueprint ? planBlueprintPreview(original) : { ok: false, svg: "", error: "" };
+    setBpPreview({
+      svg: initialPlan.ok ? initialPlan.svg : "",
+      error: initialPlan.ok ? "" : initialPlan.error,
+      seq: 0,
+    });
+    const resetTitle = cardTitleOf(metaEntry.title || node?.data?.title || "");
+    const resetCaption = cardCaptionOf(metaEntry.caption || node?.data?.caption || "");
+    setMediaTitle(resetTitle);
+    setMediaCaption(resetCaption);
+    mediaTitleRef.current = resetTitle;
+    mediaCaptionRef.current = resetCaption;
+    setMediaBusy(false);
+    setMediaError("");
     setMode(isBlueprint ? "split" : "preview");
     setFilePage({
       offset: 0, end: 0, text: "", totalChars: 0, truncated: false,
@@ -158,6 +306,10 @@ export function SheetModal({
     setMediaSrc("");
     setMediaNote("");
     setMediaLoading(false);
+    setAssetInfo(null);
+    setAssetInfoLoading(false);
+    setNaturalDims({ width: 0, height: 0 });
+    setImagePalette([]);
     setPdfUrl("");
     setPdfState("idle");
     setPdfNote("");
@@ -165,6 +317,13 @@ export function SheetModal({
     closedRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node?.id]);
+
+  // 蓝图源码每次变化都过一遍检查：合法才换画面并递增 seq 触发淡切；非法保留上次合法画面并给中文报错。
+  useEffect(() => {
+    if (!isBlueprint) return;
+    setBpPreview((prev) => advanceBlueprintPreview(prev, draft));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, isBlueprint, node?.id]);
 
   // 窄视口（< 720px）自动铺满全宽；窗口拉宽后回到可调宽度的右侧栏。
   useEffect(() => {
@@ -316,6 +475,26 @@ export function SheetModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isImageDoc, isVideoDoc, file, node?.id]);
 
+  // V08：选中媒体卡时只读调用 describe_asset，拿文件名 / 真实尺寸 / 日期 / 参考色板。
+  useEffect(() => {
+    if (!isFileNode || !file) return undefined;
+    let alive = true;
+    setAssetInfo(null);
+    setAssetInfoLoading(Boolean(onDescribeAsset));
+    (async () => {
+      try {
+        const res = onDescribeAsset ? await onDescribeAsset(file) : null;
+        if (alive && res && typeof res === "object") setAssetInfo(res);
+      } catch {
+        if (alive) setAssetInfo(null);
+      } finally {
+        if (alive) setAssetInfoLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFileNode, file, node?.id]);
+
   // Esc 先提交再合上：捕获阶段拦下，不让画布快捷键先吃掉这次按键。
   useEffect(() => {
     if (!isNode) return undefined;
@@ -332,16 +511,43 @@ export function SheetModal({
 
   if (!isNode) return null;
 
+  /**
+   * V15：一键切换内置蓝图样张。
+   * 写入草稿后会触发 V07 安全预览（advanceBlueprintPreview 淡切）；同时调 onSaveText 落盘，
+   * 内部 updateText 自带 pushHistory，点一次错换只需一步撤销就能回到原图。
+   */
+  function applyBlueprintSample(kind) {
+    if (!canEdit) return;
+    const sample = getBlueprintSample(kind);
+    if (!sample) return;
+    const next = sample.markup;
+    closedRef.current = false;
+    draftRef.current = next;
+    setDraft(next);
+    setBpPreview((prev) => advanceBlueprintPreview(prev, next));
+    if (next !== original) onSaveText(node.id, next);
+  }
+
   function commitText() {
     if (!canEdit) return;
     const next = String(draftRef.current || "").replace(/\s+$/, "");
     if (next !== original) onSaveText(node.id, next);
   }
 
+  function commitMediaMeta() {
+    const base = mediaBaseRef.current;
+    if (!isFileNode || base.locked) return;
+    const title = cardTitleOf(mediaTitleRef.current);
+    const caption = cardCaptionOf(mediaCaptionRef.current);
+    if (title === base.title && caption === base.caption) return;
+    if (typeof onSaveMediaMeta === "function") onSaveMediaMeta(node.id, { title, caption });
+  }
+
   function finish() {
     if (closedRef.current) return;
     closedRef.current = true;
     commitText();
+    commitMediaMeta();
     onClose();
   }
 
@@ -511,10 +717,34 @@ export function SheetModal({
               {mediaSrc ? (
                 isSvgDoc ? (
                   <div className="media-svg-mat sheet-svg-mat">
-                    <img src={mediaSrc} alt={title} draggable={false} />
+                    <img
+                      src={mediaSrc}
+                      alt={title}
+                      draggable={false}
+                      onLoad={(event) => {
+                        const img = event.currentTarget;
+                        const w = Number(img.naturalWidth);
+                        const h = Number(img.naturalHeight);
+                        if (w > 0 && h > 0) setNaturalDims({ width: w, height: h });
+                        const extracted = paletteFromImageElement(img);
+                        if (extracted.length) setImagePalette(extracted);
+                      }}
+                    />
                   </div>
                 ) : (
-                  <img src={mediaSrc} alt={title} draggable={false} />
+                  <img
+                    src={mediaSrc}
+                    alt={title}
+                    draggable={false}
+                    onLoad={(event) => {
+                      const img = event.currentTarget;
+                      const w = Number(img.naturalWidth);
+                      const h = Number(img.naturalHeight);
+                      if (w > 0 && h > 0) setNaturalDims({ width: w, height: h });
+                      const extracted = paletteFromImageElement(img);
+                      if (extracted.length) setImagePalette(extracted);
+                    }}
+                  />
                 )
               ) : (
                 <p className="sheet-pdf-fallback">
@@ -525,7 +755,17 @@ export function SheetModal({
           ) : isVideoDoc ? (
             <div className="sheet-media">
               {mediaSrc ? (
-                <video src={mediaSrc} controls preload="metadata" />
+                <video
+                  src={mediaSrc}
+                  controls
+                  preload="metadata"
+                  onLoadedMetadata={(event) => {
+                    const video = event.currentTarget;
+                    const w = Number(video.videoWidth);
+                    const h = Number(video.videoHeight);
+                    if (w > 0 && h > 0) setNaturalDims({ width: w, height: h });
+                  }}
+                />
               ) : (
                 <p className="sheet-pdf-fallback">
                   {mediaLoading ? "正在读取素材……" : mediaNote || "暂时读不到这个短视频：点下方『系统打开原文件』。"}
@@ -533,19 +773,55 @@ export function SheetModal({
               )}
             </div>
           ) : isBlueprint ? (
-            <div className="sheet-split" data-mode={mode === "preview" ? "preview" : "split"}>
-              <textarea
-                className="sheet-source shot-mono"
-                value={draft}
-                spellCheck={false}
-                readOnly={!canEdit}
-                onChange={(event) => setDraft(event.target.value)}
-                aria-label="蓝图 SVG 源码"
-              />
-              <div className="sheet-blueprint">
-                <BlueprintPreview text={draft} />
+            <>
+              {canEdit ? (
+                <div className="sheet-blueprint-samples" role="group" aria-label="一键切换内置蓝图样张">
+                  <span className="sheet-blueprint-samples-label">内置样张</span>
+                  {listBlueprintSamples().map((sample) => (
+                    <button
+                      key={sample.kind}
+                      type="button"
+                      className="text-btn sheet-blueprint-sample"
+                      data-kind={sample.kind}
+                      title={`${sample.title} · ${sample.summary}（可撤销）`}
+                      onClick={() => applyBlueprintSample(sample.kind)}
+                    >
+                      {sample.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="sheet-split" data-mode={mode === "preview" ? "preview" : "split"}>
+                <textarea
+                  className="sheet-source shot-mono"
+                  value={draft}
+                  spellCheck={false}
+                  readOnly={!canEdit}
+                  onChange={(event) => setDraft(event.target.value)}
+                  aria-label="蓝图 SVG 源码"
+                />
+                <div className="sheet-blueprint" data-stale={bpPreview.error ? "true" : undefined}>
+                  {bpPreview.svg ? (
+                    <div
+                      key={bpPreview.seq}
+                      className="sheet-blueprint-preview"
+                      data-fade="true"
+                      dangerouslySetInnerHTML={{ __html: bpPreview.svg }}
+                    />
+                  ) : (
+                    <p className="md-empty">
+                      {bpPreview.error ? "还没有合法画面：把左侧源码修好，预览会自动出现。" : "（还没有可渲染的蓝图）"}
+                    </p>
+                  )}
+                  {bpPreview.error ? (
+                    <p className="sheet-blueprint-error" role="alert">
+                      {bpPreview.error}
+                      {bpPreview.svg ? " 预览保留上次合法画面。" : ""}
+                    </p>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            </>
           ) : isCodeDoc ? (
             <div className="sheet-code-wrap">
               {isBigFile ? (
@@ -600,6 +876,151 @@ export function SheetModal({
               </div>
             </div>
           )}
+
+          {isFileNode ? (
+            <section className="sheet-media-meta" aria-label="媒体卡标题与说明">
+              <div className="sheet-media-meta-head">
+                <span className="sheet-kicker">素材信息</span>
+                {metaEntry.locked === true ? (
+                  <span className="sheet-media-locked">已锁定：先解锁再改标题、说明或换文件</span>
+                ) : (
+                  <span className="sheet-media-tip">失焦或回车即保存；Esc 合上时也会带走改动</span>
+                )}
+              </div>
+              <section className="sheet-media-facts" aria-label="素材只读摘要">
+                <div className="sheet-media-facts-head">
+                  <span className="sheet-kicker">只读摘要</span>
+                  <span className="sheet-media-facts-tip">来自真实工作区资产与 describe_asset</span>
+                </div>
+                <dl className="sheet-media-fact-list">
+                  <div className="sheet-media-fact">
+                    <dt>文件名</dt>
+                    <dd title={file}>{assetFileName}</dd>
+                  </div>
+                  <div className="sheet-media-fact">
+                    <dt>真实尺寸</dt>
+                    <dd data-asset-dims={realWidth > 0 && realHeight > 0 ? "true" : "false"}>{assetDimText}</dd>
+                  </div>
+                  <div className="sheet-media-fact">
+                    <dt>日期</dt>
+                    <dd data-asset-date={assetInfo?.modifiedAt ? "true" : "false"}>{assetDateText}</dd>
+                  </div>
+                  <div className="sheet-media-fact">
+                    <dt>大小</dt>
+                    <dd>{assetBytesText}</dd>
+                  </div>
+                </dl>
+                <div className="sheet-media-palette-block">
+                  <span className="sheet-media-label">7 色参考色板（只读摘要，不给媒体卡染色）</span>
+                  <ul className="sheet-media-palette" aria-label="7 色参考色板">
+                    {palette7.map((color, index) => (
+                      <li key={`${color}-${index}`} className="sheet-media-palette-item" data-color={color}>
+                        <span className="sheet-media-swatch" style={{ backgroundColor: color }} aria-hidden="true" />
+                        <code className="sheet-media-hex">{color}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </section>
+              <label className="sheet-media-field" htmlFor={`sheet-media-title-${node.id}`}>
+                <span className="sheet-media-label">标题</span>
+                <input
+                  id={`sheet-media-title-${node.id}`}
+                  className="sheet-media-input"
+                  data-media-field="title"
+                  type="text"
+                  value={mediaTitle}
+                  placeholder={file.split("/").pop() || "未命名素材"}
+                  maxLength={80}
+                  readOnly={metaEntry.locked === true}
+                  disabled={mediaBusy || metaEntry.locked === true}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setMediaTitle(event.target.value);
+                    mediaTitleRef.current = event.target.value;
+                  }}
+                  onBlur={commitMediaMeta}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+              </label>
+              <label className="sheet-media-field" htmlFor={`sheet-media-caption-${node.id}`}>
+                <span className="sheet-media-label">说明</span>
+                <input
+                  id={`sheet-media-caption-${node.id}`}
+                  className="sheet-media-input"
+                  data-media-field="caption"
+                  type="text"
+                  value={mediaCaption}
+                  placeholder="一句话说明这份素材讲什么；留空就只显示标题或文件名"
+                  maxLength={200}
+                  readOnly={metaEntry.locked === true}
+                  disabled={mediaBusy || metaEntry.locked === true}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setMediaCaption(event.target.value);
+                    mediaCaptionRef.current = event.target.value;
+                  }}
+                  onBlur={commitMediaMeta}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+              </label>
+              <div className="sheet-media-actions">
+                <input
+                  ref={mediaFileRef}
+                  className="sheet-media-file-input"
+                  type="file"
+                  accept={REPLACE_ACCEPT}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={async (event) => {
+                    const picked = event.target.files && event.target.files[0];
+                    event.target.value = "";
+                    if (!picked || typeof onReplaceMediaFile !== "function") return;
+                    setMediaBusy(true);
+                    setMediaError("");
+                    try {
+                      const res = await onReplaceMediaFile(node.id, picked);
+                      if (res && res.ok === false) {
+                        setMediaError(res.reason === "locked"
+                          ? "已锁定：先解锁再换文件"
+                          : "替换没有完成：原文件保持不变");
+                      }
+                    } finally {
+                      setMediaBusy(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="text-btn"
+                  disabled={mediaBusy || metaEntry.locked === true}
+                  title={metaEntry.locked === true
+                    ? "已锁定：先解锁再换文件"
+                    : "选一个本地文件，走 app_import_asset 安全导入到 assets/；旧文件保留，可撤销"}
+                  onClick={() => {
+                    if (mediaFileRef.current && typeof mediaFileRef.current.click === "function") {
+                      mediaFileRef.current.click();
+                    }
+                  }}
+                >
+                  {mediaBusy ? "正在替换……" : "替换文件"}
+                </button>
+                {mediaError ? <span className="sheet-media-error" role="alert">{mediaError}</span> : null}
+              </div>
+            </section>
+          ) : null}
 
           {proposal ? (
             <ProposalDiff proposal={proposal} text={original} />

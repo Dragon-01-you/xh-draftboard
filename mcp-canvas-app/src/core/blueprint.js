@@ -8,7 +8,7 @@
 export const BLUEPRINT_TAGS = Object.freeze([
   "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
   "text", "tspan", "defs", "linearGradient", "radialGradient", "stop", "marker",
-  "clipPath", "title",
+  "clipPath", "title", "desc",
 ]);
 
 /** 允许保留的属性：几何、画笔、字体与内部引用。 */
@@ -29,6 +29,7 @@ export const BLUEPRINT_ATTRS = Object.freeze([
   "offset", "stop-color", "stop-opacity",
   "gradientUnits", "gradientTransform", "spreadMethod", "fx", "fy",
   "markerWidth", "markerHeight", "refX", "refY", "orient", "markerUnits",
+  "marker-start", "marker-mid", "marker-end",
   "clipPathUnits",
 ]);
 
@@ -68,14 +69,21 @@ function escapeAttr(value) {
     .replace(/>/g, "&gt;");
 }
 
-/** 危险取值：脚本协议、HTML 数据地址，以及会外连的 url()。 */
-function unsafeAttrValue(value) {
-  const clean = String(value || "").replace(/[\u0000-\u001F\u007F]/g, "");
+/** 危险取值：脚本协议、HTML 数据地址、外链 http(s) 的 href / url() 引用。 */
+function unsafeAttrValue(value, attrName = "") {
+  const clean = String(value || "").replace(/[\u0000-\u001F\u007F]/g, "").trim();
   const lower = clean.toLowerCase();
   if (lower.includes("javascript:")) return true;
+  if (lower.includes("vbscript:")) return true;
   if (lower.includes("data:text/html")) return true;
   if (lower.includes("data:image/svg")) return true;
   if (/url\(\s*['"]?(?!#)/i.test(clean)) return true;
+  if (LINK_ATTRS.has(attrName)) {
+    const target = lower.replace(/^['"]+|['"]+$/g, "").trim();
+    // 只认图内 # 锚点；外部 http(s)、协议相对 //、javascript: 与 data: 一律丢弃。
+    if (!target.startsWith("#")) return true;
+    if (/^(?:https?:|javascript:|vbscript:|data:)/.test(target)) return true;
+  }
   return false;
 }
 
@@ -139,7 +147,7 @@ function safeAttrs(raw, bgWhiteRect = false) {
     if (!ATTR_SET.has(lower) || lower.startsWith("on")) continue;
     if (seen.has(lower)) continue;
     let value = match[2] ?? match[3] ?? match[4] ?? "";
-    if (unsafeAttrValue(value)) continue;
+    if (unsafeAttrValue(value, lower)) continue;
     if (LINK_ATTRS.has(lower) && !/^\s*#/.test(value)) continue;
     seen.add(lower);
     // 暗夜治理：铺满背景的白矩形不再写死白色，交给语义纸色变量随昼夜自适应。
@@ -239,4 +247,200 @@ export function sanitizeBlueprintSvg(markup) {
   if (!dropName) out += source.slice(cursor);
 
   return /<svg[\s>]/i.test(out) && /<\/svg>/i.test(out) ? out : "";
+}
+
+/**
+ * V07 编辑态蓝图预览检查：与卡面消毒分开，先把“哪里写坏了”说清楚。
+ * 返回 { ok, svg, error }：ok 为 true 时 svg 是可直接渲染的消毒结果；
+ * 不合法时 svg 为空串、error 是面向写作者的中文提示。
+ */
+export function planBlueprintPreview(markup) {
+  const raw = String(markup ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, svg: "", error: "源码是空的：贴入一段 <svg>…</svg> 后才会出现预览。" };
+  }
+  if (!/<svg[\s>]/i.test(trimmed)) {
+    return { ok: false, svg: "", error: "没找到 <svg> 开头：请贴入完整的 SVG 源码，而不是普通文字。" };
+  }
+  const segment = extractBlueprintSvg(trimmed);
+  if (!segment) {
+    return { ok: false, svg: "", error: "SVG 还没闭合：缺少 </svg> 闭合标签，补全后再看预览。" };
+  }
+  if (/<\s*script[\s>]/i.test(trimmed)) {
+    return { ok: false, svg: "", error: "源码里不允许 <script> 脚本标签：请删掉后再看预览。" };
+  }
+  const bannedTag = trimmed.match(/<\s*(iframe|foreignobject|object|embed)[\s>]/i);
+  if (bannedTag) {
+    return { ok: false, svg: "", error: `源码里不允许 <${bannedTag[1]}> 标签：请删掉后再看预览。` };
+  }
+  const eventAttr = trimmed.match(/[\s/](on[a-z]+)\s*=/i);
+  if (eventAttr) {
+    return { ok: false, svg: "", error: `源码里不允许事件属性（${eventAttr[1]}）：请删掉后再看预览。` };
+  }
+  if (/javascript:|vbscript:/i.test(trimmed)) {
+    return { ok: false, svg: "", error: "源码里不允许 javascript: 协议：请删掉后再看预览。" };
+  }
+  const externalRef = trimmed.match(/\b(?:xlink:)?href\s*=\s*["']\s*(?:https?:)?\/\//i)
+    || trimmed.match(/url\(\s*['"]?\s*(?:https?:)?\/\//i);
+  if (externalRef) {
+    return { ok: false, svg: "", error: "源码里不允许外部 http(s) 引用：只留图内 # 锚点或删掉后再看预览。" };
+  }
+  const svg = sanitizeBlueprintSvg(segment);
+  if (!svg) {
+    return { ok: false, svg: "", error: "这段 SVG 没有通过安全白名单：请检查标签或属性是否写错。" };
+  }
+  return { ok: true, svg, error: "" };
+}
+
+/**
+ * 预览状态推进（纯函数）：只有合法源码才替换画面并递增 seq 触发淡切；
+ * 非法源码保留上一次合法 svg，仅更新 error，不改变 seq，也不重建整页。
+ */
+export function advanceBlueprintPreview(previous, markup) {
+  const last = previous && typeof previous === "object"
+    ? previous
+    : { svg: "", error: "", seq: 0 };
+  const plan = planBlueprintPreview(markup);
+  if (plan.ok) {
+    if (last.svg === plan.svg && !last.error) return last;
+    return { svg: plan.svg, error: "", seq: Number(last.seq) + 1 };
+  }
+  if (last.error === plan.error) return last;
+  return { ...last, error: plan.error };
+}
+
+// —— V15：三张内置原理蓝图样张（透明底、石墨线条、单点暖橙、零外链、零脚本） ——
+
+const FLOWCHART_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360" role="img" aria-label="问题拆解流程图">
+  <title>把问题拆小，再验证</title>
+  <desc>三步流程：拆解问题、小步验证、复盘写回；结果不对时只改一个假设再走一轮。</desc>
+  <defs>
+    <marker id="bp-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="32" y="44" font-size="16" font-weight="600" fill="currentColor">把问题拆小，再验证</text>
+  <text x="32" y="64" font-size="11.5" fill="currentColor" opacity="0.62">流程图 · 三步一轮，只改一个假设</text>
+  <rect x="36" y="124" width="150" height="86" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="54" y="148" font-size="11" fill="currentColor" opacity="0.55">01</text>
+  <text x="111" y="176" text-anchor="middle" font-size="15.5" font-weight="600" fill="currentColor">拆解问题</text>
+  <text x="111" y="196" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">写下场景与约束</text>
+  <path d="M188 167H222" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#bp-flow-arrow)"/>
+  <rect x="226" y="124" width="150" height="86" rx="10" fill="none" stroke="#BC5215" stroke-width="1.8" class="bp-accent"/>
+  <circle cx="244" cy="146" r="3.2" fill="#BC5215" stroke="none" class="bp-accent-fill"/>
+  <text x="258" y="150" font-size="11" fill="currentColor" opacity="0.72">02</text>
+  <text x="301" y="176" text-anchor="middle" font-size="15.5" font-weight="600" fill="currentColor">小步验证</text>
+  <text x="301" y="196" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">先跑最小样例</text>
+  <path d="M378 167H412" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#bp-flow-arrow)"/>
+  <rect x="418" y="124" width="146" height="86" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="436" y="148" font-size="11" fill="currentColor" opacity="0.55">03</text>
+  <text x="491" y="176" text-anchor="middle" font-size="15.5" font-weight="600" fill="currentColor">复盘写回</text>
+  <text x="491" y="196" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">留下可复用结论</text>
+  <path d="M491 212V264H111V214" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.55" marker-end="url(#bp-flow-arrow)" class="bp-detail"/>
+  <circle cx="300" cy="264" r="2.6" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.45" class="bp-detail"/>
+  <text x="301" y="288" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.62" class="bp-detail">只改一个假设，再走一轮</text>
+</svg>`;
+
+const MINDMAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360" role="img" aria-label="思维导图样张">
+  <title>一张蓝图卡，四种看法</title>
+  <desc>中心主题是一张蓝图卡，向外延展流程图、思维导图、架构图与连线胶囊四类分支。</desc>
+  <defs>
+    <marker id="bp-mind-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="32" y="44" font-size="16" font-weight="600" fill="currentColor">一张蓝图卡，四种看法</text>
+  <text x="32" y="64" font-size="11.5" fill="currentColor" opacity="0.62">思维导图 · 中心主题向外分叉</text>
+  <ellipse cx="300" cy="180" rx="96" ry="46" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <circle cx="300" cy="152" r="4" fill="#BC5215" stroke="none" class="bp-accent-fill"/>
+  <text x="300" y="182" text-anchor="middle" font-size="17" font-weight="600" fill="currentColor">一张蓝图卡</text>
+  <text x="300" y="202" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">透明底矢量</text>
+  <path d="M236 146C236 118 232 106 226 94" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#bp-mind-arrow)"/>
+  <path d="M364 146C364 118 368 106 374 94" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#bp-mind-arrow)"/>
+  <path d="M238 214C232 234 198 240 176 242" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#bp-mind-arrow)"/>
+  <path d="M362 214C368 234 402 240 424 242" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#bp-mind-arrow)"/>
+  <rect x="54" y="50" width="172" height="66" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="140" y="78" text-anchor="middle" font-size="14.5" font-weight="600" fill="currentColor">流程图</text>
+  <text x="140" y="98" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">步骤 · 判断 · 回环</text>
+  <rect x="374" y="50" width="172" height="66" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="460" y="78" text-anchor="middle" font-size="14.5" font-weight="600" fill="currentColor">思维导图</text>
+  <text x="460" y="98" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">主题 · 分支 · 层级</text>
+  <rect x="54" y="242" width="172" height="66" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="140" y="270" text-anchor="middle" font-size="14.5" font-weight="600" fill="currentColor">架构图</text>
+  <text x="140" y="290" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">界面 · 服务 · 文件夹</text>
+  <rect x="374" y="242" width="172" height="66" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="460" y="270" text-anchor="middle" font-size="14.5" font-weight="600" fill="currentColor">连线胶囊</text>
+  <text x="460" y="290" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.66">关系词 · 虚实 · 淡切</text>
+</svg>`;
+
+const ARCHITECTURE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360" role="img" aria-label="本地优先架构图">
+  <title>本地优先的三层结构</title>
+  <desc>界面画布、server.mjs 本地服务与本地文件夹自上而下连接，外部 Agent 只通过本地协议接入服务层。</desc>
+  <defs>
+    <marker id="bp-arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="32" y="44" font-size="16" font-weight="600" fill="currentColor">本地优先的三层结构</text>
+  <text x="32" y="64" font-size="11.5" fill="currentColor" opacity="0.62">架构图 · 界面 / 服务 / 文件夹，外接 Agent 只走本机</text>
+  <rect x="36" y="88" width="372" height="70" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="56" y="112" font-size="11" fill="currentColor" opacity="0.58">界面层 · 画布</text>
+  <text x="56" y="137" font-size="14" font-weight="600" fill="currentColor">卡片 · 原理蓝图 · 连线胶囊</text>
+  <rect x="316" y="102" width="76" height="24" rx="12" fill="none" stroke="currentColor" stroke-width="1" opacity="0.7"/>
+  <text x="354" y="118" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">React Flow</text>
+  <path d="M222 158V182" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#bp-arch-arrow)"/>
+  <rect x="36" y="182" width="372" height="70" rx="10" fill="none" stroke="#BC5215" stroke-width="1.8" class="bp-accent"/>
+  <circle cx="56" cy="200" r="3.2" fill="#BC5215" stroke="none" class="bp-accent-fill"/>
+  <text x="68" y="205" font-size="11" fill="currentColor" opacity="0.72">本地服务 · server.mjs</text>
+  <text x="56" y="231" font-size="13.5" font-weight="600" fill="currentColor">读写 JSON Canvas · 白名单消毒 · 导出</text>
+  <path d="M222 252V276" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#bp-arch-arrow)"/>
+  <rect x="36" y="276" width="372" height="58" rx="10" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <text x="56" y="298" font-size="11" fill="currentColor" opacity="0.58">本地文件夹</text>
+  <text x="56" y="320" font-size="13.5" font-weight="600" fill="currentColor">*.canvas · *.meta.json · assets/</text>
+  <rect x="452" y="102" width="116" height="58" rx="10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="510" y="126" text-anchor="middle" font-size="13.5" font-weight="600" fill="currentColor">外部 Agent</text>
+  <text x="510" y="145" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.66">MCP 工具接入</text>
+  <path d="M408 217C432 217 426 131 452 131" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.7" marker-end="url(#bp-arch-arrow)"/>
+  <text x="510" y="180" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62">只连本机</text>
+  <text x="36" y="352" font-size="11" fill="currentColor" opacity="0.52">透明底 · 不写死纸色，随昼夜自动换墨</text>
+</svg>`;
+
+/** 内置三张样张（冻结）：同一张蓝图卡可一键切换，全部零纯白铺底、零外链、零脚本。 */
+export const BLUEPRINT_SAMPLES = Object.freeze([
+  Object.freeze({
+    kind: "flowchart",
+    label: "流程图",
+    title: "把问题拆小，再验证",
+    summary: "拆解 → 验证 → 复盘，只改一个假设",
+    markup: FLOWCHART_SVG,
+  }),
+  Object.freeze({
+    kind: "mindmap",
+    label: "思维导图",
+    title: "一张蓝图卡，四种看法",
+    summary: "中心主题 → 四类分支节点",
+    markup: MINDMAP_SVG,
+  }),
+  Object.freeze({
+    kind: "architecture",
+    label: "架构图",
+    title: "本地优先的三层结构",
+    summary: "界面 / server.mjs / 本地文件夹",
+    markup: ARCHITECTURE_SVG,
+  }),
+]);
+
+export const BLUEPRINT_SAMPLE_KINDS = Object.freeze(BLUEPRINT_SAMPLES.map((sample) => sample.kind));
+
+/** 按种类取内置样张；未知种类返回 null。 */
+export function getBlueprintSample(kind) {
+  const key = String(kind ?? "").trim().toLowerCase();
+  if (!key) return null;
+  return BLUEPRINT_SAMPLES.find((sample) => sample.kind === key) || null;
+}
+
+/** 列出内置样张（返回冻结数组本身，可安全用于渲染切换按钮）。 */
+export function listBlueprintSamples() {
+  return BLUEPRINT_SAMPLES;
 }

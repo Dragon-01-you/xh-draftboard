@@ -5,6 +5,7 @@
  */
 
 import { isWheelColor } from "./color-wheel.js";
+import { normalizeFolderIcon } from "./folder-icons.js";
 
 /** 官方节点键（JSON Canvas 1.0）。 */
 export const STANDARD_NODE_KEYS = Object.freeze([
@@ -215,6 +216,205 @@ export function normalizeAnnotation(raw) {
   return out;
 }
 
+/** V15：旧 DSL 标注插件遗留的集合键名；读入时全部迁进标准 annotations[]，旧键不再保留。 */
+export const LEGACY_ANNOTATION_KEYS = Object.freeze([
+  "dslAnnotations",
+  "annotationsDsl",
+  "legacyAnnotations",
+]);
+
+/** 旧单条标注可能用的字段别名：strokes / path / pts 三类写法都折算成标准 points。 */
+const LEGACY_POINT_FIELDS = Object.freeze(["strokes", "path", "pts"]);
+
+/** 把旧 path / pts 换算成 [[x, y], ...]：支持点阵数组、{x, y} 对象与 SVG 路径字符串。 */
+function legacyPointsOf(rawValue) {
+  if (Array.isArray(rawValue)) {
+    const out = [];
+    for (const item of rawValue) {
+      if (Array.isArray(item) && item.length >= 2) {
+        const x = Number(item[0]);
+        const y = Number(item[1]);
+        if (Number.isFinite(x) && Number.isFinite(y)) out.push([x, y]);
+      } else if (item && typeof item === "object") {
+        const x = Number(item.x);
+        const y = Number(item.y);
+        if (Number.isFinite(x) && Number.isFinite(y)) out.push([x, y]);
+      }
+    }
+    return out;
+  }
+  if (rawValue && typeof rawValue === "object") return legacyPointsOf([rawValue]);
+  const text = String(rawValue ?? "").trim();
+  if (!text) return [];
+  const nums = (text.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || []).map(Number).filter(Number.isFinite);
+  const out = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]);
+  return out;
+}
+
+function pickLegacyField(raw, keys, fallback) {
+  for (const key of keys) {
+    if (raw[key] !== undefined && raw[key] !== null && raw[key] !== "") return raw[key];
+  }
+  return fallback;
+}
+
+/**
+ * 把一条旧格式标注展开成若干标准标注原料（不生成 id）：
+ * - { strokes: [...] } 一条拆成多条，子笔画继承外层的颜色 / 粗细 / 透明度 / 归属；
+ * - { path: "M0 0 L10 10" } 或 { pts: [...] } 换算成 points；
+ * - stroke / strokeWidth / strokeOpacity 等旧别名一并映射到 color / width / opacity。
+ */
+function expandLegacyAnnotationRaw(raw, base = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const common = {
+    id: raw.id !== undefined && raw.id !== null && raw.id !== "" ? raw.id : base.id,
+    color: pickLegacyField(raw, ["color", "stroke"], base.color),
+    width: pickLegacyField(raw, ["width", "strokeWidth", "lineWidth"], base.width),
+    opacity: pickLegacyField(raw, ["opacity", "strokeOpacity", "alpha"], base.opacity),
+    tool: pickLegacyField(raw, ["tool"], base.tool),
+    stackId: pickLegacyField(raw, ["stackId", "folderId"], base.stackId),
+  };
+  const strokes = raw.strokes;
+  if (strokes !== undefined && strokes !== null) {
+    const list = Array.isArray(strokes) ? strokes : [strokes];
+    const out = [];
+    list.forEach((stroke, idx) => {
+      // 子笔画带 id 时用子 id；否则沿用外层 id 加序号，保证同批展开 id 不撞。
+      const childBase = {
+        ...common,
+        id: stroke && typeof stroke === "object" && stroke.id !== undefined && stroke.id !== null && stroke.id !== ""
+          ? undefined
+          : (common.id ? `${common.id}-s${idx + 1}` : base.id),
+      };
+      out.push(...expandLegacyAnnotationRaw(stroke, childBase));
+    });
+    return out;
+  }
+  let points = null;
+  if (raw.points !== undefined) points = legacyPointsOf(raw.points);
+  else if (raw.path !== undefined) points = legacyPointsOf(raw.path);
+  else if (raw.pts !== undefined) points = legacyPointsOf(raw.pts);
+  if (!points || !points.length) return [];
+  const item = { ...common, points };
+  for (const key of Object.keys(item)) if (item[key] === undefined || item[key] === null) delete item[key];
+  return [item];
+}
+
+/** 旧集合可能是数组、单条对象、对象映射或 JSON 字符串：统一摊平成条目数组。 */
+function collectLegacyAnnotationItems(legacy) {
+  if (legacy === undefined || legacy === null) return [];
+  if (typeof legacy === "string") {
+    const text = legacy.trim();
+    if (!text) return [];
+    try {
+      return collectLegacyAnnotationItems(JSON.parse(text));
+    } catch {
+      return [];
+    }
+  }
+  if (Array.isArray(legacy)) {
+    const out = [];
+    for (const item of legacy) {
+      if (Array.isArray(item) && item.length && Array.isArray(item[0])) {
+        // 纯点阵 [[x, y], ...]：整条当成一条笔画。
+        out.push({ points: item });
+      } else if (item && typeof item === "object") {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+  if (typeof legacy === "object") {
+    const shaped = LEGACY_POINT_FIELDS.some((key) => legacy[key] !== undefined)
+      || legacy.points !== undefined;
+    if (shaped) return [legacy];
+    return Object.values(legacy).filter((value) => value && typeof value === "object");
+  }
+  return [];
+}
+
+/**
+ * V15 旧 DSL 标注迁移（纯函数）：
+ * 把 dslAnnotations / annotationsDsl / legacyAnnotations（含 { strokes } / { path } / { pts } 旧字段）
+ * 无损并入标准 annotations[]，同批重复 id 自动改名去重，并移除全部旧键；
+ * 不修改入参对象，重复调用结果稳定（第二次往返零重复、零丢失）。
+ */
+export function migrateLegacyDslAnnotations(metaObj) {
+  const src = metaObj && typeof metaObj === "object" && !Array.isArray(metaObj) ? metaObj : {};
+  const out = { ...src };
+  const collected = [];
+  for (const raw of Array.isArray(src.annotations) ? src.annotations : []) {
+    collected.push(...expandLegacyAnnotationRaw(raw));
+  }
+  let legacySeq = 0;
+  const pull = (holder, key) => {
+    if (!holder || typeof holder !== "object" || !Object.prototype.hasOwnProperty.call(holder, key)) return;
+    const value = holder[key];
+    delete holder[key];
+    for (const raw of collectLegacyAnnotationItems(value)) {
+      legacySeq += 1;
+      expandLegacyAnnotationRaw(raw).forEach((item, sub) => {
+        if (!item.id) item.id = `legacy-ann-${legacySeq}${sub ? `-${sub + 1}` : ""}`;
+        collected.push(item);
+      });
+    }
+  };
+  for (const key of LEGACY_ANNOTATION_KEYS) pull(out, key);
+  // 老数据把单条旧标注直接挂在元数据顶层时也一并收走。
+  for (const key of LEGACY_POINT_FIELDS) pull(out, key);
+  const pullDeep = (value, depth) => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || depth > 4) return value;
+    let copy = null;
+    for (const key of LEGACY_ANNOTATION_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        if (!copy) copy = { ...value };
+        pull(copy, key);
+      }
+    }
+    const base = copy || value;
+    let changed = Boolean(copy);
+    const next = {};
+    for (const [key, child] of Object.entries(base)) {
+      if (child && typeof child === "object" && !Array.isArray(child)) {
+        const cleaned = pullDeep(child, depth + 1);
+        if (cleaned !== child) changed = true;
+        next[key] = cleaned;
+      } else {
+        next[key] = child;
+      }
+    }
+    return changed ? next : value;
+  };
+  if (out.extensions && typeof out.extensions === "object" && !Array.isArray(out.extensions)) {
+    const ext = {};
+    for (const [namespace, value] of Object.entries(out.extensions)) {
+      const cleaned = pullDeep(value, 0);
+      if (cleaned !== value && cleaned && typeof cleaned === "object" && !Array.isArray(cleaned) && !Object.keys(cleaned).length) continue;
+      ext[namespace] = cleaned;
+    }
+    if (Object.keys(ext).length) out.extensions = ext;
+    else delete out.extensions;
+  }
+  const annotations = [];
+  const seenIds = new Set();
+  for (const raw of collected) {
+    const ann = normalizeAnnotation(raw);
+    if (!ann) continue;
+    let id = ann.id;
+    let suffix = 1;
+    while (seenIds.has(id)) {
+      suffix += 1;
+      id = `${ann.id}-m${suffix}`;
+    }
+    if (id !== ann.id) ann.id = id;
+    seenIds.add(id);
+    annotations.push(ann);
+  }
+  out.annotations = annotations;
+  return out;
+}
+
 function normalizeOrigin(raw) {
   if (!raw || typeof raw !== "object") return null;
   const kind = str(raw.kind) || "ai";
@@ -235,6 +435,25 @@ function normalizeOriginPos(raw) {
     out[key] = n;
   }
   return out;
+}
+
+/** V08：文件夹内部手拖坐标表，只认成员 id 与有限 x/y（宽高可选且必须为正）。 */
+function normalizeMemberShelfPos(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (!id || !value || typeof value !== "object" || Array.isArray(value)) continue;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const pos = { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+    const width = Number(value.width);
+    const height = Number(value.height);
+    if (Number.isFinite(width) && width > 0) pos.width = Math.round(width * 100) / 100;
+    if (Number.isFinite(height) && height > 0) pos.height = Math.round(height * 100) / 100;
+    out[id] = pos;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** 新建文件夹的默认标题：就地改名留空时也回落到这里。 */
@@ -267,6 +486,11 @@ export function stackTitleOf(raw) {
 /** 卡片标题：单行、去首尾空白、最长 80 字，空值回退空串。 */
 export function cardTitleOf(raw) {
   return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+}
+
+/** 媒体卡说明：单行、去首尾空白、最长 200 字，空值回退空串。 */
+export function cardCaptionOf(raw) {
+  return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
 /**
@@ -365,6 +589,9 @@ function nodeMetaEntry(node, raw, idSet) {
   // 标题独立于正文：.canvas 仍是一段纯正文，单行标题只在侧车里记一笔。
   const title = cardTitleOf(raw.title);
   if (title) entry.title = title;
+  // 媒体卡说明：单行短句，只活在侧车里，不写进 .canvas 私有键。
+  const caption = cardCaptionOf(raw.caption);
+  if (caption) entry.caption = caption;
   // 人类编辑标记只认 true；false 或缺省都不落盘，避免被外部伪造洗白。
   if (raw.humanEdited === true) entry.humanEdited = true;
   if (raw.isFocus === true) entry.isFocus = true;
@@ -410,6 +637,18 @@ function nodeMetaEntry(node, raw, idSet) {
     // V14：文件夹 18 色调色同步在 meta.color（与代表节点官方 color 字段同值），只认白名单色值。
     const folderColor = str(raw.color).trim();
     if (folderColor && isWheelColor(folderColor)) entry.color = folderColor;
+    // V07：文件夹内置图标只认白名单 id，非法值直接清洗不落盘。
+    const folderIcon = normalizeFolderIcon(raw.folderIcon);
+    if (folderIcon) entry.folderIcon = folderIcon;
+    // V08：手拖过的成员坐标重开保留；只认当前成员表里的 id，脏条目清洗掉。
+    const memberShelfPos = normalizeMemberShelfPos(raw.memberShelfPos);
+    if (memberShelfPos) {
+      const clean = {};
+      for (const memberId of entry.memberIds) {
+        if (memberShelfPos[memberId]) clean[memberId] = memberShelfPos[memberId];
+      }
+      if (Object.keys(clean).length) entry.memberShelfPos = clean;
+    }
   }
   if (typeof raw.stackId === "string" && raw.stackId && idSet.has(raw.stackId)) {
     entry.stackId = raw.stackId;
@@ -561,6 +800,84 @@ export function normalizeExtensions(raw) {
   return Object.keys(out).length ? out : null;
 }
 
+const THEME_VAR_KEY_RE = /^--[a-z0-9-]+$/i;
+const THEME_VALUE_BAD_RE = /[;{}<>\n\r]|url\s*\(|expression\s*\(|javascript:|@import/i;
+const PURE_WHITE_HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+function isPureWhiteMetaText(text) {
+  const value = String(text ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  const hex = value.match(PURE_WHITE_HEX_RE);
+  if (hex) {
+    const body = hex[1];
+    const six = body.length <= 4
+      ? body.slice(0, 3).split("").map((ch) => ch + ch).join("")
+      : body.slice(0, 6);
+    return six === "ffffff";
+  }
+  if (value === "white") return true;
+  const rgb = value.match(/^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*[0-9.]+%?)?\s*\)$/);
+  if (!rgb) return false;
+  const white = (raw) => (String(raw).endsWith("%") ? Number.parseFloat(raw) >= 100 : Number.parseFloat(raw) >= 255);
+  return white(rgb[1]) && white(rgb[2]) && white(rgb[3]);
+}
+
+function cleanThemeOverrideMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "light" || key === "dark") {
+      const nested = cleanThemeOverrideMap(value);
+      if (Object.keys(nested).length) out[key] = nested;
+      continue;
+    }
+    if (!THEME_VAR_KEY_RE.test(key) || typeof value !== "string") continue;
+    const text = value.trim();
+    if (!text || text.length > 240) continue;
+    if (THEME_VALUE_BAD_RE.test(text)) continue;
+    if (isPureWhiteMetaText(text)) continue;
+    out[key] = text;
+  }
+  return out;
+}
+
+/** 外观覆写随画布侧车 meta.themeOverrides 留存：键与值都走白名单，空表返回 null。 */
+export function normalizeThemeOverrides(raw) {
+  const clean = cleanThemeOverrideMap(raw);
+  return Object.keys(clean).length ? clean : null;
+}
+
+/**
+ * 文件夹图标切换计划（纯函数）：只产出新的 meta，不改原对象。
+ * 合法图标（或空串=恢复标准）才生效；未知 id 视为无效，不写脏值。
+ */
+export function planFolderIconSet(metaObj, options = {}) {
+  const meta = metaObj && typeof metaObj === "object" ? metaObj : {};
+  const nodesMeta = meta.nodesMeta && typeof meta.nodesMeta === "object" ? meta.nodesMeta : {};
+  const stackId = str(options.stackId).trim();
+  const rawIcon = options.icon;
+  const invalid = typeof rawIcon === "string" && Boolean(rawIcon.trim()) && !normalizeFolderIcon(rawIcon);
+  if (!stackId || !isStackEntry({ nodesMeta }, stackId)) {
+    return { ok: false, changed: false, invalid: Boolean(invalid), icon: "", meta };
+  }
+  const entry = nodesMeta[stackId] || {};
+  const prev = normalizeFolderIcon(entry.folderIcon);
+  if (invalid) {
+    return { ok: false, changed: false, invalid: true, icon: prev, meta };
+  }
+  const next = normalizeFolderIcon(rawIcon);
+  if (next === prev) return { ok: true, changed: false, invalid: false, icon: prev, meta };
+  const nextEntry = { ...entry };
+  if (next) nextEntry.folderIcon = next;
+  else delete nextEntry.folderIcon;
+  return {
+    ok: true,
+    changed: true,
+    invalid: false,
+    icon: next,
+    meta: { ...meta, nodesMeta: { ...nodesMeta, [stackId]: nextEntry } },
+  };
+}
+
 /**
  * 校对扩展元数据：清掉已不在画布内的孤立节点/连线 ID，补全默认结构。
  * 版本 1 的老文件读进来后原样接住旧字段，再补成版本 2，不丢任何人的手写状态。
@@ -568,7 +885,9 @@ export function normalizeExtensions(raw) {
  */
 export function reconcileMeta(canvasObj, metaObj) {
   const canvas = cleanStandardCanvas(canvasObj);
-  const src = metaObj && typeof metaObj === "object" ? metaObj : {};
+  // V15：先做旧 DSL 标注迁移，旧键（dslAnnotations / annotationsDsl / legacyAnnotations 等）
+  // 在进入白名单校对前就并入 annotations[]，避免校对只留白名单字段时把老标注悄悄丢掉。
+  const src = migrateLegacyDslAnnotations(metaObj && typeof metaObj === "object" ? metaObj : {});
   const rawNodes = src.nodesMeta && typeof src.nodesMeta === "object" ? src.nodesMeta : {};
   const rawEdges = src.edgesMeta && typeof src.edgesMeta === "object" ? src.edgesMeta : {};
   const idSet = new Set(canvas.nodes.map((n) => n.id));
@@ -630,6 +949,9 @@ export function reconcileMeta(canvasObj, metaObj) {
   // 扩展命名空间原样保留（未知键也不按孤立节点误删），为空时不写。
   const extensions = normalizeExtensions(src.extensions);
   if (extensions) out.extensions = extensions;
+  // V07：外观 token 覆写可随画布侧车留存，导出时一起带走；非法值清洗，空表不落字段。
+  const themeOverrides = normalizeThemeOverrides(src.themeOverrides);
+  if (themeOverrides) out.themeOverrides = themeOverrides;
   // 视图态只存画布旁的 .canvas.meta.json，绝不写进 .canvas 官方键；
   // 空视口与空选中不落字段，选中 ID 必须仍存在于当前画布。
   const viewport = normalizeViewport(src.viewport);

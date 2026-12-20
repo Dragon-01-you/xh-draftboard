@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { EdgeLabelRenderer, getBezierPath, getSmoothStepPath } from "@xyflow/react";
+import { EdgeLabelRenderer, getBezierPath, getSmoothStepPath, useStore } from "@xyflow/react";
 import { useCanvasApi } from "./api.js";
+import { zoomTierOf } from "./canvas-model.js";
 
 const STRENGTH_CLASS = { dashed: "is-dashed", dotted: "is-dotted" };
 
@@ -23,6 +24,8 @@ export function PillEdge({
   const api = useCanvasApi();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState((data && data.label) || "");
+  // 与卡片 / 蓝图同一套三档阈值：只订阅档位字符串，跨档才重渲染，滚动缩放不逐帧抖动。
+  const zoomTier = useStore((state) => zoomTierOf(state.transform ? state.transform[2] : 1));
 
   const route = (data && data.route) || "ortho";
   const [path, labelX, labelY] = route === "curve"
@@ -57,6 +60,7 @@ export function PillEdge({
         id={id}
         className={`edge-line ${selected ? "is-selected" : ""} ${strength}`}
         data-route={route}
+        data-zoom-tier={zoomTier}
         d={path}
         markerEnd={markerEnd}
       />
@@ -65,6 +69,7 @@ export function PillEdge({
         <EdgeLabelRenderer>
           <div
             className={`edge-pill nodrag nopan${selected ? " is-selected" : ""}`}
+            data-zoom-tier={zoomTier}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
             onDoubleClick={(event) => {
               event.stopPropagation();
@@ -88,7 +93,9 @@ export function PillEdge({
                 }}
                 onPointerDown={(event) => event.stopPropagation()}
               />
-            ) : label}
+            ) : (
+              <span className="edge-pill-text">{label}</span>
+            )}
           </div>
         </EdgeLabelRenderer>
       ) : null}

@@ -17,6 +17,7 @@ import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -73,6 +74,15 @@ import {
 } from "./src/core/layout.js";
 import { validateLayoutOps, LAYOUT_OP_NAMES } from "./src/core/ops-schema.js";
 import { analyzeCanvas, formatGrowthLogEntry } from "./src/core/detective.js";
+import {
+  buildZipFromPlan,
+  collectReferencedAssetPaths,
+  fromBase64,
+  planMarkdownExport,
+  planRestoreBackup,
+  planStructuredBackup,
+  toBase64,
+} from "./src/core/export-bundle.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_HTML_PATH = path.join(HERE, "dist", "app.html");
@@ -371,6 +381,218 @@ function mbLabel(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(0)} MiB`;
 }
 
+/** V08：从图片文件头读真实宽高（PNG / JPEG / GIF / WebP / SVG），读不出返回 null。 */
+function imageSizeOf(buf, ext) {
+  if (!buf || !buf.length) return null;
+  try {
+    if (ext === ".png") {
+      if (buf.length < 24 || buf.readUInt32BE(0) !== 0x89504e47) return null;
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (ext === ".gif") {
+      if (buf.length < 10 || !/^GIF8[79]a$/.test(buf.toString("ascii", 0, 6))) return null;
+      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    }
+    if (ext === ".jpg" || ext === ".jpeg") {
+      if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) {
+          i += 1;
+          continue;
+        }
+        let marker = buf[i + 1];
+        while (marker === 0xff && i + 2 < buf.length) {
+          i += 1;
+          marker = buf[i + 1];
+        }
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+          i += 2;
+          continue;
+        }
+        if (marker === 0xda || marker === 0xd9) break;
+        const len = buf.readUInt16BE(i + 2);
+        if (len < 2) break;
+        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+          const height = buf.readUInt16BE(i + 5);
+          const width = buf.readUInt16BE(i + 7);
+          return { width, height };
+        }
+        i += 2 + len;
+      }
+      return null;
+    }
+    if (ext === ".webp") {
+      if (buf.length < 30 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WEBP") return null;
+      const chunk = buf.toString("ascii", 12, 16);
+      if (chunk === "VP8 ") {
+        return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      }
+      if (chunk === "VP8L") {
+        const bits = buf.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+      if (chunk === "VP8X") {
+        const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+        const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+        return { width, height };
+      }
+    }
+    if (ext === ".svg") {
+      const text = buf.toString("utf8");
+      const tag = text.match(/<svg\b[^>]*>/i);
+      if (!tag) return null;
+      const attr = (name) => {
+        const hit = tag[0].match(new RegExp(`${name}\\s*=\\s*["']([^"']+)["']`, "i"));
+        if (!hit) return 0;
+        const num = Number.parseFloat(hit[1]);
+        return Number.isFinite(num) && num > 0 ? num : 0;
+      };
+      let width = attr("width");
+      let height = attr("height");
+      if ((!width || !height) && /\bviewBox\s*=/i.test(tag[0])) {
+        const vb = tag[0].match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
+        if (vb) {
+          const parts = vb[1].trim().split(/[\s,]+/).map(Number);
+          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+            width = parts[2];
+            height = parts[3];
+          }
+        }
+      }
+      if (width > 0 && height > 0) return { width, height };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/** V08：PNG / GIF 最多取 7 个代表色（破图或格式不支持时安静缺省）。 */
+function paletteOfBuffer(buf, ext) {
+  try {
+    if (ext === ".gif") {
+      if (buf.length < 13 || !/^GIF8[79]a$/.test(buf.toString("ascii", 0, 6))) return undefined;
+      const packed = buf[10];
+      if (!(packed & 0x80)) return undefined;
+      const tableSize = 1 << ((packed & 0x07) + 1);
+      const start = 13;
+      const colors = [];
+      for (let i = 0; i < tableSize && start + i * 3 + 2 < buf.length; i += 1) {
+        const r = buf[start + i * 3];
+        const g = buf[start + i * 3 + 1];
+        const b = buf[start + i * 3 + 2];
+        const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+        if (!colors.includes(hex)) colors.push(hex);
+        if (colors.length >= 7) break;
+      }
+      return colors.length ? colors : undefined;
+    }
+    if (ext !== ".png") return undefined;
+    if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47) return undefined;
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    const bitDepth = buf[24];
+    const colorType = buf[25];
+    const interlace = buf[28];
+    if (bitDepth !== 8 || interlace !== 0 || ![2, 6].includes(colorType)) return undefined;
+    if (width <= 0 || height <= 0 || width * height > 16000000) return undefined;
+    const chunks = [];
+    let pos = 8;
+    while (pos + 8 <= buf.length) {
+      const len = buf.readUInt32BE(pos);
+      const type = buf.toString("ascii", pos + 4, pos + 8);
+      const dataStart = pos + 8;
+      if (dataStart + len > buf.length) break;
+      if (type === "IDAT") chunks.push(buf.subarray(dataStart, dataStart + len));
+      if (type === "IEND") break;
+      pos = dataStart + len + 4;
+    }
+    if (!chunks.length) return undefined;
+    const raw = zlib.inflateSync(Buffer.concat(chunks));
+    const channels = colorType === 6 ? 4 : 3;
+    const stride = width * channels;
+    let prev = Buffer.alloc(stride);
+    let offset = 0;
+    const buckets = new Map();
+    const total = width * height;
+    const step = Math.max(1, Math.floor(Math.sqrt(total / 4096)));
+    let pixelIndex = 0;
+    for (let y = 0; y < height; y += 1) {
+      if (offset >= raw.length) break;
+      const filter = raw[offset];
+      offset += 1;
+      const line = Buffer.from(raw.subarray(offset, offset + stride));
+      if (line.length < stride) break;
+      offset += stride;
+      for (let x = 0; x < stride; x += 1) {
+        const left = x >= channels ? line[x - channels] : 0;
+        const up = prev[x];
+        const upLeft = x >= channels ? prev[x - channels] : 0;
+        let value = line[x];
+        if (filter === 1) value = (value + left) & 255;
+        else if (filter === 2) value = (value + up) & 255;
+        else if (filter === 3) value = (value + ((left + up) >> 1)) & 255;
+        else if (filter === 4) value = (value + paethPredictor(left, up, upLeft)) & 255;
+        line[x] = value;
+      }
+      for (let x = 0; x < width; x += 1) {
+        const p = x * channels;
+        const r = line[p];
+        const g = line[p + 1];
+        const b = line[p + 2];
+        const a = channels === 4 ? line[p + 3] : 255;
+        if (pixelIndex % step === 0 && a >= 24) {
+          const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+          const cur = buckets.get(key) || { count: 0, r: 0, g: 0, b: 0 };
+          cur.count += 1;
+          cur.r += r;
+          cur.g += g;
+          cur.b += b;
+          buckets.set(key, cur);
+        }
+        pixelIndex += 1;
+      }
+      prev = line;
+    }
+    const sorted = [...buckets.values()].sort((a, b) => b.count - a.count);
+    const picked = [];
+    for (const bucket of sorted) {
+      const r = Math.round(bucket.r / bucket.count);
+      const g = Math.round(bucket.g / bucket.count);
+      const b = Math.round(bucket.b / bucket.count);
+      const tooClose = picked.some((item) => Math.abs(item.r - r) + Math.abs(item.g - g) + Math.abs(item.b - b) < 18);
+      if (!tooClose) picked.push({ r, g, b });
+      if (picked.length >= 7) break;
+    }
+    if (picked.length < 7) {
+      for (const bucket of sorted) {
+        const r = Math.round(bucket.r / bucket.count);
+        const g = Math.round(bucket.g / bucket.count);
+        const b = Math.round(bucket.b / bucket.count);
+        if (picked.some((item) => item.r === r && item.g === g && item.b === b)) continue;
+        picked.push({ r, g, b });
+        if (picked.length >= 7) break;
+      }
+    }
+    return picked.length
+      ? picked.map((item) => `#${[item.r, item.g, item.b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 清洗外部文件名：只留安全字符与中文，去掉任何目录成分，挡住 ../ 穿越。
  * 返回形如 "笔记-2026.md" 的纯文件名，扩展名由调用方单独传回。
@@ -465,6 +687,52 @@ async function readCanvas(target) {
 /** 成长日志：与 .canvas 同目录同名的第三个文件（<name>.log.md）。 */
 function logMdPathOf(target) {
   return `${target.replace(/\.canvas$/i, "")}.log.md`;
+}
+
+/** V09：读取成长日志正文（文件不存在返回空串，绝不因日志缺失阻断导出）。 */
+async function readGrowthLogText(target) {
+  const logPath = logMdPathOf(target);
+  await resolveInsideVaultRealPath(logPath);
+  const stat = await statSafe(logPath);
+  if (!stat || !stat.isFile()) return "";
+  if (stat.size > 2 * 1024 * 1024) throw new Error("成长日志超过 2 MiB，请先手动整理后再导出");
+  return await fs.readFile(logPath, "utf8");
+}
+
+/** V09：按画布引用读取资源真实字节池；越界或缺失的路径记为 null，由导出规划写入缺资源清单。 */
+async function loadCanvasAssetPool(canvas, meta) {
+  const pool = new Map();
+  const refs = collectReferencedAssetPaths(canvas, meta);
+  for (const ref of refs) {
+    try {
+      const target = await resolveVaultFileReal(ref);
+      const stat = await statSafe(target);
+      if (stat && stat.isFile() && stat.size <= 64 * 1024 * 1024) {
+        pool.set(ref, new Uint8Array(await fs.readFile(target)));
+      } else {
+        pool.set(ref, null);
+      }
+    } catch {
+      pool.set(ref, null);
+    }
+  }
+  return pool;
+}
+
+/** V09：为新恢复的画布找一个不覆盖既有文件的落盘路径（<name>-restored-N.canvas）。 */
+async function pickFreshCanvasTarget(baseTarget) {
+  const firstStat = await statSafe(baseTarget);
+  if (!firstStat) return baseTarget;
+  const stem = baseTarget.replace(/\.canvas$/i, "");
+  let index = 0;
+  for (;;) {
+    const suffix = index === 0 ? "" : `-${index + 1}`;
+    const candidate = await resolveInsideVaultRealPath(`${stem}-restored${suffix}.canvas`);
+    const stat = await statSafe(candidate);
+    if (!stat) return candidate;
+    index += 1;
+    if (index > 999) throw new Error("无法为新画布找到可用的文件名，请先整理目录");
+  }
 }
 
 /**
@@ -1713,6 +1981,54 @@ registerAppTool(
       }
 
       return fail(`不支持的文件类型：${ext || "无扩展名"}`);
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+server.registerTool(
+  "describe_asset",
+  {
+    title: "只读查看资产元信息",
+    description: "只读返回工作区资产的文件名、字节数、修改日期；图片额外返回真实宽高、MIME 类型与最多 7 色参考色板。路径按工作区根目录校验，拒绝 ../ 穿越与符号链接越界。",
+    inputSchema: {
+      canvasPath: z.string().optional().describe("可选：当前画布路径（同样做工作区内真实路径校验）"),
+      file: z.string().describe("相对工作区根目录的资产文件路径，例如 assets/poster.png"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  async (args) => {
+    try {
+      if (args && args.canvasPath) await resolveCanvasPathReal(args.canvasPath);
+      const target = await resolveVaultFileReal(args && args.file);
+      const stat = await statSafe(target);
+      if (!stat) return fail(`文件不存在：${args?.file}`);
+      if (!stat.isFile()) return fail(`目标不是文件：${args?.file}`);
+      const ext = path.extname(target).toLowerCase();
+      const info = {
+        file: relOf(target),
+        name: path.basename(target),
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+      };
+      const mime = mimeOf(ext);
+      if (mime && mime !== "application/octet-stream") info.mimeType = mime;
+      if (IMAGE_MIME[ext] && stat.size <= 16 * 1024 * 1024) {
+        const buf = await fs.readFile(target);
+        const dims = imageSizeOf(buf, ext);
+        if (dims && dims.width > 0 && dims.height > 0) {
+          info.width = Math.round(dims.width);
+          info.height = Math.round(dims.height);
+        }
+        const palette = paletteOfBuffer(buf, ext);
+        if (palette && palette.length) info.palette = palette.slice(0, 7);
+      }
+      const sizeLine = info.width ? ` · ${info.width}×${info.height}` : "";
+      return {
+        content: [textBlock(`${info.name}：${info.sizeBytes} 字节 · ${info.modifiedAt}${sizeLine}`)],
+        structuredContent: info,
+      };
     } catch (err) {
       return fail(err.message || String(err));
     }
@@ -4780,6 +5096,283 @@ server.registerTool(
           },
         };
       });
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  "app_export_markdown",
+  {
+    title: "导出 Markdown 包（预览与下载）",
+    description: "按整个画布 / 当前文件夹 / 选中卡片规划 Markdown 包：先返回文件树预览、摘要与缺资源清单；preview 为 false 时额外返回标准 ZIP 的 base64（真实资产字节随包）。",
+    inputSchema: {
+      canvasPath: z.string().optional().describe("画布路径，缺省用当前画布"),
+      scope: z.string().optional().describe("canvas（整个画布）/ folder（当前文件夹）/ selection（选中卡片）"),
+      folderId: z.string().optional().describe("scope=folder 时的文件夹代表节点 id"),
+      selectedIds: z.array(z.string()).optional().describe("scope=selection 时选中的节点 id 列表"),
+      preview: z.boolean().optional().describe("true 只返回预览（文件树、摘要、缺资源）；默认 false 同时打包 ZIP"),
+      appToken: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const target = await resolveCanvasPathReal(args && args.canvasPath);
+      const data = await readCanvas(target);
+      if (!data.exists) return fail(`画布不存在：${relOf(target)}`);
+      const scope = ["canvas", "folder", "selection"].includes(args && args.scope) ? args.scope : "canvas";
+      const pool = await loadCanvasAssetPool(data.canvas, data.meta);
+      const growthLog = await readGrowthLogText(target);
+      const plan = planMarkdownExport(data.canvas, data.meta, {
+        scope,
+        folderId: args && args.folderId ? String(args.folderId) : "",
+        selectedIds: Array.isArray(args && args.selectedIds) ? args.selectedIds : [],
+        assets: pool,
+        growthLog,
+        canvasName: path.basename(target).replace(/\.canvas$/i, ""),
+      });
+      const preview = Boolean(args && args.preview);
+      const zipBytes = preview ? null : buildZipFromPlan(plan);
+      const filesMeta = plan.files.map((file) => ({
+        path: file.path,
+        size: file.bytes !== undefined ? file.bytes.length : Buffer.byteLength(String(file.content || ""), "utf8"),
+        binary: file.bytes !== undefined,
+      }));
+      const fileName = `${plan.summary.canvasName}-markdown.zip`;
+      const note = plan.missingAssets.length
+        ? `；缺少资源 ${plan.missingAssets.length} 项（已写入 missingAssets 与 README）`
+        : "";
+      return {
+        content: [textBlock(preview
+          ? `Markdown 包预览：${plan.summary.text}${note}`
+          : `已打包 Markdown 包 ${fileName}（${zipBytes.length} 字节）：${plan.summary.text}${note}`)],
+        structuredContent: {
+          preview,
+          fileName,
+          mimeType: "application/zip",
+          tree: plan.tree,
+          files: filesMeta,
+          missingAssets: plan.missingAssets,
+          summary: plan.summary,
+          sizeBytes: zipBytes ? zipBytes.length : 0,
+          base64: zipBytes ? toBase64(zipBytes) : "",
+        },
+      };
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  "app_export_backup",
+  {
+    title: "导出结构化备份（预览与下载）",
+    description: "规划结构化备份包：官方 JSON Canvas 1.0 + 完整 .meta.json + 真实 assets 字节 + 可选成长日志 + backup-manifest.json 校验清单；默认打包 ZIP 返回 base64，preview=true 只看文件树与摘要。",
+    inputSchema: {
+      canvasPath: z.string().optional().describe("画布路径，缺省用当前画布"),
+      preview: z.boolean().optional().describe("true 只返回预览；默认 false 同时打包 ZIP"),
+      appToken: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const target = await resolveCanvasPathReal(args && args.canvasPath);
+      const data = await readCanvas(target);
+      if (!data.exists) return fail(`画布不存在：${relOf(target)}`);
+      const pool = await loadCanvasAssetPool(data.canvas, data.meta);
+      const growthLog = await readGrowthLogText(target);
+      const plan = planStructuredBackup(data.canvas, data.meta, {
+        canvasName: path.basename(target).replace(/\.canvas$/i, ""),
+        assets: pool,
+        growthLog,
+      });
+      const preview = Boolean(args && args.preview);
+      const zipBytes = preview ? null : buildZipFromPlan(plan);
+      const filesMeta = plan.files.map((file) => ({
+        path: file.path,
+        size: file.bytes !== undefined ? file.bytes.length : Buffer.byteLength(String(file.content || ""), "utf8"),
+        binary: file.bytes !== undefined,
+      }));
+      const fileName = `${plan.summary.canvasName}-backup.zip`;
+      const note = plan.missingAssets.length ? `；缺少资源 ${plan.missingAssets.length} 项` : "";
+      return {
+        content: [textBlock(preview
+          ? `结构化备份预览：${plan.summary.text}${note}`
+          : `已打包结构化备份 ${fileName}（${zipBytes.length} 字节）：${plan.summary.text}${note}`)],
+        structuredContent: {
+          preview,
+          fileName,
+          mimeType: "application/zip",
+          tree: plan.tree,
+          files: filesMeta,
+          missingAssets: plan.missingAssets,
+          summary: plan.summary,
+          manifest: plan.manifest,
+          sizeBytes: zipBytes ? zipBytes.length : 0,
+          base64: zipBytes ? toBase64(zipBytes) : "",
+        },
+      };
+    } catch (err) {
+      return fail(err.message || String(err));
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  "app_restore_backup",
+  {
+    title: "从结构化备份恢复画布",
+    description: "校验备份 ZIP（清单、校验和、坐标/尺寸/颜色/成员/连线/标注/扩展逐项差值）后落盘：默认生成新画布绝不覆盖旧文件；受保护覆盖写入需提供 expectedMtimeMs，mtime 不符立即拒绝且原文件不动。",
+    inputSchema: {
+      base64: z.string().describe("结构化备份 .zip 的 base64 内容"),
+      canvasPath: z.string().optional().describe("目标画布路径（默认按备份名生成新画布；新画布模式遇重名自动加 -restored 后缀）"),
+      mode: z.string().optional().describe("new（默认，落盘为新画布）或 overwrite（受保护覆盖写入）"),
+      expectedMtimeMs: z.number().optional().describe("overwrite 模式必填：打开画布时看到的 mtimeMs"),
+      appToken: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      assertHostToken(args, "app_restore_backup");
+      const rawBase64 = String((args && (args.base64 || args.zipBase64)) || "").trim();
+      if (!rawBase64) return fail("缺少备份文件内容（base64 为空）");
+      let zipBytes;
+      try {
+        zipBytes = fromBase64(rawBase64);
+      } catch {
+        return fail("备份内容不是合法的 base64");
+      }
+      if (!zipBytes.length) return fail("备份内容为空");
+      const report = planRestoreBackup(zipBytes);
+      if (!report.ok) {
+        return fail(`恢复被拒绝（原文件未动）：${report.errors.join("；") || "校验未通过"}`);
+      }
+      const mode = args && args.mode === "overwrite" ? "overwrite" : "new";
+      const requestedRaw = args && args.canvasPath && String(args.canvasPath).trim()
+        ? String(args.canvasPath).trim()
+        : `${report.canvasName}.canvas`;
+      const requested = /\.canvas$/i.test(requestedRaw) ? requestedRaw : `${requestedRaw}.canvas`;
+      let target = await resolveCanvasPathReal(requested);
+      if (mode === "overwrite") {
+        const current = await statSafe(target);
+        if (!current) return fail("目标画布不存在，无法受保护覆盖写入；请改用新画布模式");
+        const expected = Number(args && args.expectedMtimeMs);
+        if (!Number.isFinite(expected)) return fail("受保护覆盖写入必须提供 expectedMtimeMs（打开画布时的 mtimeMs）");
+        if (Math.abs(current.mtimeMs - expected) > 2) {
+          return fail(`目标画布已被外部改动（磁盘 mtimeMs=${current.mtimeMs}，预期 ${expected}），已拒绝恢复，原文件未动`);
+        }
+      } else {
+        target = await pickFreshCanvasTarget(target);
+      }
+      const result = await withFileLock(target, async () => {
+        if (mode === "overwrite") {
+          const current = await statSafe(target);
+          if (!current) throw new Error("目标画布在恢复前被移除，已中止且未写入任何文件");
+          const expected = Number(args && args.expectedMtimeMs);
+          if (Math.abs(current.mtimeMs - expected) > 2) {
+            throw new Error(`目标画布已被外部改动（磁盘 mtimeMs=${current.mtimeMs}，预期 ${expected}），已拒绝恢复，原文件未动`);
+          }
+        } else {
+          const existing = await statSafe(target);
+          if (existing) throw new Error(`目标路径已存在：${relOf(target)}，已中止以免覆盖原文件`);
+        }
+
+        const restoredCanvas = JSON.parse(JSON.stringify(report.canvas));
+        const pathMap = { ...report.assetMap };
+        const assetsWritten = [];
+        const assetsReused = [];
+        const assetsRemapped = [];
+        await fs.mkdir(path.join(VAULT_ROOT, "assets"), { recursive: true });
+        await resolveInsideVaultRealPath(path.join(VAULT_ROOT, "assets"));
+        for (const item of report.assets) {
+          const itemPath = String(item.path || "");
+          if (!itemPath.startsWith("assets/") || itemPath.split("/").includes("..")) {
+            throw new Error(`备份包含不安全的资产路径：${itemPath}`);
+          }
+          const dest = await resolveInsideVaultRealPath(path.join(VAULT_ROOT, itemPath));
+          const srcBytes = Buffer.from(item.bytes);
+          const existing = await statSafe(dest);
+          if (!existing) {
+            await fs.writeFile(dest, srcBytes);
+            assetsWritten.push(relOf(dest));
+            continue;
+          }
+          const currentBytes = await fs.readFile(dest);
+          if (currentBytes.length === srcBytes.length && currentBytes.equals(srcBytes)) {
+            assetsReused.push(relOf(dest));
+            continue;
+          }
+          const dir = path.dirname(dest);
+          const ext = path.extname(dest);
+          const stem = path.basename(dest, ext);
+          let index = 1;
+          let candidate = "";
+          do {
+            candidate = await resolveInsideVaultRealPath(path.join(dir, `${stem}-restore-${index}${ext}`));
+            index += 1;
+          } while (await statSafe(candidate));
+          await fs.writeFile(candidate, srcBytes);
+          const newRel = relOf(candidate);
+          assetsWritten.push(newRel);
+          assetsRemapped.push({ from: itemPath, to: newRel });
+          pathMap[itemPath] = newRel;
+        }
+        // 同包资产重定位后同步改写画布里的 file 引用，避免恢复后卡片找不到资源。
+        for (const node of restoredCanvas.nodes) {
+          if (node && node.type === "file" && typeof node.file === "string" && pathMap[node.file] && pathMap[node.file] !== node.file) {
+            node.file = pathMap[node.file];
+          }
+        }
+        const written = await writeCanvas(target, restoredCanvas, report.meta, null);
+        let logWritten = false;
+        const logPath = logMdPathOf(target);
+        if (report.log && report.log.trim()) {
+          await resolveInsideVaultRealPath(logPath);
+          const logStat = await statSafe(logPath);
+          if (!logStat) {
+            await writeFileAtomic(logPath, `${report.log.trimEnd()}\n`);
+            logWritten = true;
+          }
+        }
+        return { written, assetsWritten, assetsReused, assetsRemapped, logWritten };
+      });
+      const relTarget = relOf(target);
+      const note = report.missingAssets.length ? `；缺资源 ${report.missingAssets.length} 项（详见 missingAssets）` : "";
+      return {
+        content: [textBlock(`已恢复画布 ${relTarget}：${report.counts.nodes} 节点 · ${report.counts.edges} 连线 · 逐项差值 ${report.diffs.total}${note}`)],
+        structuredContent: {
+          restored: true,
+          mode,
+          canvasPath: relTarget,
+          metaPath: relOf(`${target}.meta.json`),
+          mtimeMs: result.written.mtimeMs,
+          counts: report.counts,
+          diffs: report.diffs,
+          checks: report.checks,
+          missingAssets: report.missingAssets,
+          warnings: report.warnings,
+          assetsWritten: result.assetsWritten,
+          assetsReused: result.assetsReused,
+          assetsRemapped: result.assetsRemapped,
+          logWritten: result.logWritten,
+          report: {
+            ok: report.ok,
+            errors: report.errors,
+            warnings: report.warnings,
+            diffs: report.diffs,
+            counts: report.counts,
+            missingAssets: report.missingAssets,
+          },
+        },
+      };
     } catch (err) {
       return fail(err.message || String(err));
     }

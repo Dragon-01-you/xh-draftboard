@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -43,6 +44,17 @@ import {
 } from "../src/core/inline-note.js";
 import { createRafFollower, followAlpha, stepFollow } from "../src/core/motion-follow.js";
 import { motionDuration } from "../src/ui/motion.js";
+import {
+  buildZip,
+  buildZipFromPlan,
+  crc32,
+  fromBase64,
+  parseZip,
+  planMarkdownExport,
+  planRestoreBackup,
+  planStructuredBackup,
+  sanitizeFileStem,
+} from "../src/core/export-bundle.js";
 import {
   DEFAULT_FOLDER_TITLE,
   LEGACY_ROLE_MAP,
@@ -9282,6 +9294,2649 @@ async function main() {
       for (const word51 of banned51) assert.equal(selfV14Src51.includes(word51), false, "smoke.test.mjs 第 51 节命中禁用词");
       assert.equal(pureWhite51.test(selfV14Src51), false, "smoke.test.mjs 第 51 节出现纯白字面量");
       ok("V14 静态与红线：ContextCapsule 仅全文件夹选中才显示调色（带当前色圆点），普通卡 / 文件摞 / 混合隐藏；色轮 204×204 深色盘无「＋」、无白高光 / 发光 / 玻璃、无「交融」误用；颜色仅写文件夹官方 color 且只染底纸与标题墨色；无 left/width 过渡；hover 全包媒体查询；prefers-reduced-motion 兜底；零纯白、零禁用词");
+    }
+
+    console.log("52) V07：编辑与自定义（就地编辑 / 蓝图安全预览 / 媒体卡 / 文件夹图标 / 外观面板 / 5 档纸色）");
+    {
+      const appDir52 = path.join(HERE, "..");
+      const read52 = (rel) => fs.readFile(path.join(appDir52, rel), "utf8");
+      const [sheet52, app52, styles52, chrome52, stackNode52, cardNode52, mediaNode52, panel52, folderIconsSrc52, themeSrc52, modelSrc52, inlineSrc52] = await Promise.all([
+        read52("src/ui/SheetModal.jsx"),
+        read52("src/ui/App.jsx"),
+        read52("src/styles.css"),
+        read52("src/ui/Chrome.jsx"),
+        read52("src/ui/StackNode.jsx"),
+        read52("src/ui/CardNode.jsx"),
+        read52("src/ui/MediaNode.jsx"),
+        read52("src/ui/AppearancePanel.jsx"),
+        read52("src/core/folder-icons.js"),
+        read52("src/ui/theme-config.js"),
+        read52("src/ui/canvas-model.js"),
+        read52("src/core/inline-note.js"),
+      ]);
+      const sliceBetween52 = (src, startMark, endMark) => {
+        const start = src.indexOf(startMark);
+        const end = start >= 0 ? src.indexOf(endMark, start + startMark.length) : -1;
+        assert.ok(start >= 0 && end > start, `V07 源码切片定位失败：${startMark}`);
+        return src.slice(start, end);
+      };
+      const countOcc52 = (text, token) => text.split(token).length - 1;
+
+      // —— 52.1 蓝图卡：合法画面淡切；非法 SVG 保留上次合法画面并给明确中文报错 ——
+      const blueprint52 = await import("../src/core/blueprint.js");
+      const svgV1 = `<svg viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8" fill="#BC5215" /></svg>`;
+      const svgV2 = `<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#115577" /></svg>`;
+      const planV1 = blueprint52.planBlueprintPreview(svgV1);
+      assert.equal(planV1.ok, true, "合法 SVG 应通过预览检查");
+      assert.equal(planV1.error, "");
+      assert.ok(planV1.svg.includes("<svg") && planV1.svg.includes("<rect"), "消毒后的预览应保留合法图形");
+      const blankPlan52 = blueprint52.planBlueprintPreview("   ");
+      assert.equal(blankPlan52.ok, false);
+      assert.ok(blankPlan52.error.includes("空"), "空源码应有中文提示");
+      assert.equal(blankPlan52.svg, "");
+      const plainPlan52 = blueprint52.planBlueprintPreview("这只是普通文字，不是图形");
+      assert.equal(plainPlan52.ok, false);
+      assert.ok(plainPlan52.error.includes("<svg"), "非 SVG 文本应提示缺少 <svg>");
+      const unclosedPlan52 = blueprint52.planBlueprintPreview(`<svg viewBox="0 0 10 10"><rect x="1" y="1"`);
+      assert.equal(unclosedPlan52.ok, false);
+      assert.ok(unclosedPlan52.error.includes("闭合"), "缺闭合标签应有明确中文提示");
+      const scriptPlan52 = blueprint52.planBlueprintPreview(`<svg viewBox="0 0 10 10"><script>alert(1)</script><rect width="8" height="8" /></svg>`);
+      assert.equal(scriptPlan52.ok, false);
+      assert.ok(scriptPlan52.error.includes("script"), "脚本标签应被拒并说明原因");
+      const onerrorPlan52 = blueprint52.planBlueprintPreview(`<svg viewBox="0 0 10 10"><rect width="8" height="8" onerror="alert(1)" /></svg>`);
+      assert.equal(onerrorPlan52.ok, false);
+      assert.ok(onerrorPlan52.error.includes("事件属性") && onerrorPlan52.error.includes("onerror"), "事件属性应被拒并点名");
+      let prevBlank52 = { svg: "", error: "", seq: 0 };
+      const step1 = blueprint52.advanceBlueprintPreview(prevBlank52, svgV1);
+      assert.equal(step1.error, "");
+      assert.equal(step1.seq, 1);
+      assert.ok(step1.svg.includes("<rect"));
+      const same1 = blueprint52.advanceBlueprintPreview(step1, svgV1);
+      assert.strictEqual(same1, step1, "源码与画面都没变时不应触发重复淡切");
+      const badClosed52 = blueprint52.advanceBlueprintPreview(step1, `<svg viewBox="0 0 10 10"><rect x="1"`);
+      assert.equal(badClosed52.svg, step1.svg, "非法 SVG 不应清掉上次合法画面");
+      assert.equal(badClosed52.seq, step1.seq, "非法源码不应递增淡切序号");
+      assert.ok(badClosed52.error.includes("闭合"));
+      const badScript52 = blueprint52.advanceBlueprintPreview(badClosed52, `<svg viewBox="0 0 10 10"><script>alert(1)</script></svg>`);
+      assert.equal(badScript52.svg, step1.svg, "脚本标签不应清掉上次合法画面");
+      assert.equal(badScript52.seq, step1.seq);
+      assert.ok(badScript52.error.includes("script"));
+      const badEvent52 = blueprint52.advanceBlueprintPreview(badScript52, `<svg viewBox="0 0 10 10"><rect width="8" height="8" onerror="x()" /></svg>`);
+      assert.equal(badEvent52.svg, step1.svg, "事件属性不应清掉上次合法画面");
+      assert.ok(badEvent52.error.includes("事件属性"));
+      const badRepeat52 = blueprint52.advanceBlueprintPreview(badClosed52, `<svg viewBox="0 0 10 10"><rect x="1"`);
+      assert.strictEqual(badRepeat52, badClosed52, "同一条错误重复出现不应重建预览状态");
+      const step2 = blueprint52.advanceBlueprintPreview(badEvent52, svgV2);
+      assert.equal(step2.error, "");
+      assert.equal(step2.seq, step1.seq + 1, "合法新画面应递增淡切序号");
+      assert.equal(step2.svg, blueprint52.planBlueprintPreview(svgV2).svg);
+      assert.ok(sheet52.includes("advanceBlueprintPreview") && sheet52.includes("planBlueprintPreview"), "SheetModal 未接蓝图安全预览纯函数");
+      assert.ok(sheet52.includes("sheet-blueprint-error") && sheet52.includes('role="alert"') && sheet52.includes("预览保留上次合法画面"), "非法蓝图缺少明确中文报错提示");
+      assert.ok(sheet52.includes("key={bpPreview.seq}") && sheet52.includes("dangerouslySetInnerHTML={{ __html: bpPreview.svg }}"), "蓝图预览应使用已消毒 svg 并按 seq 淡切");
+      assert.ok(sheet52.includes("isBlueprint ? planBlueprintPreview"), "蓝图预览检查应只对蓝图卡生效");
+      ok("V07 蓝图安全预览：空 / 非 SVG / 缺闭合 / script / onerror 均有明确中文报错；非法源码保留上次合法画面与 seq 不重建；合法新画面才递增淡切序号，SheetModal 已接纯函数与错误提示");
+
+      // —— 52.2 文件夹内置图标：8 枚单色线性白名单、清洗与侧车存读 ——
+      const icons52 = await import("../src/core/folder-icons.js");
+      assert.equal(icons52.FOLDER_ICONS.length, 8, "内置文件夹图标应为 8 枚");
+      assert.deepEqual([...icons52.FOLDER_ICON_IDS], ["folder", "book", "code", "image", "flask", "lamp", "note", "star"]);
+      assert.ok(Object.isFrozen(icons52.FOLDER_ICONS) && Object.isFrozen(icons52.FOLDER_ICON_IDS), "图标白名单应冻结");
+      for (const icon52 of icons52.FOLDER_ICONS) {
+        assert.ok(icon52.id && icon52.label && Array.isArray(icon52.paths) && icon52.paths.length >= 1, `图标 ${icon52.id} 数据不完整`);
+        assert.ok(icon52.paths.every((d52) => typeof d52 === "string" && d52.length > 4 && d52.includes(" ")), `图标 ${icon52.id} path 数据异常`);
+        assert.ok(icon52.paths.every((d52) => !/[<>]/.test(d52)), `图标 ${icon52.id} 不应夹带标签`);
+      }
+      assert.equal(folderIconsSrc52.includes('from "react"'), false, "folder-icons.js 不应依赖 React");
+      assert.equal(/^\s*import\s/m.test(folderIconsSrc52), false, "folder-icons.js 应为零导入纯数据模块");
+      assert.equal(icons52.normalizeFolderIcon("book"), "book");
+      assert.equal(icons52.normalizeFolderIcon("  STAR "), "star", "白名单归一应去空白并忽略大小写");
+      assert.equal(icons52.normalizeFolderIcon("skull"), "");
+      assert.equal(icons52.normalizeFolderIcon(""), "");
+      assert.equal(icons52.normalizeFolderIcon(null), "");
+      assert.equal(icons52.normalizeFolderIcon(12), "");
+      assert.equal(icons52.normalizeFolderIcon(["book"]), "");
+      assert.equal(icons52.folderIconById("code").id, "code");
+      assert.equal(icons52.folderIconById("skull").id, "folder", "非法图标应回退标准文件夹");
+      assert.equal(icons52.folderIconById("").id, "folder");
+      assert.equal(icons52.folderIconById(undefined).id, "folder");
+      const store52 = await import("../src/core/canvas-store.js");
+      const folderCanvas52 = {
+        nodes: [
+          { id: "f1", type: "text", x: 0, y: 0, width: 240, height: 120, text: "书柜", color: "#7D9276" },
+          { id: "c1", type: "text", x: 20, y: 24, width: 200, height: 100, text: "成员一" },
+          { id: "f2", type: "text", x: 300, y: 0, width: 240, height: 120, text: "坏图标夹" },
+          { id: "c2", type: "text", x: 320, y: 24, width: 200, height: 100, text: "成员二" },
+          { id: "n1", type: "text", x: 600, y: 0, width: 200, height: 100, text: "普通卡" },
+        ],
+        edges: [],
+      };
+      const rawFolderMeta52 = {
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: {
+          f1: { container: "folder", stackTitle: "书柜", collapsed: true, memberIds: ["c1"], folderIcon: "book", color: "#7D9276" },
+          c1: { stackId: "f1", stackOrder: 0, originPos: { x: 20, y: 24 } },
+          f2: { container: "folder", stackTitle: "坏图标夹", collapsed: true, memberIds: ["c2"], folderIcon: "skull" },
+          c2: { stackId: "f2", stackOrder: 0, originPos: { x: 320, y: 24 } },
+          n1: { role: "claim", folderIcon: "star" },
+        },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      };
+      const rec52 = store52.reconcileMeta(folderCanvas52, rawFolderMeta52);
+      assert.equal(rec52.nodesMeta.f1.folderIcon, "book", "reconcileMeta 应保留白名单 folderIcon");
+      assert.equal("folderIcon" in rec52.nodesMeta.f2, false, "非法 folderIcon 应被清洗");
+      assert.equal("folderIcon" in rec52.nodesMeta.n1, false, "非文件夹条目不应保留 folderIcon");
+      assert.equal(rec52.nodesMeta.f1.color, "#7D9276", "同一条目既有字段不能被图标清洗影响");
+      const disk52 = JSON.parse(JSON.stringify(rec52));
+      const recAgain52 = store52.reconcileMeta(folderCanvas52, disk52);
+      assert.equal(recAgain52.nodesMeta.f1.folderIcon, "book", "存盘重读后 folderIcon 应保留");
+      const flow52 = toFlowNodes(folderCanvas52, recAgain52);
+      const flowF1 = flow52.find((n52) => n52.id === "f1");
+      const flowF2 = flow52.find((n52) => n52.id === "f2");
+      assert.equal(flowF1.data.folderIcon, "book", "视图模型应把 folderIcon 交给文件夹节点");
+      assert.equal(flowF2.data.folderIcon, "", "非法图标在视图层回空串回退标准图标");
+      const backCanvas52 = toCanvas(flow52, []);
+      const backF1 = backCanvas52.nodes.find((n52) => n52.id === "f1");
+      assert.equal("folderIcon" in backF1, false, ".canvas 不应写入 folderIcon 私有键");
+      assert.equal("stackTitle" in backF1, false, ".canvas 不应写入文件夹标题私有键");
+      assert.equal(backF1.text, "书柜");
+      assert.equal(backF1.color, "#7D9276", "官方 color 字段应保留");
+      const recFromCanvas52 = store52.reconcileMeta(backCanvas52, recAgain52);
+      assert.equal(recFromCanvas52.nodesMeta.f1.folderIcon, "book", "由 .canvas 与侧车重建后图标仍在");
+      const setStar52 = store52.planFolderIconSet(rec52, { stackId: "f1", icon: "star" });
+      assert.equal(setStar52.ok, true);
+      assert.equal(setStar52.changed, true);
+      assert.equal(setStar52.icon, "star");
+      assert.equal(setStar52.meta.nodesMeta.f1.folderIcon, "star");
+      assert.equal(rec52.nodesMeta.f1.folderIcon, "book", "planFolderIconSet 不应改原 meta 对象");
+      assert.equal(setStar52.meta.nodesMeta.f2.folderIcon, undefined);
+      const setBad52 = store52.planFolderIconSet(rec52, { stackId: "f1", icon: "skull" });
+      assert.equal(setBad52.ok, false);
+      assert.equal(setBad52.invalid, true);
+      assert.equal(setBad52.changed, false);
+      assert.equal(setBad52.meta, rec52, "非法图标应原样退回 meta");
+      const setNone52 = store52.planFolderIconSet(rec52, { stackId: "f1", icon: "" });
+      assert.equal(setNone52.ok, true);
+      assert.equal(setNone52.changed, true);
+      assert.equal(setNone52.icon, "");
+      assert.equal("folderIcon" in setNone52.meta.nodesMeta.f1, false, "选空应删掉 folderIcon 字段");
+      assert.equal(rec52.nodesMeta.f1.folderIcon, "book");
+      const setSame52 = store52.planFolderIconSet(rec52, { stackId: "f1", icon: "book" });
+      assert.equal(setSame52.ok, true);
+      assert.equal(setSame52.changed, false);
+      const setNonFolder52 = store52.planFolderIconSet(rec52, { stackId: "n1", icon: "star" });
+      assert.equal(setNonFolder52.ok, false);
+      const setGhost52 = store52.planFolderIconSet(rec52, { stackId: "ghost", icon: "star" });
+      assert.equal(setGhost52.ok, false);
+      const noIconRec52 = store52.reconcileMeta(folderCanvas52, setNone52.meta);
+      assert.equal("folderIcon" in noIconRec52.nodesMeta.f1, false);
+      assert.ok(stackNode52.includes("folderIconById") && stackNode52.includes("data-folder-icon={folderIcon.id}"), "StackNode 应按 folderIcon 渲染图标");
+      assert.ok(stackNode52.includes("data.folderIcon"), "StackNode 应读取 data.folderIcon");
+      assert.ok(app52.includes("FOLDER_ICONS.map") && app52.includes("aria-pressed") && app52.includes("setFolderIcon"), "右键菜单缺文件夹图标选择");
+      assert.ok(app52.includes("beginRenameStack") && app52.includes("重命名"), "文件夹改名入口应沿用 V05");
+      ok("V07 文件夹图标：8 枚线性白名单冻结且零 React 依赖；normalize 与回退正确；reconcileMeta / 存盘 / 重读 / 视图模型保留合法图标并清洗非法值；.canvas 零私有键；planFolderIconSet 合法 / 非法 / 清空 / 非文件夹全分支正确");
+
+      // —— 52.3 媒体卡：标题 / 说明只落侧车，替换文件走安全导入且不动旧引用、可一步撤销 ——
+      const mediaCanvas52 = {
+        nodes: [
+          { id: "m1", type: "file", x: 0, y: 0, width: 320, height: 200, file: "assets/old-photo.png" },
+          { id: "m2", type: "file", x: 360, y: 0, width: 320, height: 200, file: "assets/old-photo.png" },
+          { id: "m3", type: "file", x: 720, y: 0, width: 320, height: 200, file: "assets/report.pdf" },
+        ],
+        edges: [],
+      };
+      const rawMediaMeta52 = {
+        ...store52.createEmptyMeta(),
+        nodesMeta: {
+          m1: { title: "  实验  装置 全景 ", caption: "  午后  第一次通电\n记录 ", humanEdited: true },
+          m2: { caption: "与 m1 共用同一份旧文件" },
+          m3: { title: "报告", caption: "   " },
+        },
+      };
+      assert.equal(store52.cardCaptionOf("  第一行\n第二行   "), "第一行 第二行");
+      assert.equal(store52.cardCaptionOf("字".repeat(230)).length, 200, "媒体说明应压到 200 字以内");
+      assert.equal(store52.cardCaptionOf(null), "");
+      assert.equal(store52.cardCaptionOf(123), "123");
+      assert.equal(cardTitleOf("  实验 记录\n 二 "), "实验 记录 二");
+      const recMedia52 = store52.reconcileMeta(mediaCanvas52, rawMediaMeta52);
+      assert.equal(recMedia52.nodesMeta.m1.title, "实验 装置 全景");
+      assert.equal(recMedia52.nodesMeta.m1.caption, "午后 第一次通电 记录");
+      assert.equal(recMedia52.nodesMeta.m1.humanEdited, true);
+      assert.equal(recMedia52.nodesMeta.m2.title, undefined);
+      assert.equal(recMedia52.nodesMeta.m2.caption, "与 m1 共用同一份旧文件");
+      assert.equal(recMedia52.nodesMeta.m3.title, "报告");
+      assert.equal("caption" in recMedia52.nodesMeta.m3, false, "空说明不应落字段");
+      const flowMedia52 = toFlowNodes(mediaCanvas52, recMedia52);
+      const flowM1 = flowMedia52.find((n52) => n52.id === "m1");
+      assert.equal(flowM1.type, "media");
+      assert.equal(flowM1.data.file, "assets/old-photo.png");
+      assert.equal(flowM1.data.title, "实验 装置 全景");
+      assert.equal(flowM1.data.caption, "午后 第一次通电 记录");
+      assert.equal(flowMedia52.find((n52) => n52.id === "m2").data.caption, "与 m1 共用同一份旧文件");
+      const mediaCanvasOut52 = toCanvas(flowMedia52, []);
+      assert.equal(mediaCanvasOut52.nodes.every((n52) => !("caption" in n52) && !("title" in n52) && !("humanEdited" in n52)), true, "媒体标题与说明只活侧车，不写 .canvas");
+      assert.equal(mediaCanvasOut52.nodes.find((n52) => n52.id === "m1").file, "assets/old-photo.png");
+      const beforeSnap52 = JSON.parse(JSON.stringify({ nodes: flowMedia52, meta: recMedia52 }));
+      const afterReplaceNodes52 = flowMedia52.map((n52) => (
+        n52.id === "m1" ? { ...n52, data: { ...n52.data, file: "assets/new-photo.png", bytes: 2048 } } : n52
+      ));
+      assert.equal(afterReplaceNodes52.find((n52) => n52.id === "m1").data.file, "assets/new-photo.png");
+      assert.equal(afterReplaceNodes52.find((n52) => n52.id === "m2").data.file, "assets/old-photo.png", "共用旧文件的另一张卡不应被改坏");
+      assert.equal(flowMedia52.find((n52) => n52.id === "m1").data.file, "assets/old-photo.png", "原快照应为独立拷贝");
+      const undone52 = JSON.parse(JSON.stringify(beforeSnap52));
+      assert.equal(undone52.nodes.find((n52) => n52.id === "m1").data.file, "assets/old-photo.png", "撤销应恢复旧文件");
+      assert.equal(undone52.meta.nodesMeta.m1.caption, "午后 第一次通电 记录");
+      const updateMedia52 = sliceBetween52(app52, "function updateMediaMeta(", "async function replaceMediaFile(");
+      const replaceMedia52 = sliceBetween52(app52, "async function replaceMediaFile(", "// —— V07：文件夹内置图标");
+      const setIcon52 = sliceBetween52(app52, "function setFolderIcon(", "function resizeNode(");
+      const updateText52 = sliceBetween52(app52, "function updateText(", "function fitNodeHeight(");
+      const updateTitle52 = sliceBetween52(app52, "function updateTitle(", "// —— V07：媒体卡");
+      const setColor52 = sliceBetween52(app52, "function setNodeColor(", "// —— V14：文件夹 18 色调色");
+      assert.equal(countOcc52(updateMedia52, "pushHistory()"), 1, "媒体标题说明保存应只压一步撤销");
+      assert.equal(countOcc52(replaceMedia52, "pushHistory()"), 1, "媒体替换文件应只压一步撤销");
+      assert.equal(countOcc52(setIcon52, "pushHistory()"), 1, "文件夹图标切换应只压一步撤销");
+      assert.equal(countOcc52(updateText52, "pushHistory()"), 1, "普通卡正文保存应只压一步撤销");
+      assert.equal(countOcc52(updateTitle52, "pushHistory()"), 1, "普通卡标题保存应只压一步撤销");
+      assert.equal(countOcc52(setColor52, "pushHistory()"), 1, "普通卡纸色切换应只压一步撤销");
+      assert.ok(updateMedia52.includes("isLockedId(nodeId)") && updateMedia52.includes("已锁定"), "媒体标题说明保存应有锁卡守卫");
+      assert.ok(updateText52.includes("isLockedId(nodeId)") && updateText52.includes("先解锁再改正文"), "普通卡正文保存应有锁卡守卫");
+      assert.ok(updateTitle52.includes("entry.locked === true") && updateTitle52.includes("已锁定"), "普通卡标题保存应有锁卡守卫");
+      assert.equal(countOcc52(replaceMedia52, "isLockedId(nodeId)"), 2, "替换文件导入前后都要核对锁卡");
+      assert.ok(replaceMedia52.includes("bridge.importAsset({") && replaceMedia52.includes("canvasPath: docRef.current.canvasPath"), "替换文件必须走已授权素材导入");
+      assert.ok(replaceMedia52.includes("prevFile === imported.filePath") && replaceMedia52.includes("原文件保持不变") && replaceMedia52.includes("旧文件仍留在 assets/"), "替换应避免同路径并保留旧文件");
+      assert.equal(/deleteAsset|unlink|fs\.rm\(/.test(replaceMedia52), false, "替换文件不得删除旧资产");
+      assert.ok(setIcon52.includes("entry.locked === true") && setIcon52.includes("已锁定"), "文件夹图标切换应有锁卡守卫");
+      assert.ok(setColor52.includes("isLockedId(nodeId)") && setColor52.includes("已锁定"), "普通卡纸色切换应有锁卡守卫");
+      assert.ok(app52.includes("function snapshot()") && app52.includes("nodes: clone(nodesRef.current)") && app52.includes("meta: clone(metaRef.current)"), "撤销快照应同时覆盖节点与 meta");
+      assert.ok(app52.includes("onSaveMediaMeta={updateMediaMeta}") && app52.includes("onReplaceMediaFile={replaceMediaFile}"), "App 未把媒体编辑回调传给右侧栏");
+      for (const token52 of ["onSaveMediaMeta", "onReplaceMediaFile", 'data-media-field="title"', 'data-media-field="caption"', "替换文件", "REPLACE_ACCEPT", "commitMediaMeta", "已锁定：先解锁再改标题、说明或换文件", "accept={REPLACE_ACCEPT}", "onBlur={commitMediaMeta}"]) {
+        assert.ok(sheet52.includes(token52), `SheetModal 缺媒体卡编辑约定：${token52}`);
+      }
+      assert.ok(mediaNode52.includes("data.title") && mediaNode52.includes("data.caption"), "MediaNode 应读取标题与说明");
+      assert.ok(mediaNode52.includes("displayName") && mediaNode52.includes("altText") && mediaNode52.includes("media-caption-sub"), "MediaNode 应按标题 / 说明展示");
+      assert.equal((mediaNode52.match(/<button/g) || []).length, 0, "媒体卡壳内不得新增按钮");
+      ok("V07 媒体卡：title / caption 单行归一与 200 字上限、侧车存读保留、.canvas 零私有键；替换文件走 bridge.importAsset 与 canvasPath、导入前后双锁卡、不删旧资产、只改目标节点；四类编辑各压一步撤销且快照覆盖节点与 meta");
+
+      // —— 52.4 外观面板：复用 theme-config.js 白名单覆写、持久化、昼夜隔离与一键清零 ——
+      const prevLocal52 = globalThis.localStorage;
+      const prevDoc52 = globalThis.document;
+      const map52 = new Map();
+      const style52 = { values: {}, removed: [] };
+      globalThis.localStorage = {
+        getItem: (key52) => (map52.has(key52) ? map52.get(key52) : null),
+        setItem: (key52, value52) => { map52.set(key52, String(value52)); },
+        removeItem: (key52) => { map52.delete(key52); },
+      };
+      globalThis.document = {
+        documentElement: {
+          style: {
+            setProperty: (key52, value52) => { style52.values[key52] = value52; },
+            removeProperty: (key52) => { delete style52.values[key52]; style52.removed.push(key52); },
+          },
+        },
+      };
+      try {
+        const theme52 = await import(new URL("../src/ui/theme-config.js", import.meta.url).href);
+        assert.equal(theme52.APPEARANCE_FIELDS.length, 9, "外观面板应只开放 9 个白名单 token");
+        assert.deepEqual(theme52.APPEARANCE_FIELDS.map((field52) => field52.key), ["--stage", "--paper", "--overlay", "--ink", "--ink-2", "--hairline", "--accent", "--font-ui", "--font-mono"]);
+        assert.ok(theme52.APPEARANCE_FIELDS.every((field52) => field52.label && (field52.kind === "color" || field52.kind === "font")), "白名单字段应有标签与合法类型");
+        assert.ok(Object.isFrozen(theme52.APPEARANCE_FIELDS) && Object.isFrozen(theme52.APPEARANCE_FIELDS[0]), "外观白名单应冻结");
+        const white6 = `#${"F".repeat(6)}`;
+        const white3 = `#${"f".repeat(3)}`;
+        const whiteRgb = `rgb(${[255, 255, 255].join(", ")})`;
+        assert.equal(theme52.isPureWhiteThemeValue(white6), true);
+        assert.equal(theme52.isPureWhiteThemeValue(white3), true);
+        assert.equal(theme52.isPureWhiteThemeValue(`#${"F".repeat(8)}`), true);
+        assert.equal(theme52.isPureWhiteThemeValue("white"), true);
+        assert.equal(theme52.isPureWhiteThemeValue(whiteRgb), true);
+        assert.equal(theme52.isPureWhiteThemeValue("#FFFCF0"), false, "Flexoki 暖纸白不应误判");
+        assert.equal(theme52.isPureWhiteThemeValue("#F2F0E5"), false);
+        const okAccent52 = theme52.validateThemeOverrideValue("--accent", "#115577", "color");
+        assert.equal(okAccent52.ok, true);
+        assert.equal(okAccent52.value, "#115577");
+        const okFont52 = theme52.validateThemeOverrideValue("--font-ui", "Georgia, serif", "font");
+        assert.equal(okFont52.ok, true);
+        const badWhite52 = theme52.validateThemeOverrideValue("--paper", white6, "color");
+        assert.equal(badWhite52.ok, false);
+        assert.ok(badWhite52.reason.includes("纯白"), "纯白应被明确拒绝");
+        const badInject52 = theme52.validateThemeOverrideValue("--accent", "url(https://example.com/x)", "color");
+        assert.equal(badInject52.ok, false);
+        assert.ok(badInject52.reason.includes("注入"), "注入片段应被拒绝");
+        const badKey52 = theme52.validateThemeOverrideValue("color", "#115577", "color");
+        assert.equal(badKey52.ok, false);
+        const badColor52 = theme52.validateThemeOverrideValue("--accent", "not a color!", "color");
+        assert.equal(badColor52.ok, false);
+        theme52.clearThemeOverrides();
+        assert.equal(map52.has("cmv-theme-overrides"), false);
+        const savedLight52 = theme52.saveThemeOverrides({ light: { "--paper": "#F4EFE2" }, "--accent": "#115577" });
+        assert.equal(savedLight52["--accent"], "#115577");
+        assert.equal(savedLight52.light["--paper"], "#F4EFE2");
+        const savedDark52 = theme52.saveThemeOverrides({ dark: { "--stage": "#141312" } });
+        assert.equal(savedDark52["--accent"], "#115577", "再次保存不应冲掉已有顶层覆写");
+        assert.equal(savedDark52.light["--paper"], "#F4EFE2", "保存夜间覆写不应冲掉日间覆写");
+        assert.equal(savedDark52.dark["--stage"], "#141312");
+        assert.equal(map52.has("cmv-theme-overrides"), true, "覆写应持久化到 localStorage");
+        assert.deepEqual(theme52.readThemeOverrides(), savedDark52, "重读覆写应与保存结果一致");
+        assert.deepEqual(JSON.parse(map52.get("cmv-theme-overrides")), savedDark52);
+        const rejectedSave52 = theme52.saveThemeOverrides({ "--paper": white6, "--accent": "red; background:url(x)", light: { "--ink": white3 } });
+        assert.equal(rejectedSave52["--paper"], undefined, "纯白不得写入覆写");
+        assert.equal(rejectedSave52["--accent"], "#115577", "坏注入值不得覆盖已有覆写");
+        assert.equal(rejectedSave52.light["--ink"], undefined);
+        const lightTokens52 = theme52.themeTokensOf("light", theme52.readThemeOverrides());
+        assert.equal(lightTokens52["--paper"], "#F4EFE2");
+        assert.equal(lightTokens52["--accent"], "#115577");
+        assert.equal(lightTokens52["--stage"], "#F2F0E5", "日间未覆写 token 应保持 Flexoki 默认");
+        const darkTokens52 = theme52.themeTokensOf("dark", theme52.readThemeOverrides());
+        assert.equal(darkTokens52["--stage"], "#141312");
+        assert.equal(darkTokens52["--paper"], "#1C1B1A", "日间覆写不应串到夜间");
+        theme52.applyThemeConfig("light", theme52.readThemeOverrides());
+        assert.equal(style52.values["--paper"], "#F4EFE2");
+        assert.equal(style52.values["--accent"], "#115577");
+        assert.equal(style52.values["--stage"], "#F2F0E5");
+        const singleReset52 = theme52.saveThemeOverrides({ light: { "--paper": null }, "--accent": null });
+        assert.equal(singleReset52["--accent"], undefined, "单个 token 传 null 应删除顶层覆写");
+        assert.equal(singleReset52.light && singleReset52.light["--paper"], undefined, "单个 token 传 null 应删除对应昼夜覆写");
+        assert.equal(singleReset52.dark["--stage"], "#141312", "删一个 token 不应影响其他覆写");
+        const cleared52 = theme52.clearThemeOverrides();
+        assert.deepEqual(cleared52, {});
+        assert.equal(map52.has("cmv-theme-overrides"), false, "一键清零应删掉 localStorage 键");
+        assert.deepEqual(theme52.readThemeOverrides(), {});
+        const resetTokens52 = theme52.applyThemeConfig("light", {});
+        assert.equal(resetTokens52["--paper"], "#FFFCF0");
+        assert.equal(resetTokens52["--accent"], "#BC5215");
+        assert.equal(resetTokens52["--stage"], "#F2F0E5");
+        assert.equal(style52.values["--paper"], "#FFFCF0", "清零后根元素内联样式应恢复默认纸色");
+        assert.equal(style52.values["--accent"], "#BC5215");
+        ok("V07 外观规则：APPEARANCE_FIELDS 9 项白名单冻结；纯白 / 注入 / 坏键拦截；昼夜覆写合并持久化；单 token 回默认与一键清零恢复默认 Flexoki 全过；根元素样式同步回写");
+      } finally {
+        if (prevLocal52 === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocal52;
+        if (prevDoc52 === undefined) delete globalThis.document; else globalThis.document = prevDoc52;
+      }
+      for (const token52 of ["APPEARANCE_FIELDS", "DEFAULT_THEME_CONFIG", "applyThemeConfig", "clearThemeOverrides", "readThemeOverrides", "saveThemeOverrides", "themeTokensOf", "validateThemeOverrideValue", 'from "./theme-config.js"']) {
+        assert.ok(panel52.includes(token52), `AppearancePanel 应复用 theme-config.js 的 ${token52}`);
+      }
+      for (const token52 of ['role="dialog"', 'aria-modal="false"', 'aria-labelledby="appearance-title"', 'type="text"', "aria-invalid", 'role="alert"', "恢复默认 Flexoki", 'window.addEventListener("keydown", onKey, true)', 'event.key !== "Escape"', "onBlur={() => commitField(field)}", "applyThemeConfig(activeTheme, next)", "saveThemeOverrides({ [editTheme]: { [field.key]: verdict.value } })", "clearThemeOverrides()", "onOverridesChange(next, { reset: true })", "aria-selected", 'role="tab"']) {
+        assert.ok(panel52.includes(token52), `AppearancePanel 缺少关键约定：${token52}`);
+      }
+      assert.equal(panel52.includes("dangerouslySetInnerHTML"), false, "外观面板不得注入 HTML");
+      assert.equal(/\beval\s*\(/.test(panel52), false, "外观面板不得使用 eval");
+      assert.equal(panel52.includes("localStorage.setItem"), false, "外观面板应由 theme-config.js 统一写存储");
+      assert.equal(/\.style\./.test(panel52), false, "外观面板不得直接拼接内联样式");
+      assert.equal(store52.normalizeThemeOverrides(null), null);
+      assert.equal(store52.normalizeThemeOverrides({}), null);
+      const cleanTheme52 = store52.normalizeThemeOverrides({
+        "--accent": "#115577",
+        "--font-ui": "Georgia, serif",
+        "--paper": `#${"F".repeat(6)}`,
+        "--bad": "red; background:url(x)",
+        badKey: "#223344",
+        light: { "--stage": "#DDD8CC", "--ink": `#${"f".repeat(3)}`, "--x": "expression(1)" },
+        dark: { "--paper": "#171615" },
+      });
+      assert.equal(cleanTheme52["--accent"], "#115577");
+      assert.equal(cleanTheme52["--font-ui"], "Georgia, serif");
+      assert.equal(cleanTheme52["--paper"], undefined, "侧车不吃纯白");
+      assert.equal(cleanTheme52["--bad"], undefined, "侧车不吃注入值");
+      assert.equal(cleanTheme52["badKey"], undefined);
+      assert.equal(cleanTheme52.light["--stage"], "#DDD8CC");
+      assert.equal(cleanTheme52.light["--ink"], undefined);
+      assert.equal(cleanTheme52.light["--x"], undefined);
+      assert.equal(cleanTheme52.dark["--paper"], "#171615");
+      const themeCanvas52 = { nodes: [{ id: "t1", type: "text", x: 0, y: 0, width: 240, height: 120, text: "主题测试" }], edges: [] };
+      const themeRec52 = store52.reconcileMeta(themeCanvas52, { ...store52.createEmptyMeta(), themeOverrides: { "--accent": "#115577", dark: { "--stage": "#141312" }, "--paper": `#${"F".repeat(6)}` } });
+      assert.equal(themeRec52.themeOverrides["--accent"], "#115577");
+      assert.equal(themeRec52.themeOverrides.dark["--stage"], "#141312");
+      assert.equal(themeRec52.themeOverrides["--paper"], undefined);
+      const themeAgain52 = store52.reconcileMeta(themeCanvas52, JSON.parse(JSON.stringify(themeRec52)));
+      assert.equal(themeAgain52.themeOverrides["--accent"], "#115577", "meta.themeOverrides 存盘重读应保留");
+      const emptyThemeRec52 = store52.reconcileMeta(themeCanvas52, { ...store52.createEmptyMeta(), themeOverrides: { "--paper": `#${"F".repeat(6)}` } });
+      assert.equal("themeOverrides" in emptyThemeRec52, false, "清洗后为空时不应落 themeOverrides 字段");
+      assert.ok(app52.includes("function syncThemeOverrides(") && app52.includes('applyThemeConfig(theme === "dark" ? "dark" : "light", merged)'), "App 应把覆写同步应用到当前主题");
+      assert.ok(app52.includes("if (hasAny) next.themeOverrides = merged;") && app52.includes("else delete next.themeOverrides;"), "App 应把覆写镜像到侧车，清零时删除字段");
+      assert.ok(app52.includes("<AppearancePanel") && app52.includes("metaOverrides={meta.themeOverrides") && app52.includes("onOverridesChange={syncThemeOverrides}"), "App 未挂载外观面板");
+      assert.ok(app52.includes("onOpenAppearance={() => setAppearanceOpen(true)}") && app52.includes("appearanceOpen ?"), "外观入口状态接线不全");
+      assert.ok(chrome52.includes("onOpenAppearance") && chrome52.includes("外观") && chrome52.includes('aria-label="打开外观面板"'), "右上浮岛缺外观入口");
+      ok("V07 外观面板：复用 theme-config.js 真实导出，9 项白名单输入 + 日夜标签 + Esc 关闭 + 失焦提交 + 恢复默认 Flexoki 按钮齐备；零 HTML / eval / 内联样式注入；meta.themeOverrides 经 reconcileMeta 清洗、存读保留、空表不落字段；App 与右上浮岛接线完整");
+
+      // —— 52.5 普通卡 5 档低饱和纸色 + 无色：与文件夹 18 色色轮严格分开 ——
+      const model52 = await import("../src/ui/canvas-model.js");
+      const wheel52 = await import("../src/core/color-wheel.js");
+      assert.equal(model52.CARD_TINTS.length, 6, "普通卡应为无色 + 5 档纸色，共 6 项");
+      assert.equal(model52.CARD_TINTS[0].key, "none");
+      assert.equal(model52.CARD_TINTS[0].value, "");
+      const tintColors52 = model52.CARD_TINTS.slice(1).map((tint52) => tint52.value);
+      assert.equal(tintColors52.length, 5);
+      assert.ok(tintColors52.every((value52) => /^#[0-9A-F]{6}$/.test(value52)), "5 档纸色应为大写六位十六进制");
+      assert.equal(new Set(tintColors52.map((value52) => value52.toLowerCase())).size, 5, "5 档纸色不应重复");
+      assert.equal(wheel52.WHEEL_COLORS.length, 18, "文件夹色轮仍应为 18 色");
+      for (const tint52 of model52.CARD_TINTS.slice(1)) {
+        assert.equal(wheel52.isWheelColor(tint52.value), false, `普通卡纸色 ${tint52.label} 不应混入 18 色色轮`);
+        assert.equal(wheel52.WHEEL_COLORS.some((color52) => color52.hex.toLowerCase() === tint52.value.toLowerCase()), false);
+        assert.equal(model52.tintKeyOf(tint52.value), tint52.key);
+        assert.equal(model52.tintKeyOf(tint52.value.toLowerCase()), tint52.key);
+      }
+      assert.equal(model52.tintKeyOf(""), "none");
+      assert.equal(model52.tintKeyOf("#FF0000"), "none", "未登记的鲜艳色不得落成普通卡纸色");
+      assert.equal(model52.tintKeyOf("1"), "ochre");
+      assert.equal(model52.tintKeyOf("2"), "moss");
+      assert.equal(model52.tintKeyOf("3"), "mist");
+      assert.equal(model52.tintKeyOf("4"), "smoke");
+      assert.equal(model52.tintKeyOf("5"), "paper");
+      assert.equal(model52.tintKeyOf("6"), "ochre");
+      assert.ok(cardNode52.includes("CARD_TINTS.map") && cardNode52.includes("ColorDots") && cardNode52.includes("api.setNodeColor(id, value)"), "普通卡色点应只渲染 6 项色板并写官方 color");
+      assert.equal(cardNode52.includes("ColorWheel") || cardNode52.includes("WHEEL_COLORS"), false, "普通卡不应接入 18 色色轮");
+      assert.equal(stackNode52.includes("ColorWheel") || stackNode52.includes("WHEEL_COLORS"), false, "堆叠壳不应直接接入 18 色色轮");
+      assert.ok(app52.includes("function setNodeColor(") && app52.includes("这张卡已锁定：先解锁再改色"), "普通卡纸色应走锁卡守卫");
+      ok("V07 普通卡纸色：无色 + 5 档低饱和纸色共 6 项、大写六位 hex 无重复、预设色号 1–6 正确映射；5 档全部不属于文件夹 18 色色轮；CardNode / StackNode 零色轮接入，写官方 color 且走锁卡守卫与一步撤销");
+
+      // —— 52.6 静态红线：V10 令牌、减动效即时、V06 单一编辑面不回退、零纯白、零禁用词 ——
+      const v07Start52 = styles52.indexOf("Issue 30 · V07");
+      const v11Start52 = styles52.indexOf("Issue 26 · V11", v07Start52);
+      assert.ok(v07Start52 > 0 && v11Start52 > v07Start52, "styles.css 的 V07 段定位失败");
+      const v07Css52 = styles52.slice(v07Start52, v11Start52);
+      assert.ok(v07Css52.includes("--dur-close") && styles52.includes("--dur-close: 120ms"), "蓝图淡切应引用 120ms 的 var(--dur-close)");
+      const animsV0752 = [...v07Css52.matchAll(/animation\s*:\s*([^;]+);/g)].map((m52) => m52[1].trim()).filter((v52) => v52 !== "none");
+      assert.equal(animsV0752.length, 1, "V07 应只有蓝图淡切一条动画");
+      assert.ok(animsV0752[0].includes("var(--dur-close)") && animsV0752[0].includes("var(--ease-out)"), "蓝图淡切必须走 var(--dur-close) + var(--ease-out)");
+      assert.ok(v07Css52.includes(".sheet-blueprint-preview { animation: ff-blueprint-swap var(--dur-close) var(--ease-out) both; }"), "蓝图淡切规则不完整");
+      const transV0752 = [...v07Css52.matchAll(/transition\s*:\s*([^;]+);/g)].map((m52) => m52[1].trim()).filter((v52) => v52 !== "none");
+      assert.ok(transV0752.length >= 3, "V07 过渡声明数量异常");
+      for (const value52 of [...animsV0752, ...transV0752]) {
+        assert.ok(value52.includes("var(--dur-") && value52.includes("var(--ease-"), `V07 动效未引用 V10 令牌：${value52}`);
+        assert.equal(/\b(?:340|360|420)ms\b/.test(value52), false, `V07 裸写禁用时长：${value52}`);
+      }
+      const badTransitionsV0752 = transV0752.filter((value52) => /\b(left|width)\b/.test(value52));
+      assert.deepEqual(badTransitionsV0752, [], "V07 不应出现 left / width 过渡");
+      assert.equal(/transition-property\s*:[^;]*\b(left|width)\b/.test(v07Css52), false);
+      assert.equal(/filter\s*:/.test(v07Css52), false, "V07 不应使用 filter");
+      assert.equal(/backdrop-filter\s*:/.test(v07Css52), false, "V07 不应新增磨砂");
+      const hoverStackV0752 = [];
+      const hoverOutsideV0752 = [];
+      for (const line52 of v07Css52.split("\n")) {
+        const trimmed52 = line52.trim();
+        if (trimmed52.includes(":hover") && !hoverStackV0752.some(Boolean)) hoverOutsideV0752.push(trimmed52);
+        for (const ch52 of line52) {
+          if (ch52 === "{") hoverStackV0752.push(trimmed52.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch52 === "}") hoverStackV0752.pop();
+        }
+      }
+      assert.deepEqual(hoverOutsideV0752, [], `V07 有 :hover 未包进能力媒体查询：${hoverOutsideV0752[0] || ""}`);
+      assert.equal(hoverStackV0752.length, 0, "V07 样式块花括号不平衡");
+      assert.ok(v07Css52.includes("@media (hover: hover) and (pointer: fine)"), "V07 缺 hover 能力媒体查询");
+      const reducedStartV0752 = v07Css52.indexOf("@media (prefers-reduced-motion: reduce)");
+      assert.ok(reducedStartV0752 > 0, "V07 缺 prefers-reduced-motion 兜底");
+      const reducedV0752 = v07Css52.slice(reducedStartV0752);
+      assert.ok(reducedV0752.includes("animation: none") && reducedV0752.includes("transition: none"), "V07 减动效应即时关闭动画与过渡");
+      for (const sel52 of [".sheet-blueprint-preview", ".appearance-panel", ".ctx-icon-btn"]) {
+        assert.ok(reducedV0752.includes(sel52), `V07 减动效应覆盖 ${sel52}`);
+      }
+      assert.ok(v07Css52.includes("@keyframes ff-blueprint-swap"), "V07 缺蓝图淡切关键帧");
+      assert.equal(cardNode52.includes("预览"), false, "普通卡不应加回预览双态");
+      assert.equal(cardNode52.includes("源码"), false, "普通卡不应加回源码双态");
+      assert.ok(cardNode52.includes("planInlineEntry") && cardNode52.includes("planInlineCommit") && cardNode52.includes("guardInlineEdit"), "普通卡就地编辑仍应走 V06 纯函数规则");
+      assert.ok(inlineSrc52.includes("INLINE_LOCKED_NOTICE") && inlineSrc52.includes("INLINE_EMPTY_NOTICE"), "V06 锁卡与空文本提示应保留");
+      assert.equal(sheet52.includes("<iframe"), false, "右侧栏不应出现内嵌框架");
+      const banned52 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite52 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb52 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name52, src52] of [
+        ["folder-icons.js", folderIconsSrc52],
+        ["AppearancePanel.jsx", panel52],
+        ["SheetModal.jsx", sheet52],
+        ["App.jsx", app52],
+        ["Chrome.jsx", chrome52],
+        ["StackNode.jsx", stackNode52],
+        ["CardNode.jsx", cardNode52],
+        ["MediaNode.jsx", mediaNode52],
+        ["theme-config.js", themeSrc52],
+        ["canvas-model.js", modelSrc52],
+        ["styles.css · V07", v07Css52],
+      ]) {
+        for (const word52 of banned52) assert.equal(src52.includes(word52), false, `${name52} 命中禁用词`);
+        assert.equal(pureWhite52.test(src52), false, `${name52} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb52.test(src52), false, `${name52} 出现纯白 rgb 写法`);
+      }
+      const selfSrc52 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart52 = selfSrc52.indexOf('console.log("52) V07');
+      const selfEnd52 = selfSrc52.indexOf("console.log(`\\n全部", selfStart52);
+      assert.ok(selfStart52 > 0 && selfEnd52 > selfStart52, "smoke.test.mjs 第 52 节定位失败");
+      const selfV07Src52 = selfSrc52.slice(selfStart52, selfEnd52);
+      for (const word52 of banned52) assert.equal(selfV07Src52.includes(word52), false, "smoke.test.mjs 第 52 节命中禁用词");
+      assert.equal(pureWhite52.test(selfV07Src52), false, "smoke.test.mjs 第 52 节出现纯白字面量");
+      ok("V07 静态红线：V07 样式段唯一动画走 var(--dur-close) + var(--ease-out)、过渡全走 V10 令牌、无 340 / 360 / 420 裸写、无 left / width 过渡、hover 全包能力媒体查询、prefers-reduced-motion 即时；V06 单一编辑面未回退；源码与测试零纯白、零禁用词");
+    }
+
+    console.log("53) V08：自适应文件夹布局、媒体自然比例与 describe_asset");
+    {
+      const spatial53 = await import("../src/core/folder-spatial.js");
+      const {
+        FOLDER_COLLAPSED_TIERS,
+        FOLDER_COLLAPSED_CAP,
+        computeFolderPeekCount,
+        computeFolderCollapsedSize,
+        computeCollapsedFolderSize,
+        adaptiveFolderSize,
+        computeAdaptiveShelfLayout,
+        shelfStaggerDelay,
+        SHELF_MAX_ROWS,
+        SHELF_MAX_ITEMS,
+        SHELF_CLEARANCE,
+        SHELF_STAGGER_MS,
+        SHELF_STAGGER_TOTAL_CAP,
+        SHELF_STAGGER_INDEX_CAP,
+        clampMediaDimensions,
+        MEDIA_DIMENSION_MIN,
+        MEDIA_DIMENSION_MAX,
+        MEDIA_PLACEHOLDER_DIMENSIONS,
+        MEDIA_PLACEHOLDER_LABEL,
+        computeFolderSlots,
+      } = spatial53;
+
+      // —— 53.1 收起态三档自适应尺寸与 0 / 1 / 2 / 3+ 缩略 peek ——
+      assert.equal(FOLDER_COLLAPSED_TIERS.length, 3, "收起态应有三档尺寸");
+      assert.deepEqual(FOLDER_COLLAPSED_CAP, { width: 320, height: 168 });
+      const tierCases53 = [
+        [0, 200, 88, "small", 0, 0, "0"],
+        [1, 244, 104, "medium", 1, 0, "1"],
+        [2, 244, 104, "medium", 2, 0, "2"],
+        [3, 300, 136, "large", 3, 0, "3"],
+        [8, 300, 136, "large", 3, 5, "3+"],
+        [13, 300, 136, "large", 3, 10, "3+"],
+      ];
+      for (const [count53, width53, height53, tier53, peek53, overflow53, label53] of tierCases53) {
+        const size53 = computeFolderCollapsedSize(count53);
+        assert.equal(size53.width, width53, `${count53} 名成员宽应为 ${width53}`);
+        assert.equal(size53.height, height53, `${count53} 名成员高应为 ${height53}`);
+        assert.equal(size53.w, width53);
+        assert.equal(size53.h, height53);
+        assert.equal(size53.tier, tier53);
+        assert.equal(size53.peekCount, peek53, `${count53} 名成员 peek 数量不对`);
+        assert.equal(size53.peekOverflow, overflow53);
+        assert.equal(size53.peekLabel, label53);
+        assert.equal(computeFolderPeekCount(count53), peek53);
+        assert.equal(computeCollapsedFolderSize(count53).width, width53, "兼容别名应返回同一结果");
+        assert.equal(adaptiveFolderSize(count53).height, height53, "兼容别名应返回同一结果");
+      }
+      const capped53 = computeFolderCollapsedSize(8, { preferredWidth: 999, preferredHeight: 999 });
+      assert.equal(capped53.width, 320, "宽偏好不应越过 320 封顶");
+      assert.equal(capped53.height, 168, "高偏好不应越过 168 封顶");
+      assert.equal(capped53.capped, true);
+      const cappedAlias53 = computeFolderCollapsedSize(3, { width: 400, height: 400 });
+      assert.equal(cappedAlias53.width, 320);
+      assert.equal(cappedAlias53.height, 168);
+      const tinyPref53 = computeFolderCollapsedSize(0, { preferredWidth: 50, preferredHeight: 20 });
+      assert.equal(tinyPref53.width, 200, "过小偏好不应压破该档最小尺寸");
+      assert.equal(tinyPref53.height, 88);
+      assert.equal(shelfStaggerDelay(0), 0);
+      assert.equal(shelfStaggerDelay(1), 16);
+      assert.equal(shelfStaggerDelay(14), 224);
+      assert.equal(shelfStaggerDelay(50), 224, "错峰应封顶在 240ms 总量以内");
+      assert.equal(SHELF_STAGGER_MS, 16);
+      assert.equal(SHELF_STAGGER_INDEX_CAP, 14);
+      assert.equal(SHELF_STAGGER_TOTAL_CAP, 240);
+      assert.equal((SHELF_STAGGER_INDEX_CAP + 1) * SHELF_STAGGER_MS, 240);
+      ok("V08 收起态三档：0 成员 200×88、1–2 成员 244×104、3+ 成员 300×136；偏好尺寸封顶 320×168；peek 0/1/2/3+ 与溢出计数准确；错峰 16ms、总量封顶 240ms");
+
+      // —— 53.2 内部内容感知书架布局：1 / 3 / 8 / 12 / 13 边界、手拖坐标、窄屏不回退 ——
+      const mix53 = [
+        { id: "p1", naturalWidth: 600, naturalHeight: 1000, kind: "image" },
+        { id: "l1", naturalWidth: 1600, naturalHeight: 900, kind: "image" },
+        { id: "s1", naturalWidth: 800, naturalHeight: 800, kind: "image" },
+        { id: "n1", naturalWidth: 320, naturalHeight: 200, kind: "note" },
+        { id: "p2", naturalWidth: 600, naturalHeight: 1000, kind: "image" },
+        { id: "l2", naturalWidth: 1600, naturalHeight: 900, kind: "image" },
+        { id: "s2", naturalWidth: 800, naturalHeight: 800, kind: "image" },
+        { id: "n2", naturalWidth: 320, naturalHeight: 200, kind: "note" },
+        { id: "p3", naturalWidth: 600, naturalHeight: 1000, kind: "image" },
+        { id: "l3", naturalWidth: 1600, naturalHeight: 900, kind: "image" },
+        { id: "s3", naturalWidth: 800, naturalHeight: 800, kind: "image" },
+        { id: "n3", naturalWidth: 320, naturalHeight: 200, kind: "note" },
+        { id: "p4", naturalWidth: 600, naturalHeight: 1000, kind: "image" },
+      ];
+      const inside53 = (box53, width53, height53, padding53 = 24) => box53.x >= padding53 - 0.03
+        && box53.y >= padding53 - 0.03
+        && box53.x + box53.width <= width53 - padding53 + 0.06
+        && box53.y + box53.height <= height53 - padding53 + 0.06;
+      const separated53 = (boxes53, gap53 = 24) => {
+        for (let a53 = 0; a53 < boxes53.length; a53 += 1) {
+          for (let b53 = a53 + 1; b53 < boxes53.length; b53 += 1) {
+            const boxA53 = boxes53[a53];
+            const boxB53 = boxes53[b53];
+            const dx53 = Math.max(boxB53.x - (boxA53.x + boxA53.width), boxA53.x - (boxB53.x + boxB53.width));
+            const dy53 = Math.max(boxB53.y - (boxA53.y + boxA53.height), boxA53.y - (boxB53.y + boxB53.height));
+            if (Math.max(dx53, dy53) < gap53 - 0.08) return false;
+          }
+        }
+        return true;
+      };
+      assert.equal(SHELF_MAX_ROWS, 3);
+      assert.equal(SHELF_MAX_ITEMS, 12);
+      assert.equal(SHELF_CLEARANCE, 24);
+      assert.equal(mix53.length, 13);
+      for (const count53 of [1, 3, 8, 12, 13]) {
+        const layout53 = computeAdaptiveShelfLayout(mix53.slice(0, count53), 1040, 560, {
+          gap: 24,
+          padding: 24,
+          clearance: 24,
+        });
+        assert.equal(layout53.ok, true);
+        assert.equal(layout53.totalCount, count53);
+        assert.equal(layout53.items.length, count53, `${count53} 项书架成员数量不对`);
+        assert.ok(layout53.rows <= 3, `${count53} 项超过 3 行`);
+        assert.ok(layout53.items.every((box53) => inside53(box53, 1040, 560, 24)), `${count53} 项越出 24px 内边距视口`);
+        assert.ok(separated53(layout53.items, 24), `${count53} 项出现重叠或间距不足 24px`);
+        if (count53 > 12) {
+          assert.equal(layout53.mode, "compact", "超过 12 项应自动转紧凑网格");
+          assert.equal(layout53.compactGrid, true);
+          assert.equal(layout53.compactReason, "too-many");
+          assert.equal(layout53.hint, "查看全部 13 项");
+          assert.equal(layout53.showAllHint, "查看全部 13 项");
+        } else {
+          assert.equal(layout53.mode, "shelf", `${count53} 项应保持自适应书架`);
+          assert.equal(layout53.compactGrid, false);
+          assert.equal(layout53.hint, "");
+        }
+      }
+      const smallStage53 = computeAdaptiveShelfLayout(mix53.slice(0, 8), 300, 200);
+      assert.equal(smallStage53.mode, "compact", "小舞台放不下 8 项应自动转紧凑网格");
+      assert.equal(smallStage53.compactReason, "cannot-fit");
+      assert.equal(smallStage53.hint, "查看全部 8 项");
+      assert.ok(smallStage53.items.every((box53) => inside53(box53, 300, 200, 24)));
+      const savedLayout53 = computeAdaptiveShelfLayout(mix53.slice(0, 4), 1040, 560, {
+        gap: 24,
+        padding: 24,
+        clearance: 24,
+        memberShelfPos: { p1: { x: 400, y: 200, width: 180, height: 180 } },
+      });
+      const savedP53 = savedLayout53.items.find((box53) => box53.id === "p1");
+      assert.ok(savedP53 && savedP53.saved === true, "手拖坐标重开应标记 saved");
+      assert.equal(savedP53.x, 400);
+      assert.equal(savedP53.y, 200);
+      assert.equal(savedLayout53.savedCount, 1);
+      assert.ok(savedLayout53.items.every((box53) => inside53(box53, 1040, 560, 24)));
+      assert.ok(separated53(savedLayout53.items, 24), "其余成员应自动避让已保存坐标");
+      const clampedSaved53 = computeAdaptiveShelfLayout(mix53.slice(0, 4), 1040, 560, {
+        memberShelfPos: { p1: { x: 5000, y: 5000, width: 180, height: 180 } },
+      });
+      const clampedP53 = clampedSaved53.items.find((box53) => box53.id === "p1");
+      assert.equal(clampedP53.saved, true);
+      assert.ok(clampedP53.x <= 1040 - 24 - 180 + 0.05 && clampedP53.y <= 560 - 24 - 180 + 0.05, "越界手拖坐标应夹紧回视口");
+      const narrowSizes53 = Array.from({ length: 4 }, () => ({ width: 320, height: 200 }));
+      const narrowSlots53 = computeFolderSlots(4, 480, 800, { sizes: narrowSizes53 });
+      assert.equal(narrowSlots53.length, 4);
+      assert.ok(Math.abs(narrowSlots53[0].cy - narrowSlots53[1].cy) <= 1, "480 宽第 1、2 张仍应同一行");
+      assert.ok(narrowSlots53[2].cy > narrowSlots53[0].cy + 10, "480 宽第 3 张仍应换行");
+      assert.ok(narrowSlots53.every((slot53) => slot53.width >= 180), "480 宽单卡宽不应跌破 180px");
+      ok("V08 自适应书架：1/3/8/12 项按真实比例行平衡（1/1/2/3 行）、13 项与小舞台自动转紧凑网格并提示「查看全部 N 项」；全部夹紧 24px 视口且两两间距 >= 24px；手拖坐标重开保留并自动避让；480×800 两列修复不回退");
+
+      // —— 53.3 媒体自然比例：横 / 竖 / 方 / 极长图与零值兜底 ——
+      assert.equal(MEDIA_DIMENSION_MIN, 220);
+      assert.equal(MEDIA_DIMENSION_MAX, 520);
+      assert.deepEqual(MEDIA_PLACEHOLDER_DIMENSIONS, { width: 320, height: 200 });
+      assert.equal(MEDIA_PLACEHOLDER_LABEL, "图片暂时无法显示");
+      const ratioKept53 = (dim53, width53, height53) => Math.abs(dim53.width / dim53.height - width53 / height53) <= 0.01;
+      const landscape53 = clampMediaDimensions(1600, 900);
+      assert.equal(landscape53.width, 520);
+      assert.equal(landscape53.height, 292.5);
+      assert.equal(landscape53.fallback, false);
+      assert.equal(landscape53.fit, "within-range");
+      assert.ok(ratioKept53(landscape53, 1600, 900), "横图应保持原比例");
+      assert.ok(landscape53.width >= 220 && landscape53.width <= 520 && landscape53.height >= 220 && landscape53.height <= 520);
+      const portrait53 = clampMediaDimensions(900, 1600);
+      assert.equal(portrait53.width, 292.5);
+      assert.equal(portrait53.height, 520);
+      assert.ok(ratioKept53(portrait53, 900, 1600), "竖图应保持原比例");
+      assert.ok(!portrait53.fallback && !portrait53.shortSideBelowMin);
+      const square53 = clampMediaDimensions(800, 800);
+      assert.equal(square53.width, 520);
+      assert.equal(square53.height, 520);
+      assert.equal(square53.ratio, 1);
+      const smallSquare53 = clampMediaDimensions(100, 100);
+      assert.equal(smallSquare53.width, 220);
+      assert.equal(smallSquare53.height, 220);
+      const tall53 = clampMediaDimensions(400, 2000);
+      assert.equal(tall53.width, 104);
+      assert.equal(tall53.height, 520);
+      assert.equal(tall53.fit, "long-edge-cap");
+      assert.equal(tall53.shortSideBelowMin, true);
+      assert.ok(ratioKept53(tall53, 400, 2000), "极长竖图长边封顶但不裁切不变形");
+      const wide53 = clampMediaDimensions(3000, 200);
+      assert.equal(wide53.width, 520);
+      assert.equal(wide53.height, 34.67);
+      assert.equal(wide53.fit, "long-edge-cap");
+      assert.ok(ratioKept53(wide53, 3000, 200), "极长横图长边封顶但比例保持");
+      const custom53 = clampMediaDimensions(400, 200, { min: 100, max: 300 });
+      assert.equal(custom53.width, 300);
+      assert.equal(custom53.height, 150);
+      for (const bad53 of [[0, 0], [0, 900], [-10, 400], [NaN, 400], [Infinity, 100], [undefined, undefined]]) {
+        const fallback53 = clampMediaDimensions(bad53[0], bad53[1]);
+        assert.equal(fallback53.fallback, true, `异常尺寸 ${String(bad53[0])}×${String(bad53[1])} 应走占位`);
+        assert.equal(fallback53.width, 320);
+        assert.equal(fallback53.height, 200);
+        assert.equal(fallback53.fit, "placeholder");
+        assert.equal(fallback53.label, "图片暂时无法显示");
+        assert.ok(fallback53.label.length > 0, "破图兜底应有可读文案");
+      }
+      ok("V08 媒体自然比例：横图 520×292.5、竖图 292.5×520、方图 520×520、极长竖图 104×520、极长横图 520×34.67 全部等比不变形；小图不缩破 220 下限；零值 / 负值 / NaN 回退 320×200 占位与可读标签");
+
+      // —— 53.4 describe_asset 只读 MCP 工具与侧车 memberShelfPos 保留 ——
+      const tools53 = (await client.listTools()).tools;
+      const describeTool53 = tools53.find((tool53) => tool53.name === "describe_asset");
+      assert.ok(describeTool53, "工具清单缺少 describe_asset");
+      assert.equal(describeTool53.annotations && describeTool53.annotations.readOnlyHint, true, "describe_asset 必须标注 readOnlyHint");
+      assert.ok(describeTool53.inputSchema.properties.file, "describe_asset 缺少 file 入参");
+      assert.ok(describeTool53.inputSchema.properties.canvasPath, "describe_asset 缺少 canvasPath 入参");
+      const dotInfo53 = await client.callTool({
+        name: "describe_asset",
+        arguments: { file: "dot.png", canvasPath: "01-实战测试画布.canvas" },
+      });
+      assert.equal(dotInfo53.isError, undefined, `describe_asset 读取真实图片失败：${JSON.stringify(dotInfo53)}`);
+      const dotData53 = dotInfo53.structuredContent;
+      assert.equal(dotData53.file, "dot.png");
+      assert.equal(dotData53.name, "dot.png");
+      assert.equal(dotData53.sizeBytes, png.length);
+      assert.equal(Number.isNaN(Date.parse(dotData53.modifiedAt)), false, "modifiedAt 应为可解析日期");
+      assert.equal(dotData53.mimeType, "image/png");
+      assert.equal(dotData53.width, 1);
+      assert.equal(dotData53.height, 1);
+      assert.ok(Array.isArray(dotData53.palette) && dotData53.palette.length >= 1 && dotData53.palette.length <= 7, "图片应返回 1–7 色参考色板");
+      assert.ok(dotData53.palette.every((hex53) => /^#[0-9A-F]{6}$/.test(hex53)), "色板应为规范六位十六进制");
+      const noteInfo53 = await client.callTool({ name: "describe_asset", arguments: { file: "note.md" } });
+      assert.equal(noteInfo53.isError, undefined, `describe_asset 读取文本文件失败：${JSON.stringify(noteInfo53)}`);
+      assert.equal(noteInfo53.structuredContent.file, "note.md");
+      assert.equal(noteInfo53.structuredContent.name, "note.md");
+      assert.ok(noteInfo53.structuredContent.sizeBytes > 0);
+      assert.equal(Number.isNaN(Date.parse(noteInfo53.structuredContent.modifiedAt)), false);
+      assert.ok(String(noteInfo53.structuredContent.mimeType || "").startsWith("text/"), "Markdown 应返回文本 MIME");
+      const escape53 = await client.callTool({
+        name: "describe_asset",
+        arguments: { file: `../${path.basename(secretPath)}` },
+      });
+      assert.equal(escape53.isError, true, "describe_asset 必须拒绝 ../ 路径越界");
+      const escapeCanvas53 = await client.callTool({
+        name: "describe_asset",
+        arguments: { file: "dot.png", canvasPath: "../escape.canvas" },
+      });
+      assert.equal(escapeCanvas53.isError, true, "describe_asset 的 canvasPath 也必须拒绝 ../ 越界");
+      const store53 = await import("../src/core/canvas-store.js");
+      const folderCanvas53 = {
+        nodes: [
+          { id: "f1", type: "text", x: 0, y: 0, width: 244, height: 104, text: "书架夹" },
+          { id: "c1", type: "text", x: 20, y: 20, width: 180, height: 120, text: "成员卡" },
+        ],
+        edges: [],
+      };
+      const folderMeta53 = {
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: {
+          f1: {
+            container: "folder",
+            stackTitle: "书架夹",
+            collapsed: true,
+            memberIds: ["c1"],
+            memberShelfPos: {
+              c1: { x: 120, y: 88, width: 180, height: 120 },
+              ghost: { x: 1, y: 2 },
+            },
+          },
+          c1: { stackId: "f1", stackOrder: 0 },
+        },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      };
+      const rec53 = store53.reconcileMeta(folderCanvas53, folderMeta53);
+      assert.deepEqual(rec53.nodesMeta.f1.memberShelfPos, { c1: { x: 120, y: 88, width: 180, height: 120 } }, "memberShelfPos 应保留当前成员坐标并清洗非成员");
+      const recAgain53 = store53.reconcileMeta(folderCanvas53, JSON.parse(JSON.stringify(rec53)));
+      assert.deepEqual(recAgain53.nodesMeta.f1.memberShelfPos, rec53.nodesMeta.f1.memberShelfPos, "存盘重读后 memberShelfPos 不应丢");
+      ok("V08 describe_asset：只读标注 readOnlyHint、真实图片返回 name/sizeBytes/modifiedAt/mimeType/width/height/1–7 色 palette、文本返回基础字段；../ 与越界 canvasPath 均被拒；meta.memberShelfPos 经 reconcileMeta 清洗并保留");
+
+      // —— 53.5 V10 静态契约、V08 接入与零纯白 / 零禁用词 ——
+      const uiDir53 = path.join(HERE, "..", "src", "ui");
+      const coreDir53 = path.join(HERE, "..", "src", "core");
+      const mcpDir53 = path.join(HERE, "..", "src", "mcp");
+      const spatialSrc53 = await fs.readFile(path.join(coreDir53, "folder-spatial.js"), "utf8");
+      const storeSrc53 = await fs.readFile(path.join(coreDir53, "canvas-store.js"), "utf8");
+      const modelSrc53 = await fs.readFile(path.join(uiDir53, "canvas-model.js"), "utf8");
+      const stackNodeSrc53 = await fs.readFile(path.join(uiDir53, "StackNode.jsx"), "utf8");
+      const stackSheetSrc53 = await fs.readFile(path.join(uiDir53, "StackSheet.jsx"), "utf8");
+      const appSrc53 = await fs.readFile(path.join(uiDir53, "App.jsx"), "utf8");
+      const mediaNodeSrc53 = await fs.readFile(path.join(uiDir53, "MediaNode.jsx"), "utf8");
+      const sheetModalSrc53 = await fs.readFile(path.join(uiDir53, "SheetModal.jsx"), "utf8");
+      const bridgeSrc53 = await fs.readFile(path.join(mcpDir53, "bridge.js"), "utf8");
+      const serverSrc53 = await fs.readFile(SERVER, "utf8");
+      const css53 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+
+      for (const token53 of [
+        "FOLDER_COLLAPSED_TIERS", "FOLDER_COLLAPSED_CAP", "computeFolderPeekCount",
+        "computeFolderCollapsedSize", "computeAdaptiveShelfLayout", "clampMediaDimensions",
+        "MEDIA_DIMENSION_MIN", "MEDIA_DIMENSION_MAX", "MEDIA_PLACEHOLDER_DIMENSIONS", "MEDIA_PLACEHOLDER_LABEL",
+      ]) {
+        assert.ok(spatialSrc53.includes(token53), `folder-spatial.js 缺少 V08 导出 ${token53}`);
+      }
+      for (const token53 of ["stack-peek-strip", "stack-peek-thumb", "stack-peek-more", "data-size-tier", "data-peek-count", "data-peek-label", "data-peek-overflow", "data-member-count"]) {
+        assert.ok(stackNodeSrc53.includes(token53), `StackNode.jsx 缺少 V08 缩略 peek 约定 ${token53}`);
+      }
+      for (const token53 of ["computeAdaptiveShelfLayout", "computeFolderSlots(order.length, stage.width, stage.height, { sizes, gap: 18, padding: 30 })", "ff-compact-hint", "data-layout-mode", "memberShelfPos", "setMemberShelfPos", "--stagger-i", "查看全部"]) {
+        assert.ok(stackSheetSrc53.includes(token53), `StackSheet.jsx 缺少 V08 约定 ${token53}`);
+      }
+      for (const token53 of ["setMemberShelfPos", "memberShelfPos", "describeAsset", "onDescribeAsset", "describe_asset"]) {
+        assert.ok(appSrc53.includes(token53), `App.jsx 缺少 V08 接线 ${token53}`);
+      }
+      for (const token53 of ["describe_asset", "describeAsset"]) {
+        assert.ok(bridgeSrc53.includes(token53), `bridge.js 缺少 V08 接线 ${token53}`);
+      }
+      for (const token53 of ["describe_asset", "readOnlyHint: true", "resolveVaultFileReal", "resolveInsideVaultRealPath", "imageSizeOf", "paletteOfBuffer"]) {
+        assert.ok(serverSrc53.includes(token53), `server.mjs 缺少 V08 只读工具约定 ${token53}`);
+      }
+      for (const token53 of ["clampMediaDimensions", "onError", "media-broken", "data-broken", "data-reserved-width", "data-reserved-height", "data-natural-ratio", "onLoad"]) {
+        assert.ok(mediaNodeSrc53.includes(token53), `MediaNode.jsx 缺少 V08 自然比例 / 破图占位约定 ${token53}`);
+      }
+      for (const token53 of ["onDescribeAsset", "describe_asset", "sheet-media-facts", "sheet-media-palette", "sheet-media-swatch", "真实尺寸", "7 色参考色板", "ensureSevenPalette", "paletteFromImageElement", "modifiedAt", "data-asset-dims", "data-asset-date", "不给媒体卡染色"]) {
+        assert.ok(sheetModalSrc53.includes(token53), `SheetModal.jsx 缺少 V08 媒体摘要约定 ${token53}`);
+      }
+      assert.equal(/setNodeColor/.test(sheetModalSrc53), false, "7 色参考色板只读摘要，不得给媒体卡染色");
+      for (const token53 of ["memberPeek", "computeFolderCollapsedSize", "memberShelfPos", "reservedWidth", "reservedHeight"]) {
+        assert.ok(modelSrc53.includes(token53), `canvas-model.js 缺少 V08 数据约定 ${token53}`);
+      }
+      assert.ok(storeSrc53.includes("memberShelfPos") && storeSrc53.includes("normalizeMemberShelfPos"), "canvas-store.js 应清洗并保留 memberShelfPos");
+
+      const v08Start53 = css53.indexOf("Issue 23 · V08");
+      const v14Start53 = css53.indexOf("Issue 29 · V14", v08Start53);
+      assert.ok(v08Start53 > 0 && v14Start53 > v08Start53, "styles.css 的 V08 样式段定位失败");
+      const v08Css53 = css53.slice(v08Start53, v14Start53).replace(/\/\*[\s\S]*?\*\//g, "");
+      assert.equal(/\b(?:340|360|420)ms\b/.test(v08Css53), false, "V08 样式仍裸写 340/360/420ms");
+      const over53 = [...v08Css53.matchAll(/\b(\d+(?:\.\d+)?)ms\b/g)].map((m53) => Number(m53[1])).filter((value53) => value53 > 300);
+      assert.deepEqual(over53, [], `V08 仍有超过 300ms 的裸写时长：${over53.join(", ")}`);
+      for (const token53 of ["var(--dur-capsule)", "var(--dur-space)", "var(--dur-blend)", "var(--ease-viscous)"]) {
+        assert.ok(v08Css53.includes(token53), `V08 样式没引用 V10 令牌 ${token53}`);
+      }
+      const anims53 = [...v08Css53.matchAll(/animation\s*:\s*([^;]+);/g)].map((m53) => m53[1].trim()).filter((value53) => value53 !== "none");
+      assert.ok(anims53.length >= 2, "V08 样式缺少进入 / 淡切动画");
+      for (const anim53 of anims53) {
+        assert.ok(anim53.includes("var(--dur-") && anim53.includes("var(--ease-"), `V08 动画未引用 V10 时长 / 缓动令牌：${anim53}`);
+      }
+      const trans53 = (v08Css53.match(/transition\s*:[^;]+;/g) || [])
+        .map((decl53) => decl53.trim())
+        .filter((decl53) => decl53 !== "transition: none;");
+      assert.ok(trans53.length > 0, "V08 样式缺少过渡声明");
+      for (const decl53 of trans53) {
+        assert.ok(decl53.includes("var(--dur-") && decl53.includes("var(--ease-"), `V08 过渡未引用 V10 令牌：${decl53}`);
+        assert.equal(/\b(left|width)\b/.test(decl53), false, `V08 仍有 left/width 几何过渡：${decl53.replace(/\s+/g, " ")}`);
+      }
+      assert.equal(/transition-property\s*:[^;]*\b(left|width)\b/.test(v08Css53), false, "V08 不应出现 left/width 过渡属性");
+      assert.equal(/backdrop-filter\s*:/.test(v08Css53), false, "V08 不应新增磨砂");
+      assert.equal(/filter\s*:/.test(v08Css53), false, "V08 不应使用滤镜");
+      const hoverStack53 = [];
+      const hoverOutside53 = [];
+      for (const line53 of v08Css53.split("\n")) {
+        const trimmed53 = line53.trim();
+        if (trimmed53.includes(":hover") && !hoverStack53.some(Boolean)) hoverOutside53.push(trimmed53);
+        for (const ch53 of line53) {
+          if (ch53 === "{") hoverStack53.push(trimmed53.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch53 === "}") hoverStack53.pop();
+        }
+      }
+      assert.deepEqual(hoverOutside53, [], `V08 有 :hover 没包进悬停能力媒体查询：${hoverOutside53[0] || ""}`);
+      assert.equal(hoverStack53.length, 0, "V08 样式块花括号不平衡");
+      assert.ok(v08Css53.includes("@media (hover: hover) and (pointer: fine)"), "V08 缺少 hover 能力媒体查询");
+      assert.ok(v08Css53.includes("@keyframes ff-shelf-in"), "V08 缺少成员进入书架关键帧");
+      assert.ok(v08Css53.includes("@keyframes ff-compact-in"), "V08 缺少紧凑网格淡切关键帧");
+      assert.ok(v08Css53.includes("animation-delay: calc(min(var(--stagger-i, 0), 14) * 16ms)"), "V08 成员错峰应为 16ms 且最多 14 档（总 <= 240ms）");
+      for (const sel53 of [".stack-peek-strip", ".stack-peek-thumb", ".stack-peek-more", ".ff-compact-hint", ".media-broken", ".sheet-media-facts", ".sheet-media-palette", ".sheet-media-swatch"]) {
+        assert.ok(v08Css53.includes(sel53), `V08 样式缺少 ${sel53}`);
+      }
+      assert.ok(v08Css53.includes('[data-size-tier="small"]') && v08Css53.includes('[data-size-tier="medium"]') && v08Css53.includes('[data-size-tier="large"]'), "V08 缺少三档文件夹样式");
+      const reducedStart53 = v08Css53.indexOf("@media (prefers-reduced-motion: reduce)");
+      assert.ok(reducedStart53 > 0, "V08 缺少 prefers-reduced-motion 兜底");
+      const reduced53 = v08Css53.slice(reducedStart53);
+      assert.ok(reduced53.includes("animation: none") && reduced53.includes("animation-delay: 0ms") && reduced53.includes("transition: none"), "V08 减动效应即时关闭动画、错峰与过渡");
+      for (const sel53 of [".stack-card", ".ff-stage .ff-slot-card", ".sheet-media-swatch"]) {
+        assert.ok(reduced53.includes(sel53), `V08 减动效应覆盖 ${sel53}`);
+      }
+
+      const banned53 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite53 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureRgbWhite53 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name53, src53] of [
+        ["folder-spatial.js", spatialSrc53],
+        ["canvas-store.js", storeSrc53],
+        ["canvas-model.js", modelSrc53],
+        ["StackNode.jsx", stackNodeSrc53],
+        ["StackSheet.jsx", stackSheetSrc53],
+        ["App.jsx", appSrc53],
+        ["MediaNode.jsx", mediaNodeSrc53],
+        ["SheetModal.jsx", sheetModalSrc53],
+        ["bridge.js", bridgeSrc53],
+        ["server.mjs", serverSrc53],
+        ["styles.css · V08", v08Css53],
+      ]) {
+        for (const word53 of banned53) assert.equal(src53.includes(word53), false, `${name53} 命中禁用词`);
+        assert.equal(pureWhite53.test(src53), false, `${name53} 出现纯白字面量`);
+        assert.equal(pureRgbWhite53.test(src53), false, `${name53} 出现纯白 rgb 写法`);
+      }
+      const selfSrc53 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart53 = selfSrc53.indexOf('console.log("53) V08');
+      const selfEnd53 = selfSrc53.indexOf("console.log(`\\n全部", selfStart53);
+      assert.ok(selfStart53 > 0 && selfEnd53 > selfStart53, "smoke.test.mjs 第 53 节定位失败");
+      const selfV0853 = selfSrc53.slice(selfStart53, selfEnd53);
+      for (const word53 of banned53) assert.equal(selfV0853.includes(word53), false, "smoke.test.mjs 第 53 节命中禁用词");
+      assert.equal(pureWhite53.test(selfV0853), false, "smoke.test.mjs 第 53 节出现纯白字面量");
+      assert.equal(pureRgbWhite53.test(selfV0853), false, "smoke.test.mjs 第 53 节出现纯白 rgb 写法");
+      ok("V08 静态契约：三档尺寸 / peek / 书架 / 媒体自然比例 / SheetModal 只读摘要 / describe_asset 全链路接线；V10 令牌、无裸写 340/360/420ms、无 left/width 过渡、hover 全包能力媒体查询、减动效即时（含 animation-delay 0ms）、零纯白、零禁用词");
+    }
+
+    console.log("54) V09：导出与备份（Markdown 包 + 结构化备份 + 恢复校验）");
+    {
+      // —— 54.1 标准 ZIP 编解码：STORE 写出 + STORE / DEFLATE 读入 ——
+      const bin54 = new Uint8Array([0, 1, 2, 3, 127, 128, 250, 251, 13, 10, 9, 255]);
+      const entries54 = [
+        { path: "中文 目录/卡片 一.md", bytes: "# 标题\n正文" },
+        { path: "空文件.txt", bytes: new Uint8Array(0) },
+        { path: "多级/一层/二层/数据.bin", bytes: bin54 },
+        { path: "assets/图 片 ①.png", bytes: bin54 },
+      ];
+      const zip54 = buildZip(entries54);
+      assert.equal(zip54 instanceof Uint8Array, true);
+      assert.equal(zip54[0], 0x50);
+      assert.equal(zip54[1], 0x4b);
+      assert.equal(((zip54[6] | (zip54[7] << 8)) & 0x0800) !== 0, true, "本地文件头应带 UTF-8 标记 bit 11");
+      assert.equal(crc32("123456789"), 0xCBF43926, "CRC32 标准向量不符");
+      const parsed54 = parseZip(zip54);
+      assert.equal(parsed54.length, 4);
+      assert.equal(parsed54[0].path, "中文 目录/卡片 一.md");
+      assert.equal(new TextDecoder().decode(parsed54[0].bytes), "# 标题\n正文");
+      assert.equal(parsed54[1].path, "空文件.txt");
+      assert.equal(parsed54[1].bytes.length, 0);
+      assert.equal(parsed54[2].path, "多级/一层/二层/数据.bin");
+      assert.deepEqual([...parsed54[2].bytes], [...bin54]);
+      assert.equal(parsed54[3].path, "assets/图 片 ①.png");
+      assert.deepEqual([...parsed54[3].bytes], [...bin54]);
+      assert.throws(() => buildZip([{ path: "../逃逸.txt", bytes: "x" }]), /穿越/);
+      assert.throws(() => buildZip([{ path: "a/../../b.txt", bytes: "x" }]), /穿越/);
+      const badCrc54 = new Uint8Array(zip54);
+      const firstNameLen54 = new TextEncoder().encode("中文 目录/卡片 一.md").length;
+      badCrc54[30 + firstNameLen54] ^= 0x5A;
+      assert.throws(() => parseZip(badCrc54), /CRC32/);
+      // DEFLATE 兼容读取（用系统 zlib 生成真实压缩条目）
+      const u16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+      const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+      const defName54 = Buffer.from("压缩/测试.txt", "utf8");
+      const defRaw54 = Buffer.from("deflate 中文内容 ".repeat(40), "utf8");
+      const defData54 = zlib.deflateRawSync(defRaw54);
+      const defCrc54 = crc32(defRaw54);
+      const lh54 = Buffer.concat([
+        u32(0x04034b50), u16(20), u16(0x0800), u16(8), u16(0), u16(0x0021),
+        u32(defCrc54), u32(defData54.length), u32(defRaw54.length), u16(defName54.length), u16(0), defName54, defData54,
+      ]);
+      const cd54 = Buffer.concat([
+        u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(8), u16(0), u16(0x0021),
+        u32(defCrc54), u32(defData54.length), u32(defRaw54.length), u16(defName54.length), u16(0), u16(0),
+        u16(0), u16(0), u32(0), u32(0), defName54,
+      ]);
+      const eocd54 = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(1), u16(1), u32(cd54.length), u32(lh54.length), u16(0)]);
+      const defParsed54 = parseZip(Buffer.concat([lh54, cd54, eocd54]));
+      assert.equal(defParsed54.length, 1);
+      assert.equal(defParsed54[0].path, "压缩/测试.txt");
+      assert.equal(Buffer.from(defParsed54[0].bytes).toString("utf8"), defRaw54.toString("utf8"));
+      ok("ZIP 零依赖：STORE 标准头 + UTF-8 bit11，中文/空格文件名不乱码；空文件 / 多级目录 / 二进制资产往返字节 100% 一致；../ 穿越与 CRC32 损坏抛错；兼容读取 DEFLATE");
+
+      // —— 54.2 Markdown 包规划：三范围 / 文件名清洗 / 镜像目录 / frontmatter / 相对链接 / 蓝图 / Harness / 缺资源 ——
+      const png54 = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5]);
+      const jpg54 = new Uint8Array([255, 216, 255, 225, 0, 16, 74, 70, 73, 70, 0, 9]);
+      const assets54 = new Map([
+        ["assets/图 1.png", png54],
+        ["assets/图 2.jpg", jpg54],
+      ]);
+      const svgRoot54 = '<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="36" height="36" fill="#5F7488"/></svg>';
+      const svgFolder54 = '<svg viewBox="0 0 60 60" xmlns="http://www.w3.org/2000/svg"><circle cx="30" cy="30" r="24" fill="#BC5215"/></svg>';
+      const canvas54 = {
+        nodes: [
+          { id: "f-main", type: "text", x: 20, y: 20, width: 320, height: 180, color: "#5F7488", text: "### 研究夹" },
+          { id: "n-problem", type: "text", x: 40, y: 40, width: 300, height: 110, color: "#BC5215", text: "### 问题？/路径:测试*\n\n谁卡住：路由器 A" },
+          { id: "n-blueprint", type: "text", x: 60, y: 180, width: 280, height: 200, text: svgFolder54 },
+          { id: "n-media-folder", type: "file", x: 80, y: 400, width: 260, height: 180, file: "assets/图 2.jpg" },
+          { id: "n-dup-a", type: "text", x: 420, y: 40, width: 260, height: 90, text: "### 同名卡\n\nA 版本" },
+          { id: "n-dup-b", type: "text", x: 720, y: 40, width: 260, height: 90, text: "### 同名卡\n\nB 版本" },
+          { id: "n-empty", type: "text", x: 420, y: 170, width: 260, height: 80, text: "   " },
+          { id: "n-media-root", type: "file", x: 720, y: 170, width: 280, height: 190, file: "assets/图 1.png" },
+          { id: "n-missing", type: "file", x: 1040, y: 40, width: 260, height: 140, file: "assets/缺失.pdf" },
+          { id: "n-bp-root", type: "text", x: 1040, y: 220, width: 280, height: 200, text: svgRoot54 },
+          { id: "n-link", type: "link", x: 420, y: 300, width: 260, height: 80, url: "https://example.com/a?b=1" },
+        ],
+        edges: [
+          { id: "e-main", fromNode: "n-problem", fromSide: "right", toNode: "n-dup-a", toSide: "left", label: "推导", color: "#5F7488" },
+          { id: "e-root", fromNode: "n-dup-a", fromSide: "bottom", toNode: "n-dup-b", toSide: "top" },
+        ],
+      };
+      const harness54 = {
+        version: 1,
+        mode: "standard",
+        stages: [
+          { id: "s-clarify", label: "澄清", kind: "clarify" },
+          { id: "s-solve", label: "方案", kind: "work" },
+        ],
+        currentStage: "s-solve",
+        gates: [
+          { id: "g-1", label: "谁卡住", status: "skipped", required: true, stageId: "s-clarify", kind: "clarify", prompt: "写清谁卡住" },
+          { id: "g-2", label: "交出方案", status: "open", required: true, stageId: "s-solve" },
+        ],
+        skipped: [{ stageId: "s-clarify", gateId: "g-1", reason: "先出方案", at: "2026-12-20T08:00:00.000Z" }],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T08:00:00.000Z",
+      };
+      const meta54 = {
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: {
+          "f-main": {
+            container: "folder",
+            stackTitle: "主题夹/研究",
+            collapsed: true,
+            fanLayout: "grid",
+            color: "#5F7488",
+            folderIcon: "star",
+            memberIds: ["n-problem", "n-blueprint", "n-media-folder"],
+            memberShelfPos: { "n-problem": { x: 12, y: 18 }, "n-blueprint": { x: 210, y: 18, width: 160, height: 120 } },
+          },
+          "n-problem": {
+            role: "problem",
+            title: "问题？/路径:测试*",
+            stackId: "f-main",
+            stackOrder: 0,
+            originPos: { x: 40, y: 40, width: 300, height: 110 },
+          },
+          "n-blueprint": { role: "material", display: "frameless-media", title: "研究蓝图", stackId: "f-main", stackOrder: 1 },
+          "n-media-folder": { role: "material", caption: "文件夹媒体", stackId: "f-main", stackOrder: 2 },
+          "n-dup-a": { role: "claim", title: "同名卡" },
+          "n-dup-b": { role: "claim", title: "同名卡" },
+          "n-empty": { role: "claim" },
+          "n-media-root": { role: "material", caption: "根目录图片" },
+          "n-missing": { role: "material" },
+          "n-bp-root": { role: "material", display: "frameless-media", title: "根蓝图" },
+          "n-link": { role: "material" },
+        },
+        edgesMeta: {
+          "e-main": { route: "curve", semantic: "derive", strength: "dashed" },
+          "e-root": { route: "ortho" },
+        },
+        annotations: [
+          { id: "a-1", color: "#BC5215", width: 2, opacity: 1, tool: "pen", points: [[10, 10], [30, 40]], stackId: "f-main" },
+          { id: "a-2", color: "#5F7488", width: 1.5, opacity: 0.9, tool: "highlighter", points: [[100, 100], [140, 110], [180, 100]] },
+        ],
+        extensions: { "problem-harness": harness54 },
+        themeOverrides: { light: { "--accent": "#115577" } },
+        viewport: { zoom: 1, x: 0, y: 0, w: 1280, h: 800 },
+        selection: ["n-problem"],
+      };
+
+      const stem54 = sanitizeFileStem("  a/b:c*d?e\\f\"g<h>i|j..k  ", "兜底");
+      assert.equal(/[\\/:*?"<>|]/.test(stem54), false, "文件名清洗后仍含非法字符");
+      assert.equal(stem54.includes(".."), false, "文件名清洗后仍含 ..");
+      assert.equal(sanitizeFileStem("   ", "兜底"), "兜底");
+      assert.equal(sanitizeFileStem("CON", "兜底").startsWith("CON-"), true, "Windows 保留名应加后缀");
+      assert.equal(sanitizeFileStem("../..", "兜底").includes(".."), false);
+
+      const mdCanvas54 = planMarkdownExport(canvas54, meta54, {
+        scope: "canvas",
+        assets: assets54,
+        growthLog: "# 成长记录\n- 第一条",
+        canvasName: "V09-画布.canvas",
+      });
+      const mdFiles54 = new Map(mdCanvas54.files.map((file) => [file.path, file]));
+      for (const item54 of ["README.md", "harness.md", "growth-log.md", "assets/", "assets/图 1.png", "assets/图 2.jpg", "blueprints/", "blueprints/研究蓝图.svg", "blueprints/根蓝图.svg", "主题夹-研究/", "主题夹-研究/_folder.md"]) {
+        assert.equal(mdCanvas54.tree.includes(item54), true, `Markdown 导出树缺少 ${item54}`);
+      }
+      assert.equal(mdCanvas54.tree.includes("同名卡.md"), true);
+      assert.equal(mdCanvas54.tree.some((p) => p.startsWith("同名卡-") && p.endsWith(".md") && p !== "同名卡.md"), true, "同名卡片应自动加短 ID 后缀");
+      assert.equal(mdCanvas54.tree.includes("未命名卡片.md"), true, "空标题卡片应回落到未命名卡片");
+      assert.equal(mdCanvas54.tree.some((p) => p.includes("..")), false, "导出树不允许出现 ..");
+      for (const path54 of mdCanvas54.tree) {
+        assert.equal(/[\\:*?"<>|]/.test(path54), false, `导出树路径含非法字符：${path54}`);
+      }
+      assert.deepEqual(mdCanvas54.missingAssets, ["assets/缺失.pdf"]);
+      assert.equal(mdCanvas54.summary.missingCount, 1);
+      assert.equal(mdCanvas54.summary.folderCount, 1);
+      assert.equal(mdCanvas54.summary.blueprintCount, 2);
+      assert.equal(mdCanvas54.summary.assetCount, 2);
+
+      const problemEntry54 = [...mdFiles54.entries()].find(([p, file]) => p.startsWith("主题夹-研究/") && p.endsWith(".md") && p !== "主题夹-研究/_folder.md" && file.content.includes("id: n-problem"));
+      assert.ok(problemEntry54, "问题卡应落在镜像文件夹目录内");
+      const problemMd54 = problemEntry54[1].content;
+      assert.ok(problemMd54.startsWith("---\n"), "卡片正文应以 YAML frontmatter 开头");
+      for (const key54 of ["id", "title", "type", "role", "folder", "color", "tags", "x", "y", "width", "height", "updatedAt"]) {
+        assert.ok(new RegExp(`^${key54}: `, "m").test(problemMd54), `卡片 frontmatter 缺少 ${key54}`);
+      }
+      assert.ok(problemMd54.includes("role: problem"));
+      assert.ok(problemMd54.includes("folder: 主题夹/研究"));
+      assert.ok(problemMd54.includes("x: 40") && problemMd54.includes("y: 40"));
+      assert.ok(problemMd54.includes("width: 300") && problemMd54.includes("height: 110"));
+      assert.ok(problemMd54.includes("color: \"#BC5215\""));
+      assert.ok(problemMd54.includes("谁卡住：路由器 A"));
+
+      const folderMd54 = mdFiles54.get("主题夹-研究/_folder.md").content;
+      assert.ok(folderMd54.includes("type: folder") && folderMd54.includes("role: folder"));
+      assert.ok(folderMd54.includes("color: \"#5F7488\""));
+      assert.ok(folderMd54.includes("icon: star"));
+      assert.ok(folderMd54.includes("members: [n-problem, n-blueprint, n-media-folder]"));
+      assert.ok(folderMd54.includes("成员：3 项"));
+      assert.ok(folderMd54.includes("## 成员清单"));
+      assert.ok(folderMd54.includes("研究蓝图"));
+
+      const rootMedia54 = mdCanvas54.files.find((file) => file.path.endsWith(".md") && (file.content || "").includes("id: n-media-root"));
+      assert.ok(rootMedia54, "找不到根目录媒体卡");
+      assert.ok(/\]\((?:<)?assets\/图 1\.png(?:>)?\)/.test(rootMedia54.content), "根目录卡片应用 assets/<name> 相对链接");
+      assert.equal(rootMedia54.content.includes("../assets/"), false);
+      const folderMedia54 = mdCanvas54.files.find((file) => file.path.startsWith("主题夹-研究/") && file.path.endsWith(".md") && (file.content || "").includes("id: n-media-folder"));
+      assert.ok(folderMedia54, "找不到文件夹内媒体卡");
+      assert.ok(/\]\((?:<)?\.\.\/assets\/图 2\.jpg(?:>)?\)/.test(folderMedia54.content), "文件夹内卡片应用 ../assets/<name> 相对链接");
+      const folderBlueprint54 = mdCanvas54.files.find((file) => file.path.startsWith("主题夹-研究/") && file.path.endsWith(".md") && (file.content || "").includes("id: n-blueprint"));
+      assert.ok(folderBlueprint54);
+      assert.ok(folderBlueprint54.content.includes("](../blueprints/研究蓝图.svg)"));
+      const rootBlueprint54 = mdCanvas54.files.find((file) => file.path.endsWith(".md") && (file.content || "").includes("id: n-bp-root"));
+      assert.ok(rootBlueprint54);
+      assert.ok(rootBlueprint54.content.includes("](blueprints/根蓝图.svg)"));
+      assert.ok(mdFiles54.get("blueprints/研究蓝图.svg").content.includes("<circle"));
+      assert.ok(mdFiles54.get("blueprints/根蓝图.svg").content.includes("<rect"));
+      const missingCard54 = mdCanvas54.files.find((file) => file.path.endsWith(".md") && (file.content || "").includes("id: n-missing"));
+      assert.ok(missingCard54);
+      assert.ok(missingCard54.content.includes("缺少资源") && missingCard54.content.includes("assets/缺失.pdf"));
+      assert.ok(mdFiles54.get("README.md").content.includes("assets/缺失.pdf"));
+      assert.ok(mdFiles54.get("README.md").content.includes("缺资源清单"));
+      const harnessMd54 = mdFiles54.get("harness.md").content;
+      for (const piece54 of ["问题定义", "路由器 A", "standard", "澄清", "方案", "g-1", "skipped", "先出方案", "未澄清", "g-2"]) {
+        assert.ok(harnessMd54.includes(piece54), `harness.md 缺少 ${piece54}`);
+      }
+      assert.deepEqual([...mdFiles54.get("assets/图 1.png").bytes], [...png54]);
+      assert.deepEqual([...mdFiles54.get("assets/图 2.jpg").bytes], [...jpg54]);
+      assert.ok(mdFiles54.get("growth-log.md").content.includes("第一条"));
+
+      const mdFolder54 = planMarkdownExport(canvas54, meta54, { scope: "folder", folderId: "f-main", assets: assets54 });
+      assert.equal(mdFolder54.summary.folderCount, 1);
+      assert.equal(mdFolder54.summary.cardCount, 3);
+      assert.equal(mdFolder54.missingAssets.length, 0);
+      assert.equal(mdFolder54.tree.includes("主题夹-研究/_folder.md"), true);
+      assert.equal(mdFolder54.tree.includes("assets/图 2.jpg"), true);
+      assert.equal(mdFolder54.tree.includes("同名卡.md"), false, "文件夹范围不应带出根目录卡片");
+      assert.equal(mdFolder54.tree.some((p) => p.startsWith("主题夹-研究/") && p.endsWith(".md") && p !== "主题夹-研究/_folder.md"), true);
+      assert.throws(() => planMarkdownExport(canvas54, meta54, { scope: "folder", folderId: "不存在", assets: assets54 }), /找不到/);
+
+      const mdSel54 = planMarkdownExport(canvas54, meta54, { scope: "selection", selectedIds: ["n-dup-a", "n-dup-b"], assets: assets54 });
+      assert.equal(mdSel54.summary.cardCount, 2);
+      assert.equal(mdSel54.tree.includes("同名卡.md"), true);
+      assert.equal(mdSel54.tree.some((p) => p.startsWith("同名卡-") && p.endsWith(".md") && p !== "同名卡.md"), true);
+      assert.equal(mdSel54.tree.some((p) => p.includes("未命名卡片") || p.includes("研究蓝图") || p.includes("图 1.png")), false);
+      ok("Markdown 包：三范围（canvas / folder / selection）与非法 folderId 拒绝；文件名清洗（非法字符 / 空标题 / 同名短 ID 后缀 / 保留名 / 无 ..）；镜像文件夹 + _folder.md 成员清单；12 项 YAML frontmatter；根卡 assets/ 与文件夹卡 ../assets/ 相对链接；蓝图 blueprints/*.svg 与相对引用；harness.md 写入问题定义 / 模式 / 阶段 / 关卡 / 跳过项与「未澄清」；缺资源进入 missingAssets 与 README");
+
+      // —— 54.3 结构化备份 + 恢复校验往返：逐项差值为 0 ——
+      const backup54 = planStructuredBackup(canvas54, meta54, {
+        canvasName: "V09-备份 画布.canvas",
+        assets: assets54,
+        growthLog: "# 成长记录\n\n- 第一次备份",
+        createdAt: "2026-12-20T08:30:00.000Z",
+      });
+      const backupMap54 = new Map(backup54.files.map((file) => [file.path, file]));
+      for (const name54 of ["V09-备份 画布.canvas", "V09-备份 画布.canvas.meta.json", "V09-备份 画布.log.md", "backup-manifest.json", "assets/图 1.png", "assets/图 2.jpg"]) {
+        assert.equal(backupMap54.has(name54), true, `结构化备份缺少 ${name54}`);
+        assert.equal(backup54.tree.includes(name54), true, `结构化备份树缺少 ${name54}`);
+      }
+      assert.deepEqual(backup54.missingAssets, ["assets/缺失.pdf"]);
+      const backupCanvasJson54 = JSON.parse(backupMap54.get("V09-备份 画布.canvas").content);
+      for (const node54 of backupCanvasJson54.nodes) {
+        for (const key54 of Object.keys(node54)) assert.ok(NODE_KEYS.includes(key54), `备份 .canvas 混入非官方键：${key54}`);
+      }
+      for (const edge54 of backupCanvasJson54.edges) {
+        for (const key54 of Object.keys(edge54)) assert.ok(EDGE_KEYS.includes(key54), `备份 .canvas 连线混入非官方键：${key54}`);
+      }
+      const backupMetaJson54 = JSON.parse(backupMap54.get("V09-备份 画布.canvas.meta.json").content);
+      assert.deepEqual(backupMetaJson54.extensions["problem-harness"], harness54);
+      assert.deepEqual(backupMetaJson54.nodesMeta["f-main"].memberShelfPos["n-blueprint"], { x: 210, y: 18, width: 160, height: 120 });
+      assert.deepEqual(backupMetaJson54.annotations, meta54.annotations);
+      assert.deepEqual(backupMetaJson54.themeOverrides, meta54.themeOverrides);
+      const manifest54 = JSON.parse(backupMap54.get("backup-manifest.json").content);
+      assert.equal(manifest54.nodeCount, canvas54.nodes.length);
+      assert.equal(manifest54.edgeCount, canvas54.edges.length);
+      assert.equal(manifest54.annotationCount, meta54.annotations.length);
+      assert.equal(manifest54.assets.length, 2);
+      assert.equal(manifest54.assets.some((item) => item.path === "assets/图 1.png" && item.crc32 === crc32(png54)), true);
+      assert.deepEqual(manifest54.missingAssets, ["assets/缺失.pdf"]);
+      assert.deepEqual(backup54.manifest, manifest54);
+
+      const backupZip54 = buildZipFromPlan(backup54);
+      const restore54 = planRestoreBackup(backupZip54);
+      assert.equal(restore54.ok, true, `恢复校验应通过：${restore54.errors.join("；")}`);
+      assert.deepEqual(restore54.errors, []);
+      assert.deepEqual(restore54.warnings, []);
+      assert.equal(restore54.diffs.total, 0, "恢复往返逐项差值应为 0");
+      for (const key54 of ["coordinates", "sizes", "colors", "membership", "edges", "annotations", "extensions", "themeOverrides", "meta"]) {
+        assert.equal(restore54.diffs[key54], 0, `恢复逐项差值 ${key54} 应为 0`);
+      }
+      assert.equal(restore54.checks.length, 9);
+      assert.equal(restore54.checks.every((item) => item.ok && item.diff === 0), true);
+      const fmtNode54 = (n) => JSON.stringify([n.id, n.type, n.x, n.y, n.width, n.height, n.color || ""]);
+      assert.deepEqual(restore54.canvas.nodes.map(fmtNode54), canvas54.nodes.map(fmtNode54));
+      assert.deepEqual(restore54.canvas.edges, canvas54.edges);
+      assert.deepEqual(restore54.meta.nodesMeta["f-main"].memberIds, ["n-problem", "n-blueprint", "n-media-folder"]);
+      assert.deepEqual(restore54.meta.nodesMeta["f-main"].memberShelfPos, meta54.nodesMeta["f-main"].memberShelfPos);
+      assert.deepEqual(restore54.meta.nodesMeta["n-problem"].stackId, "f-main");
+      assert.deepEqual(restore54.meta.nodesMeta["n-problem"].originPos, meta54.nodesMeta["n-problem"].originPos);
+      assert.deepEqual(restore54.meta.edgesMeta, meta54.edgesMeta);
+      assert.deepEqual(restore54.meta.annotations, meta54.annotations);
+      assert.deepEqual(restore54.meta.extensions, meta54.extensions);
+      assert.deepEqual(restore54.missingAssets, ["assets/缺失.pdf"]);
+      const restoredAsset54 = restore54.assets.find((item) => item.path === "assets/图 1.png");
+      assert.ok(restoredAsset54);
+      assert.deepEqual([...restoredAsset54.bytes], [...png54]);
+      assert.equal(restore54.log.includes("第一次备份"), true);
+
+      // 篡改画布但保留旧清单：校验和拦截
+      const tamperedFiles54 = backup54.files.map((file) => {
+        if (file.path !== "V09-备份 画布.canvas") return file;
+        const json54 = JSON.parse(file.content);
+        json54.nodes[0].x += 50;
+        return { path: file.path, content: `${JSON.stringify(json54, null, 2)}\n` };
+      });
+      const tamperedRestore54 = planRestoreBackup(buildZipFromPlan(tamperedFiles54));
+      assert.equal(tamperedRestore54.ok, false);
+      assert.equal(tamperedRestore54.errors.some((line) => line.includes("校验和")), true);
+      // 缺 meta 的备份包：拒绝恢复，绝不静默丢权限与扩展
+      const noMetaFiles54 = backup54.files.filter((file) => !file.path.endsWith(".canvas.meta.json"));
+      const noMetaRestore54 = planRestoreBackup(buildZipFromPlan(noMetaFiles54));
+      assert.equal(noMetaRestore54.ok, false);
+      assert.equal(noMetaRestore54.errors.some((line) => line.includes("meta") || line.includes("已拒绝恢复")), true);
+      const brokenRestore54 = planRestoreBackup(new Uint8Array([1, 2, 3, 4, 5]));
+      assert.equal(brokenRestore54.ok, false);
+      ok("结构化备份：官方 .canvas 仅含官方键 + 完整 .canvas.meta.json（权限 / 成员 / memberShelfPos / originPos / 标注 / 扩展 / themeOverrides）+ 真实资产字节 + 可选 .log.md + backup-manifest.json；恢复往返逐节点坐标 / 尺寸 / 颜色 / 成员 / 连线 / 标注 / 扩展 / 外观覆写差值全部为 0，缺资源清单保留；篡改校验和、缺 meta、损坏 ZIP 均拒绝且不静默吞数据");
+
+      // —— 54.4 服务端真实往返：预览 / 打包真实字节 / 恢复新画布 / 重名保护 / mtime 保护 / 损坏拒绝 ——
+      const exportCanvasRel54 = "V09-导出测试.canvas";
+      const exportCanvasAbs54 = path.join(root, exportCanvasRel54);
+      await fs.mkdir(path.join(root, "assets"), { recursive: true });
+      await fs.writeFile(path.join(root, "assets", "图 1.png"), Buffer.from(png54));
+      await fs.writeFile(path.join(root, "assets", "图 2.jpg"), Buffer.from(jpg54));
+      await fs.writeFile(exportCanvasAbs54, `${JSON.stringify(canvas54, null, 2)}\n`, "utf8");
+      await fs.writeFile(`${exportCanvasAbs54}.meta.json`, `${JSON.stringify(meta54, null, 2)}\n`, "utf8");
+      await fs.writeFile(path.join(root, "V09-导出测试.log.md"), "# 成长记录\n\n- 日志一\n", "utf8");
+
+      const mdPreview54 = await client.callTool({
+        name: "app_export_markdown",
+        arguments: { canvasPath: exportCanvasRel54, scope: "canvas", preview: true },
+      });
+      assert.equal(mdPreview54.isError, undefined, mdPreview54.content && mdPreview54.content[0] && mdPreview54.content[0].text);
+      const mdPreviewData54 = mdPreview54.structuredContent;
+      assert.equal(mdPreviewData54.preview, true);
+      assert.equal(mdPreviewData54.base64, "");
+      assert.equal(mdPreviewData54.tree.includes("README.md"), true);
+      assert.equal(mdPreviewData54.tree.includes("harness.md"), true);
+      assert.equal(mdPreviewData54.tree.includes("主题夹-研究/_folder.md"), true);
+      assert.equal(mdPreviewData54.tree.includes("assets/图 1.png"), true);
+      assert.deepEqual(mdPreviewData54.missingAssets, ["assets/缺失.pdf"]);
+      assert.equal(mdPreviewData54.summary.missingCount, 1);
+
+      const mdPack54 = await client.callTool({
+        name: "app_export_markdown",
+        arguments: { canvasPath: exportCanvasRel54, scope: "canvas", preview: false },
+      });
+      assert.equal(mdPack54.isError, undefined);
+      const mdZipBytes54 = fromBase64(mdPack54.structuredContent.base64);
+      const mdZipMap54 = new Map(parseZip(mdZipBytes54).map((entry) => [entry.path, entry.bytes]));
+      assert.equal(mdZipMap54.has("README.md"), true);
+      assert.equal(mdZipMap54.has("主题夹-研究/_folder.md"), true);
+      assert.deepEqual([...mdZipMap54.get("assets/图 1.png")], [...png54]);
+      assert.deepEqual([...mdZipMap54.get("assets/图 2.jpg")], [...jpg54]);
+      assert.equal(mdZipMap54.has("assets/缺失.pdf"), false);
+      assert.ok(new TextDecoder().decode(mdZipMap54.get("README.md")).includes("assets/缺失.pdf"));
+
+      const mdFolderServer54 = await client.callTool({
+        name: "app_export_markdown",
+        arguments: { canvasPath: exportCanvasRel54, scope: "folder", folderId: "f-main", preview: true },
+      });
+      assert.equal(mdFolderServer54.isError, undefined);
+      assert.equal(mdFolderServer54.structuredContent.summary.cardCount, 3);
+      const mdSelServer54 = await client.callTool({
+        name: "app_export_markdown",
+        arguments: { canvasPath: exportCanvasRel54, scope: "selection", selectedIds: ["n-dup-a", "n-dup-b"], preview: true },
+      });
+      assert.equal(mdSelServer54.isError, undefined);
+      assert.equal(mdSelServer54.structuredContent.summary.cardCount, 2);
+
+      const backupPrev54 = await client.callTool({
+        name: "app_export_backup",
+        arguments: { canvasPath: exportCanvasRel54, preview: true },
+      });
+      assert.equal(backupPrev54.isError, undefined);
+      assert.equal(backupPrev54.structuredContent.preview, true);
+      assert.equal(backupPrev54.structuredContent.tree.includes("V09-导出测试.canvas"), true);
+      assert.equal(backupPrev54.structuredContent.tree.includes("V09-导出测试.canvas.meta.json"), true);
+      assert.equal(backupPrev54.structuredContent.manifest.nodeCount, canvas54.nodes.length);
+
+      const backupPack54 = await client.callTool({
+        name: "app_export_backup",
+        arguments: { canvasPath: exportCanvasRel54, preview: false },
+      });
+      assert.equal(backupPack54.isError, undefined);
+      const backupZipBytes54 = fromBase64(backupPack54.structuredContent.base64);
+      const backupEntriesMap54 = new Map(parseZip(backupZipBytes54).map((entry) => [entry.path, entry.bytes]));
+      for (const name54 of ["V09-导出测试.canvas", "V09-导出测试.canvas.meta.json", "V09-导出测试.log.md", "backup-manifest.json", "assets/图 1.png", "assets/图 2.jpg"]) {
+        assert.equal(backupEntriesMap54.has(name54), true, `服务端备份包缺少 ${name54}`);
+      }
+      assert.deepEqual([...backupEntriesMap54.get("assets/图 2.jpg")], [...jpg54]);
+      const serverBackupCanvas54 = JSON.parse(new TextDecoder().decode(backupEntriesMap54.get("V09-导出测试.canvas")));
+      for (const node54 of serverBackupCanvas54.nodes) {
+        for (const key54 of Object.keys(node54)) assert.ok(NODE_KEYS.includes(key54), `服务端备份混入非官方键：${key54}`);
+      }
+
+      // 无宿主凭证拒绝写盘
+      const noTokenRestore54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: { base64: backupPack54.structuredContent.base64, canvasPath: "V09-无凭证.canvas" },
+      });
+      assert.equal(noTokenRestore54.isError, true);
+      await assert.rejects(fs.access(path.join(root, "V09-无凭证.canvas")));
+
+      // 先生成一份与备份不同的同名资产：恢复时不得覆盖或删除它，应改名并改写卡片引用
+      const conflictBytes54 = Buffer.from([9, 8, 7, 6, 5, 4]);
+      await fs.writeFile(path.join(root, "assets", "图 2.jpg"), conflictBytes54);
+
+      const restoreNew54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: { base64: backupPack54.structuredContent.base64, canvasPath: "V09-恢复副本.canvas", appToken: APP_TOKEN },
+      });
+      assert.equal(restoreNew54.isError, undefined, restoreNew54.content && restoreNew54.content[0] && restoreNew54.content[0].text);
+      const restoreNewData54 = restoreNew54.structuredContent;
+      assert.equal(restoreNewData54.restored, true);
+      assert.equal(restoreNewData54.canvasPath, "V09-恢复副本.canvas");
+      assert.equal(restoreNewData54.diffs.total, 0);
+      assert.equal(restoreNewData54.checks.every((item) => item.diff === 0), true);
+      assert.equal(restoreNewData54.missingAssets.includes("assets/缺失.pdf"), true);
+      assert.equal(restoreNewData54.assetsReused.includes("assets/图 1.png"), true);
+      assert.equal(restoreNewData54.assetsRemapped.length, 1);
+      assert.equal(restoreNewData54.assetsRemapped[0].from, "assets/图 2.jpg");
+      assert.equal(restoreNewData54.assetsRemapped[0].to, "assets/图 2-restore-1.jpg");
+      assert.equal((await fs.readFile(path.join(root, "assets", "图 2.jpg"))).equals(conflictBytes54), true, "同名不同内容的既有资产不得被覆盖或删除");
+      assert.equal((await fs.readFile(path.join(root, "assets", "图 2-restore-1.jpg"))).equals(Buffer.from(jpg54)), true);
+      const restoredDiskCanvas54 = JSON.parse(await fs.readFile(path.join(root, "V09-恢复副本.canvas"), "utf8"));
+      assert.deepEqual(restoredDiskCanvas54.nodes.map(fmtNode54), canvas54.nodes.map(fmtNode54));
+      const remappedNode54 = restoredDiskCanvas54.nodes.find((node) => node.id === "n-media-folder");
+      assert.equal(remappedNode54.file, "assets/图 2-restore-1.jpg", "资产改名后应同步改写卡片引用");
+      const restoredDiskMeta54 = JSON.parse(await fs.readFile(path.join(root, "V09-恢复副本.canvas.meta.json"), "utf8"));
+      assert.deepEqual(restoredDiskMeta54.extensions["problem-harness"], harness54);
+      assert.deepEqual(restoredDiskMeta54.annotations, meta54.annotations);
+      assert.equal((await fs.readFile(path.join(root, "V09-恢复副本.log.md"), "utf8")).includes("日志一"), true);
+
+      // 新画布模式遇重名：自动加 -restored 后缀，绝不覆盖已有画布
+      const beforeDup54 = await fs.readFile(path.join(root, "V09-恢复副本.canvas"), "utf8");
+      const restoreAgain54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: { base64: backupPack54.structuredContent.base64, canvasPath: "V09-恢复副本.canvas", appToken: APP_TOKEN },
+      });
+      assert.equal(restoreAgain54.isError, undefined);
+      assert.equal(restoreAgain54.structuredContent.canvasPath, "V09-恢复副本-restored.canvas");
+      assert.equal(await fs.readFile(path.join(root, "V09-恢复副本.canvas"), "utf8"), beforeDup54, "新画布模式不得覆盖既有画布");
+      assert.equal((await fs.stat(path.join(root, "V09-恢复副本-restored.canvas"))).isFile(), true);
+
+      // 受保护覆盖：mtime 不符拒绝且原文件不动；mtime 吻合才写入
+      const targetAbs54 = path.join(root, "V09-恢复副本.canvas");
+      const targetBeforeStat54 = await fs.stat(targetAbs54);
+      const targetBeforeText54 = await fs.readFile(targetAbs54, "utf8");
+      const staleRestore54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: {
+          base64: backupPack54.structuredContent.base64,
+          canvasPath: "V09-恢复副本.canvas",
+          mode: "overwrite",
+          expectedMtimeMs: targetBeforeStat54.mtimeMs - 5000,
+          appToken: APP_TOKEN,
+        },
+      });
+      assert.equal(staleRestore54.isError, true);
+      assert.equal((staleRestore54.content || []).map((item) => item.text || "").join("").includes("外部改动"), true);
+      assert.equal(await fs.readFile(targetAbs54, "utf8"), targetBeforeText54, "mtime 不符时必须原文件未动");
+      const overwriteRestore54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: {
+          base64: backupPack54.structuredContent.base64,
+          canvasPath: "V09-恢复副本.canvas",
+          mode: "overwrite",
+          expectedMtimeMs: targetBeforeStat54.mtimeMs,
+          appToken: APP_TOKEN,
+        },
+      });
+      assert.equal(overwriteRestore54.isError, undefined, overwriteRestore54.content && overwriteRestore54.content[0] && overwriteRestore54.content[0].text);
+      assert.equal(overwriteRestore54.structuredContent.mode, "overwrite");
+      assert.equal(overwriteRestore54.structuredContent.diffs.total, 0);
+
+      // 损坏 / 篡改备份经服务端同样拒绝，不生成任何文件
+      const notZipBase64 = Buffer.from("这不是备份包").toString("base64");
+      const corruptRestore54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: { base64: notZipBase64, canvasPath: "V09-损坏副本.canvas", appToken: APP_TOKEN },
+      });
+      assert.equal(corruptRestore54.isError, true);
+      await assert.rejects(fs.access(path.join(root, "V09-损坏副本.canvas")), "损坏备份不得生成画布文件");
+      const tamperedBase6454 = Buffer.from(buildZipFromPlan(tamperedFiles54)).toString("base64");
+      const tamperedServer54 = await client.callTool({
+        name: "app_restore_backup",
+        arguments: { base64: tamperedBase6454, canvasPath: "V09-篡改副本.canvas", appToken: APP_TOKEN },
+      });
+      assert.equal(tamperedServer54.isError, true);
+      await assert.rejects(fs.access(path.join(root, "V09-篡改副本.canvas")), "篡改备份不得生成画布文件");
+      ok("服务端 V09 全链路：Markdown 预览/打包（真实资产字节与缺资源清单）、三范围可用；结构化备份导出含 .canvas/.meta.json/assets/.log.md/清单；无凭证拒绝恢复；新画布恢复校验差值 0 且同名不同内容资产改名并改写引用、不覆盖既有文件；重名自动 -restored；overwrite 在 mtime 不符时拒绝且原文件不动、吻合才写入；损坏与篡改备份均拒绝且不落盘");
+
+      // —— 54.5 界面契约与静态红线：ExportPanel / 入口 / 快捷键 / 减动效 / 零纯白 / 零禁用词 ——
+      const exportSrc54 = await fs.readFile(path.join(HERE, "..", "src/core/export-bundle.js"), "utf8");
+      const panelSrc54 = await fs.readFile(path.join(HERE, "..", "src/ui/ExportPanel.jsx"), "utf8");
+      const appSrc54 = await fs.readFile(path.join(HERE, "..", "src/ui/App.jsx"), "utf8");
+      const chromeSrc54 = await fs.readFile(path.join(HERE, "..", "src/ui/Chrome.jsx"), "utf8");
+      const capsuleSrc54 = await fs.readFile(path.join(HERE, "..", "src/ui/ContextCapsule.jsx"), "utf8");
+      const fileMenuSrc54 = await fs.readFile(path.join(HERE, "..", "src/ui/FileMenu.jsx"), "utf8");
+      const bridgeSrc54 = await fs.readFile(path.join(HERE, "..", "src/mcp/bridge.js"), "utf8");
+      const serverSrc54 = await fs.readFile(path.join(HERE, "..", "server.mjs"), "utf8");
+      const cssAll54 = await fs.readFile(path.join(HERE, "..", "src/styles.css"), "utf8");
+      const exportCssStart54 = cssAll54.indexOf("V09：导出与备份面板");
+      assert.ok(exportCssStart54 > 0, "styles.css 缺少 V09 导出与备份面板样式块");
+      const v08AfterV0954 = cssAll54.indexOf("Issue 23 · V08", exportCssStart54);
+      assert.ok(v08AfterV0954 > exportCssStart54, "V09 样式应位于 V08 之前，避免破坏既有切片契约");
+      const exportCss54 = cssAll54.slice(exportCssStart54, v08AfterV0954);
+
+      assert.equal(/from\s+["'](?!\.)/.test(exportSrc54), false, "export-bundle.js 不应引入外部依赖");
+      for (const fn54 of ["export function buildZip", "export function parseZip", "export function planMarkdownExport", "export function planStructuredBackup", "export function planRestoreBackup"]) {
+        assert.ok(exportSrc54.includes(fn54), `export-bundle.js 缺少 ${fn54}`);
+      }
+      for (const piece54 of [
+        "role=\"dialog\"", "aria-modal=\"true\"", "tabIndex={-1}", "\"Escape\"", "\"Tab\"",
+        "Markdown 包 (.zip)", "结构化备份 (.zip)", "从备份恢复",
+        "整个画布", "当前文件夹", "选中卡片", "文件树预览", "missingAssets", "type=\"file\"",
+        "⌘/Ctrl+E", "恢复为新画布", "受保护覆盖当前画布", "expectedMtimeMs",
+      ]) {
+        assert.ok(panelSrc54.includes(piece54), `ExportPanel.jsx 缺少契约：${piece54}`);
+      }
+      assert.equal(panelSrc54.includes("data-action=\"export\""), false);
+      assert.ok(appSrc54.includes("key === \"e\""), "App.jsx 缺少 ⌘/Ctrl+E 快捷键");
+      assert.ok(/event\.metaKey \|\| event\.ctrlKey/.test(appSrc54), "App.jsx 快捷键应同时支持 ⌘ 与 Ctrl");
+      assert.ok(appSrc54.includes("<ExportPanel") && appSrc54.includes("exportOpen"), "App.jsx 未挂载 ExportPanel");
+      assert.ok(appSrc54.includes("openExportPanel(\"selection\")"), "App.jsx 选中胶囊入口未预选选中卡片");
+      assert.ok(chromeSrc54.includes("onOpenExport") && chromeSrc54.includes("导出与备份"), "Chrome.jsx 缺少导出入口");
+      assert.ok(capsuleSrc54.includes("data-action=\"export\"") && capsuleSrc54.includes("onExport"), "ContextCapsule.jsx 缺少导出按钮");
+      assert.ok(fileMenuSrc54.includes("onOpenExport") && fileMenuSrc54.includes("导出与备份"), "FileMenu.jsx 缺少导出与备份入口");
+      assert.ok(bridgeSrc54.includes("app_restore_backup") && bridgeSrc54.includes("exportMarkdown") && bridgeSrc54.includes("exportBackup") && bridgeSrc54.includes("restoreBackup") && bridgeSrc54.includes("downloadBytes"), "bridge.js 缺少 V09 方法");
+      assert.ok(serverSrc54.includes("\"app_export_markdown\"") && serverSrc54.includes("\"app_export_backup\"") && serverSrc54.includes("\"app_restore_backup\""), "server.mjs 缺少 V09 工具");
+      assert.ok(serverSrc54.includes("pickFreshCanvasTarget") && serverSrc54.includes("expectedMtimeMs"), "server.mjs 缺少恢复保护逻辑");
+      assert.ok(html.includes("导出与备份") && html.includes("Markdown 包 (.zip)") && html.includes("从备份恢复"), "构建产物未包含导出与备份面板");
+
+      for (const sel54 of [".export-panel", ".export-scrim", ".export-tab", ".export-tree", ".export-missing", ".export-restore", ".export-checks"]) {
+        assert.ok(exportCss54.includes(sel54), `V09 样式缺少 ${sel54}`);
+      }
+      const anim54 = (exportCss54.match(/animation\s*:[^;]+;/g) || []).map((decl) => decl.trim()).filter((decl) => decl !== "animation: none;");
+      assert.ok(anim54.length > 0, "V09 缺少面板入场动画");
+      for (const decl54 of anim54) {
+        assert.ok(decl54.includes("var(--dur-") && decl54.includes("var(--ease-"), `V09 动画未引用 V10 令牌：${decl54}`);
+      }
+      const trans54 = (exportCss54.match(/transition\s*:[^;]+;/g) || []).map((decl) => decl.trim()).filter((decl) => decl !== "transition: none;");
+      assert.ok(trans54.length > 0, "V09 缺少过渡声明");
+      for (const decl54 of trans54) {
+        assert.ok(decl54.includes("var(--dur-") && decl54.includes("var(--ease-"), `V09 过渡未引用 V10 令牌：${decl54}`);
+        assert.equal(/\b(left|width)\b/.test(decl54), false, `V09 不应出现 left/width 过渡：${decl54}`);
+      }
+      assert.equal(/backdrop-filter\s*:/.test(exportCss54), false, "V09 不应新增磨砂");
+      const hoverStack54 = [];
+      const hoverOutside54 = [];
+      for (const line54 of exportCss54.split("\n")) {
+        const trimmed54 = line54.trim();
+        if (trimmed54.includes(":hover") && !hoverStack54.some(Boolean)) hoverOutside54.push(trimmed54);
+        for (const ch54 of line54) {
+          if (ch54 === "{") hoverStack54.push(trimmed54.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch54 === "}") hoverStack54.pop();
+        }
+      }
+      assert.deepEqual(hoverOutside54, [], `V09 有 :hover 未包进悬停能力媒体查询：${hoverOutside54[0] || ""}`);
+      assert.equal(hoverStack54.length, 0, "V09 样式块花括号不平衡");
+      const reducedStart54 = exportCss54.indexOf("@media (prefers-reduced-motion: reduce)");
+      assert.ok(reducedStart54 > 0, "V09 缺少 prefers-reduced-motion 兜底");
+      const reduced54 = exportCss54.slice(reducedStart54);
+      assert.ok(reduced54.includes(".export-scrim") && reduced54.includes(".export-panel") && reduced54.includes("animation: none") && reduced54.includes("transition: none"), "V09 减动效应即时关闭动画与过渡");
+
+      const banned54 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite54 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureRgbWhite54 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name54, src54] of [
+        ["export-bundle.js", exportSrc54],
+        ["ExportPanel.jsx", panelSrc54],
+        ["App.jsx", appSrc54],
+        ["Chrome.jsx", chromeSrc54],
+        ["ContextCapsule.jsx", capsuleSrc54],
+        ["FileMenu.jsx", fileMenuSrc54],
+        ["bridge.js", bridgeSrc54],
+        ["server.mjs", serverSrc54],
+        ["styles.css", cssAll54],
+      ]) {
+        for (const word54 of banned54) assert.equal(src54.includes(word54), false, `${name54} 命中禁用词`);
+        assert.equal(pureWhite54.test(src54), false, `${name54} 出现纯白字面量`);
+        assert.equal(pureRgbWhite54.test(src54), false, `${name54} 出现纯白 rgb 写法`);
+      }
+      const selfSrc54 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart54 = selfSrc54.indexOf('console.log("54) V09');
+      const selfEnd54 = selfSrc54.indexOf("console.log(`\\n全部", selfStart54);
+      assert.ok(selfStart54 > 0 && selfEnd54 > selfStart54, "smoke.test.mjs 第 54 节定位失败");
+      const selfV0954 = selfSrc54.slice(selfStart54, selfEnd54);
+      for (const word54 of banned54) assert.equal(selfV0954.includes(word54), false, "smoke.test.mjs 第 54 节命中禁用词");
+      assert.equal(pureWhite54.test(selfV0954), false, "smoke.test.mjs 第 54 节出现纯白字面量");
+      assert.equal(pureRgbWhite54.test(selfV0954), false, "smoke.test.mjs 第 54 节出现纯白 rgb 写法");
+      ok("V09 界面契约与静态红线：ExportPanel 对话框 / ⌘Ctrl+E 与 Esc / Tab 循环可达；两出口标签分开（Markdown 包 / 结构化备份 + 从备份恢复）；三范围、文件树预览、缺资源提醒、资产改名报告；顶栏 / 选中胶囊 / 文件菜单入口接线；V10 令牌、hover 能力媒体查询、减动效即时；零纯白、零禁用词");
+    }
+
+    console.log("55) V12 Harness 完整关卡与学会验收（Issue #27）：证据 / 方案取舍 / 行动 / 四段卡 / 教别人迁移 / L1–L4 / harness.md...");
+    {
+      const { pathToFileURL } = await import("node:url");
+      const {
+        HARNESS_KEY,
+        HARNESS_VERSION,
+        readHarnessExtension,
+        patchHarnessExtension,
+        confirmHarnessGate,
+        skipHarnessGate,
+        skippedStampsOf,
+        validateEvidenceGate,
+        validateDecisionGate,
+        validateActionGate,
+        evaluateMasteryLevel,
+        modeRubricOf,
+        validateModeChecklist,
+        buildReviewCritiqueResponse,
+        hasUnclarifiedSkip,
+      } = await import(pathToFileURL(path.join(HERE, "..", "src", "core", "harness-shell.js")).href);
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+
+      const makeHarness55 = (mode, overrides = {}) => ({
+        version: HARNESS_VERSION,
+        mode,
+        stages: [
+          { id: "s-clarify", label: "澄清", kind: "clarify" },
+          { id: "s-evidence", label: "证据", kind: "evidence" },
+          { id: "s-decision", label: "取舍", kind: "decision" },
+          { id: "s-action", label: "行动", kind: "action" },
+          { id: "s-review", label: "复盘", kind: "review" },
+        ],
+        currentStage: "s-clarify",
+        gates: [
+          { id: "g-clarify", label: "澄清场景", stageId: "s-clarify", kind: "clarify", status: "open", required: true, prompt: "你想解决的具体场景是什么？" },
+          { id: "g-evidence", label: "证据核验", stageId: "s-evidence", kind: "evidence", status: "open", required: true },
+          { id: "g-decision", label: "方案取舍", stageId: "s-decision", kind: "decision", status: "open", required: true },
+          { id: "g-action", label: "下一步行动", stageId: "s-action", kind: "action", status: "open", required: true },
+          { id: "g-review", label: "复盘四段卡", stageId: "s-review", kind: "review", status: "open", required: true },
+        ],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T10:00:00.000Z",
+        ...overrides,
+      });
+      const patch55 = (ext, patch, at = "2026-12-20T10:01:00.000Z") => patchHarnessExtension(ext, patch, at);
+      const cardHuman55 = { problem: "导入总失败", mechanism: "表名大小写不一致", steps: "先看报错再改表名", boundary: "换数据库方言要重查", author: "human", confirmedByHuman: true };
+      const cardAi55 = { ...cardHuman55, author: "ai-draft", confirmedByHuman: false };
+      const options55 = [
+        { id: "opt-a", title: "先查日志", cost: "花 10 分钟", risk: "日志缺失时卡住", counterexample: "无日志环境走不通", changeMindWhen: "拿不到运行日志就换方案" },
+        { id: "opt-b", title: "直接重跑", cost: "一次导入时间", risk: "覆盖旧数据", counterexample: "生产库不能重跑", changeMindWhen: "数据不可覆盖时切回查日志" },
+      ];
+
+      // —— 55.1 纯协议：V11 向后兼容 + V12 字段规范化 + 跳过印章标签 ——
+      const extBase55 = readHarnessExtension({ extensions: { [HARNESS_KEY]: makeHarness55("standard") } });
+      assert.ok(extBase55, "V12 五阶段扩展应可读");
+      assert.deepEqual(extBase55.evidence, [], "新扩展 evidence 默认空数组");
+      assert.deepEqual(extBase55.options, [], "新扩展 options 默认空数组");
+      assert.equal(extBase55.selectedOptionId, "");
+      assert.equal(extBase55.nextAction, null);
+      assert.equal(extBase55.reviewCard, null);
+      assert.equal(extBase55.teachBack, null);
+      assert.equal(extBase55.simple, false);
+      const extPatched55 = patch55(extBase55, {
+        evidence: [{ id: "ev-1", kind: "fact", claim: "表名区分大小写", source: "官方文档", origin: "human" }],
+        options: options55,
+        selectedOptionId: "opt-a",
+        nextAction: { step: "打印报错日志", durationMinutes: "15", doneCriteria: "贴出真实报错行" },
+        reviewCard: cardHuman55,
+        teachBack: { done: true, summary: "讲给室友听", transferredTo: "数据库课程作业" },
+      });
+      const extRound55 = readHarnessExtension({ extensions: { [HARNESS_KEY]: extPatched55 } });
+      assert.equal(extRound55.evidence.length, 1);
+      assert.equal(extRound55.evidence[0].source, "官方文档");
+      assert.equal(extRound55.options.length, 2);
+      assert.equal(extRound55.selectedOptionId, "opt-a");
+      assert.equal(extRound55.nextAction.durationMinutes, 15);
+      assert.equal(extRound55.reviewCard.author, "human");
+      assert.equal(extRound55.teachBack.transferredTo, "数据库课程作业");
+      const legacyExt55 = {
+        version: 1,
+        mode: "light",
+        stages: [{ id: "l-1", label: "问清", kind: "clarify" }],
+        currentStage: "l-1",
+        gates: [{ id: "l-g1", label: "先问清", stageId: "l-1", kind: "clarify", status: "open", required: true }],
+        skipped: [],
+        clarifyAnswers: {},
+        updatedAt: "2026-12-20T09:00:00.000Z",
+      };
+      const legacyNorm55 = readHarnessExtension({ extensions: { [HARNESS_KEY]: legacyExt55 } });
+      assert.ok(legacyNorm55, "V11 旧扩展读入不应失效");
+      assert.equal(evaluateMasteryLevel(legacyNorm55).level, "L1");
+      assert.equal(evaluateMasteryLevel(legacyNorm55).learned, false);
+      const legacySkip55 = skipHarnessGate(legacyNorm55, "l-g1", "先跳过", "2026-12-20T09:01:00.000Z");
+      assert.equal(legacySkip55.skipped[0].label, "未澄清");
+      assert.equal(hasUnclarifiedSkip(legacySkip55), true);
+      for (const [gateId55, expected55] of [["g-evidence", "未验证"], ["g-decision", "未取舍"], ["g-action", "未行动"], ["g-review", "未复盘"]]) {
+        const skipped55 = skipHarnessGate(extBase55, gateId55, "暂时跳过", "2026-12-20T10:02:00.000Z");
+        assert.equal(skipped55.skipped[0].label, expected55, `${gateId55} 跳过标签应为 ${expected55}`);
+        assert.equal(skipped55.skipped[0].gateId, gateId55);
+        assert.equal(skipped55.gates.find((gate) => gate.id === gateId55).status, "skipped");
+        assert.equal(hasUnclarifiedSkip(skipped55), false, `${gateId55} 跳过不应误判成未澄清`);
+        assert.deepEqual(skippedStampsOf(skipped55).map((stamp) => stamp.label), [expected55]);
+      }
+      assert.equal(skipHarnessGate(extBase55, "g-clarify", "跳过澄清", "2026-12-20T10:03:00.000Z").skipped[0].label, "未澄清");
+      const multiSkip55 = skipHarnessGate(skipHarnessGate(extBase55, "g-evidence", "暂时不看证据", "2026-12-20T10:02:00.000Z"), "g-review", "暂不写卡", "2026-12-20T10:03:00.000Z");
+      assert.deepEqual(skippedStampsOf(multiSkip55).map((stamp) => stamp.label), ["未验证", "未复盘"]);
+      ok("V12 纯协议：V11 旧扩展零破坏；证据 / 方案 / 下一步 / 四段卡 / 教别人迁移字段经规范化存读往返；跳过各关落 skipped[] 并带 未澄清 / 未验证 / 未取舍 / 未行动 / 未复盘 可读标签");
+
+      // —— 55.2 学会等级 L1 -> L4 全分支：AI 草稿绝不算 L2，未过 L3 不显示已学会 ——
+      const mNull55 = evaluateMasteryLevel(null);
+      assert.equal(mNull55.level, "L1");
+      assert.equal(mNull55.learned, false);
+      assert.ok(mNull55.missing.length > 0);
+      const mAi55 = evaluateMasteryLevel(patch55(extBase55, { reviewCard: cardAi55 }));
+      assert.equal(mAi55.level, "L1", "仅 AI 草稿四段卡绝不能到 L2");
+      assert.equal(mAi55.learned, false);
+      assert.ok(mAi55.missing.some((item) => item.includes("AI 草稿")));
+      const mAiConfirmed55 = evaluateMasteryLevel(patch55(extBase55, { reviewCard: { ...cardAi55, confirmedByHuman: true } }));
+      assert.equal(mAiConfirmed55.level, "L1", "AI 草稿即使点了确认也不算本人写齐");
+      const mPartial55 = evaluateMasteryLevel(patch55(extBase55, { reviewCard: { ...cardHuman55, boundary: "" } }));
+      assert.equal(mPartial55.level, "L1", "四段缺一段不算 L2");
+      assert.ok(mPartial55.missing.some((item) => item.includes("边界")));
+      const mNoAuthor55 = evaluateMasteryLevel(patch55(extBase55, { reviewCard: { ...cardHuman55, author: "", confirmedByHuman: false } }));
+      assert.equal(mNoAuthor55.level, "L1", "没标本人写不算 L2");
+      const mConfirmOnly55 = evaluateMasteryLevel(patch55(extBase55, { reviewCard: { ...cardHuman55, author: "", confirmedByHuman: true } }));
+      assert.equal(mConfirmOnly55.level, "L2", "明确经人手写确认可算 L2");
+      const extL2 = patch55(extBase55, { reviewCard: cardHuman55 });
+      const mHuman55 = evaluateMasteryLevel(extL2);
+      assert.equal(mHuman55.level, "L2");
+      assert.equal(mHuman55.label, "L2 学懂");
+      assert.equal(mHuman55.learned, false, "L2 未过 L3，learned 必须 false");
+      assert.equal(mHuman55.missing.length, 2);
+      const mL2TeachEmpty55 = evaluateMasteryLevel(patch55(extL2, { nextAction: { step: "跑导入", durationMinutes: 10, doneCriteria: "看到报错", completed: true }, teachBack: { done: true, summary: "" } }));
+      assert.equal(mL2TeachEmpty55.level, "L2", "教别人说明为空不算 L3");
+      const mL3TeachUndone55 = evaluateMasteryLevel(patch55(extL2, { nextAction: { step: "跑导入", durationMinutes: 10, doneCriteria: "看到报错", completed: true }, teachBack: { done: false, summary: "还没讲" } }));
+      assert.equal(mL3TeachUndone55.level, "L2", "没真的教别人不算 L3");
+      const mL3NoResult55 = evaluateMasteryLevel(patch55(extL2, { nextAction: { step: "跑导入", durationMinutes: 10, doneCriteria: "看到报错", completed: false }, teachBack: { done: true, summary: "讲给室友听" } }));
+      assert.equal(mL3NoResult55.level, "L2", "没有真实结果不算 L3");
+      const extL3 = patch55(extL2, { nextAction: { step: "跑导入", durationMinutes: 10, doneCriteria: "看到报错", completed: true }, teachBack: { done: true, summary: "讲给室友听" } });
+      const mL3 = evaluateMasteryLevel(extL3);
+      assert.equal(mL3.level, "L3");
+      assert.equal(mL3.label, "L3 学会");
+      assert.equal(mL3.learned, true);
+      assert.equal(mL3.missing.length, 1);
+      assert.ok(mL3.missing[0].includes("transferredTo"));
+      const mL3Real55 = evaluateMasteryLevel(patch55(extL2, { nextAction: { step: "跑导入", durationMinutes: 10, doneCriteria: "看到报错", realResult: "日志里是表名大小写错误" }, teachBack: { done: true, summary: "讲给室友听" } }));
+      assert.equal(mL3Real55.level, "L3", "有 realResult 也算真实结果");
+      const mL4 = evaluateMasteryLevel(patch55(extL3, { teachBack: { done: true, summary: "讲给室友听", transferredTo: "数据库课程作业" } }));
+      assert.equal(mL4.level, "L4");
+      assert.equal(mL4.label, "L4 内化");
+      assert.equal(mL4.learned, true);
+      assert.deepEqual(mL4.missing, []);
+      ok("V12 学会等级 evaluateMasteryLevel：AI 草稿 / 缺段 / 未标本人写均停在 L1 看过；本人写齐四段达 L2 学懂（learned=false）；补真实结果 + 教别人达 L3 学会（learned=true）；补 transferredTo 达 L4 内化");
+
+      // —— 55.3 关卡校验：证据（事实 / 假设分离 + 来源）、方案取舍（简单题放行）、30 分钟下一步 ——
+      const evEmpty55 = validateEvidenceGate(extBase55);
+      assert.equal(evEmpty55.ok, false);
+      assert.equal(evEmpty55.label, "未验证");
+      const evGood55 = patch55(extBase55, {
+        evidence: [
+          { id: "ev-f", kind: "fact", claim: "MySQL 默认端口 3306", source: "官方文档", origin: "human" },
+          { id: "ev-a", kind: "assumption", claim: "本机没有改默认端口", origin: "human" },
+        ],
+      });
+      const evGoodRes55 = validateEvidenceGate(evGood55);
+      assert.equal(evGoodRes55.ok, true);
+      assert.equal(evGoodRes55.factCount, 1);
+      assert.equal(evGoodRes55.assumptionCount, 1);
+      const evNoSource55 = validateEvidenceGate(patch55(extBase55, { evidence: [{ id: "ev-1", kind: "fact", claim: "端口是 3306", origin: "human" }] }));
+      assert.equal(evNoSource55.ok, false);
+      assert.ok(evNoSource55.missing.some((item) => item.includes("来源")));
+      const evAiDraft55 = validateEvidenceGate(patch55(extBase55, { evidence: [{ id: "ev-1", kind: "fact", claim: "端口是 3306", source: "AI 记忆", origin: "ai-draft" }] }));
+      assert.equal(evAiDraft55.ok, false);
+      assert.ok(evAiDraft55.missing.some((item) => item.includes("AI 草稿") && item.includes("待确认")));
+      const evAiVerified55 = validateEvidenceGate(patch55(extBase55, { evidence: [{ id: "ev-1", kind: "fact", claim: "端口是 3306", source: "官方文档", origin: "ai-draft", verified: true }] }));
+      assert.equal(evAiVerified55.ok, true, "AI 草稿经人工核实并附来源后可算事实");
+      const evUnlabeled55 = validateEvidenceGate({ ...evGood55, evidence: [{ id: "ev-x", kind: "", claim: "没标事实或假设", source: "某人" }] });
+      assert.equal(evUnlabeled55.ok, false, "未标 fact / assumption 应拦住");
+      const evAssumptionOnly55 = validateEvidenceGate(patch55(extBase55, { evidence: [{ id: "ev-1", kind: "assumption", claim: "我觉得没问题", origin: "human" }] }));
+      assert.equal(evAssumptionOnly55.ok, false, "只有假设没有事实不算证据关通过");
+
+      assert.equal(validateDecisionGate(extBase55).ok, false, "非简单问题 0 方案不能过关");
+      const decOne55 = validateDecisionGate(patch55(extBase55, { options: [options55[0]] }));
+      assert.equal(decOne55.ok, false);
+      assert.ok(decOne55.missing.some((item) => item.includes("2 个方案")));
+      const decSimple55 = validateDecisionGate(extBase55, { simple: true });
+      assert.equal(decSimple55.ok, true, "简单事实题不强制凑 2 个方案");
+      assert.equal(decSimple55.simple, true);
+      assert.equal(validateDecisionGate(patch55(extBase55, { simple: true })).ok, true, "ext.simple 为 true 同样放行");
+      const decThin55 = validateDecisionGate(patch55(extBase55, {
+        options: [
+          { id: "opt-a", title: "先查日志", cost: "10 分钟", risk: "日志缺失" },
+          { id: "opt-b", title: "直接重跑", cost: "一次导入", risk: "覆盖旧数据" },
+        ],
+      }));
+      assert.equal(decThin55.ok, false, "缺反例 / 改主意不能过关");
+      assert.ok(decThin55.missing.some((item) => item.includes("反例")));
+      assert.ok(decThin55.missing.some((item) => item.includes("什么情况下改主意")));
+      const decGood55 = validateDecisionGate(patch55(extBase55, { options: options55, selectedOptionId: "opt-a" }));
+      assert.equal(decGood55.ok, true);
+      assert.equal(decGood55.optionCount, 2);
+      const decBadSelect55 = validateDecisionGate(patch55(extBase55, { options: options55, selectedOptionId: "opt-x" }));
+      assert.equal(decBadSelect55.ok, false, "选中不存在的方案应报错");
+
+      assert.equal(validateActionGate(extBase55).ok, false);
+      const actTooLong55 = validateActionGate(patch55(extBase55, { nextAction: { step: "重构整个导入模块", durationMinutes: 45, doneCriteria: "跑通" } }));
+      assert.equal(actTooLong55.ok, false);
+      assert.ok(actTooLong55.missing.some((item) => item.includes("30 分钟")));
+      const actNoCriteria55 = validateActionGate(patch55(extBase55, { nextAction: { step: "打印报错", durationMinutes: 15, doneCriteria: "" } }));
+      assert.equal(actNoCriteria55.ok, false);
+      assert.ok(actNoCriteria55.missing.some((item) => item.includes("完成判据")));
+      const actGood55 = validateActionGate(patch55(extBase55, { nextAction: { step: "打印报错日志", durationMinutes: 30, doneCriteria: "贴出真实报错行", completed: false } }));
+      assert.equal(actGood55.ok, true, "30 分钟内可启动 + 判据齐全应通过");
+      ok("V12 关卡校验：证据关要求事实 / 假设分离、事实附来源、AI 草稿人工核实；方案关非简单题要 >= 2 方案 + 代价 / 风险 / 反例 / 什么情况下改主意、简单事实题放行；行动关要求 <= 30 分钟 + 明确完成判据");
+
+      // —— 55.4 复盘挑刺：只指缺项 + 追问，不代写四段卡正文；/api/ai 接入 ——
+      const extReview55 = patch55(extBase55, { currentStage: "s-review" });
+      const crit55 = buildReviewCritiqueResponse({ question: "帮我总结一下这张卡", ext: extReview55 });
+      assert.ok(crit55, "复盘阶段 / 写卡提问应返回挑刺回应");
+      assert.equal(crit55.critique, true);
+      assert.equal(crit55.refusesDraft, true);
+      assert.deepEqual(crit55.missingSections, ["问题", "机理", "步骤", "边界"]);
+      assert.ok(crit55.questions.length >= 1 && crit55.questions.length <= 3);
+      for (const question55 of crit55.questions) assert.ok(question55.endsWith("？"), "挑刺追问问句应以问号结尾");
+      assert.ok(crit55.text.includes("不替你写可复用卡正文"));
+      assert.ok(crit55.hint.includes("不代写可复用卡正文"));
+      assert.equal(crit55.mastery.level, "L1");
+      const critPartial55 = buildReviewCritiqueResponse({ question: "复盘", ext: extReview55, reviewCard: { problem: "导入总失败", mechanism: "表名大小写", steps: "", boundary: "", author: "human" } });
+      assert.deepEqual(critPartial55.missingSections, ["步骤", "边界"]);
+      assert.ok(critPartial55.questions[0].includes("每一步"));
+      assert.ok(critPartial55.text.includes("缺「步骤、边界」"));
+      const critAi55 = buildReviewCritiqueResponse({ question: "总结写卡", ext: extReview55, reviewCard: cardAi55 });
+      assert.equal(critAi55.mastery.level, "L1");
+      assert.ok(critAi55.text.includes("AI 草稿"));
+      assert.ok(critAi55.text.includes("不算 L2"));
+      const extWork55 = patch55(extBase55, { currentStage: "s-evidence" });
+      assert.equal(buildReviewCritiqueResponse({ question: "给我答案", ext: extWork55 }), null, "非复盘阶段普通提问不触发挑刺");
+      assert.ok(buildReviewCritiqueResponse({ question: "帮我写可复用卡", ext: extWork55 }), "提问涉及写卡时即使不在复盘阶段也触发挑刺");
+      assert.equal(buildReviewCritiqueResponse({ question: "帮我总结", ext: null }), null, "未加载扩展时复盘挑刺零影响");
+
+      const dir55 = path.join(root, "55-review");
+      await fs.mkdir(dir55, { recursive: true });
+      const rel55 = "55-review/55-复盘.canvas";
+      const abs55 = path.join(dir55, "55-复盘.canvas");
+      await fs.writeFile(abs55, JSON.stringify({ nodes: [{ id: "n55", type: "text", x: 20, y: 20, width: 320, height: 140, text: "### 为什么导入总失败？\n\n问题卡正文：先看真实报错。" }], edges: [] }, null, 2), "utf8");
+      const extServer55 = makeHarness55("deep", {
+        currentStage: "s-review",
+        gates: makeHarness55("deep").gates.map((gate) => ({ ...gate, status: gate.id === "g-clarify" ? "confirmed" : "open" })),
+        clarifyAnswers: { "g-clarify": "先跑通一次真实导入" },
+        reviewCard: { problem: "导入总失败", mechanism: "", steps: "", boundary: "", author: "ai-draft" },
+        updatedAt: "2026-12-20T10:06:00.000Z",
+      });
+      await fs.writeFile(`${abs55}.meta.json`, JSON.stringify({ version: 2, permissionMode: "confirm", nodesMeta: { n55: { role: "problem", title: "为什么导入总失败？" } }, edgesMeta: {}, extensions: { [HARNESS_KEY]: extServer55 }, updatedAt: "2026-12-20T10:06:00.000Z" }, null, 2), "utf8");
+      let inst55 = null;
+      try {
+        inst55 = await startStandaloneServer({
+          root,
+          port: 0,
+          host: "127.0.0.1",
+          logPath: path.join(root, "55-watch.jsonl"),
+          quiet: true,
+          env: { ...process.env, XH_AI_BASE_URL: "", XH_AI_MODEL: "", XH_AI_API_KEY: "" },
+        });
+        const res55 = await fetch(`${inst55.url}api/ai`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ nodeId: "n55", nodeTitle: "为什么导入总失败？", question: "帮我总结写卡", canvasPath: rel55 }),
+          signal: AbortSignal.timeout(20000),
+        });
+        assert.equal(res55.status, 200, `POST /api/ai 返回 ${res55.status}`);
+        const ai55 = await res55.json();
+        assert.equal(ai55.critique, true, "复盘阶段提问写卡应进入复盘挑刺回应");
+        assert.equal(ai55.clarifyFirst, false);
+        assert.equal(ai55.model, "local-mock");
+        assert.deepEqual(ai55.review.missingSections, ["机理", "步骤", "边界"]);
+        assert.ok(ai55.answer.includes("不替你写可复用卡正文"));
+        assert.ok(ai55.answer.includes("AI 草稿"));
+        const metaAfter55 = JSON.parse(await fs.readFile(`${abs55}.meta.json`, "utf8"));
+        const extAfter55 = metaAfter55.extensions[HARNESS_KEY];
+        assert.equal(extAfter55.reviewCard.author, "ai-draft", "AI 挑刺不得替用户改写复盘卡");
+        assert.equal(extAfter55.reviewCard.mechanism, "", "AI 不得代写四段卡正文并落盘");
+      } finally {
+        if (inst55) await inst55.close().catch(() => {});
+      }
+      ok("V12 复盘挑刺：buildReviewCritiqueResponse 只列四段缺项 + 1–3 条问号追问、refusesDraft=true、明确不代写；/api/ai 在复盘阶段 / 写卡提问时拦截代写，local-mock 返回挑刺且不改写落盘卡片");
+
+      // —— 55.5 三档模式样例：light / standard / deep 均可跑通，判定逐级抬升 ——
+      const lightRaw55 = makeHarness55("light");
+      assert.equal(validateModeChecklist(lightRaw55).ok, false, "轻量档澄清关未过不能算走完");
+      const lightClarified55 = confirmHarnessGate(lightRaw55, "g-clarify", "先跑通一次真实导入", "2026-12-20T10:10:00.000Z");
+      const lightReady55 = patch55(lightClarified55, { nextAction: { step: "先写一句问题定义", durationMinutes: "", doneCriteria: "能一句话复述" } });
+      const lightCheck55 = validateModeChecklist(lightReady55);
+      assert.equal(lightCheck55.ok, true, "轻量档只要求问题一句话 + 澄清确认 + 下一步");
+      assert.equal(lightCheck55.mode, "light");
+      assert.equal(modeRubricOf("light").fullRubric, false);
+      assert.equal(modeRubricOf("light").requiresEvidence, false);
+      assert.equal(modeRubricOf("light").requiresDecision, false);
+      assert.equal(modeRubricOf("light").requiresReviewCard, false);
+      assert.equal(modeRubricOf("light").requiresTeachBack, false);
+      assert.equal(modeRubricOf("standard").requiresTeachBack, false);
+      assert.equal(modeRubricOf("deep").requiresTeachBack, true);
+
+      let std55 = confirmHarnessGate(makeHarness55("standard"), "g-clarify", "先跑通一次真实导入", "2026-12-20T10:10:00.000Z");
+      assert.equal(validateModeChecklist(std55).ok, false, "标准档缺证据 / 取舍 / 行动 / 复盘卡不能通过");
+      std55 = patch55(std55, {
+        evidence: [
+          { id: "ev-1", kind: "fact", claim: "报错提示表名不存在", source: "运行日志", origin: "human" },
+          { id: "ev-2", kind: "assumption", claim: "本机 MySQL 区分大小写", origin: "human" },
+        ],
+        options: options55,
+        selectedOptionId: "opt-a",
+        nextAction: { step: "打印报错日志", durationMinutes: 20, doneCriteria: "贴出真实报错行", completed: true, realResult: "报错是表名大小写不一致" },
+        reviewCard: cardHuman55,
+      });
+      const stdCheck55 = validateModeChecklist(std55);
+      assert.equal(stdCheck55.ok, true, "标准档六段齐全应通过");
+      assert.equal(stdCheck55.mastery.level, "L2");
+      assert.equal(stdCheck55.mastery.learned, false, "标准档到 L2 仍未到 L3");
+      assert.equal(stdCheck55.missing.length, 0);
+
+      let deep55 = patch55(std55, { mode: "deep" });
+      assert.equal(validateModeChecklist(deep55).ok, false, "深度档只到 L2 不算走完");
+      assert.ok(validateModeChecklist(deep55).missing.some((item) => item.includes("L3")));
+      deep55 = patch55(deep55, { teachBack: { done: true, summary: "把排查过程讲给室友听" } });
+      const deepL3 = validateModeChecklist(deep55);
+      assert.equal(deepL3.ok, true, "深度档到 L3 学会应通过");
+      assert.equal(deepL3.mastery.level, "L3");
+      assert.equal(deepL3.mastery.learned, true);
+      deep55 = patch55(deep55, { teachBack: { done: true, summary: "把排查过程讲给室友听", transferredTo: "数据库课程的小组作业" } });
+      const deepL4 = validateModeChecklist(deep55);
+      assert.equal(deepL4.ok, true);
+      assert.equal(deepL4.mastery.level, "L4");
+      assert.equal(deepL4.mastery.learned, true);
+      ok("V12 三档模式：light 只查澄清 + 下一步（不强制完整 rubric）；standard 查证据 / 取舍 / 行动 / 本人四段卡到 L2；deep 追加教别人到 L3、迁移记录到 L4");
+
+      // —— 55.6 跳过项与 V12 记录同步写入 V09 harness.md ——
+      let extMd55 = makeHarness55("deep");
+      extMd55 = confirmHarnessGate(extMd55, "g-clarify", "先跑通一次真实导入", "2026-12-20T10:10:00.000Z");
+      extMd55 = skipHarnessGate(extMd55, "g-evidence", "先跳过证据补查", "2026-12-20T10:11:00.000Z");
+      extMd55 = skipHarnessGate(extMd55, "g-review", "这次先不写卡", "2026-12-20T10:12:00.000Z");
+      extMd55 = patch55(extMd55, {
+        evidence: [
+          { id: "ev-m1", kind: "fact", claim: "报错是表名大小写", source: "真实运行日志", origin: "human" },
+          { id: "ev-m2", kind: "assumption", claim: "换机器也会复现", origin: "human" },
+        ],
+        options: options55,
+        selectedOptionId: "opt-a",
+        nextAction: { step: "打印报错日志", durationMinutes: 20, doneCriteria: "贴出真实报错行", completed: true, realResult: "日志显示表名大小写不一致" },
+        reviewCard: { problem: "导入总失败", mechanism: "表名大小写不一致", steps: "先看报错再改表名", boundary: "换数据库方言要重查", author: "human", confirmedByHuman: true },
+        teachBack: { done: true, summary: "把排查过程讲给室友听", transferredTo: "数据库课程的小组作业" },
+      }, "2026-12-20T10:13:00.000Z");
+      const canvasMd55 = { nodes: [{ id: "n-md55", type: "text", x: 20, y: 20, width: 340, height: 140, text: "### 为什么导入总失败？\n\n问题卡：先看真实报错。" }], edges: [] };
+      const metaMd55 = { version: 2, permissionMode: "confirm", nodesMeta: { "n-md55": { role: "problem", title: "为什么导入总失败？" } }, edgesMeta: {}, extensions: { [HARNESS_KEY]: extMd55 }, updatedAt: "2026-12-20T10:13:00.000Z" };
+      const md55 = planMarkdownExport(canvasMd55, metaMd55, { scope: "canvas" });
+      const harnessMd55 = md55.files.find((file) => file.path === "harness.md").content;
+      for (const piece55 of [
+        "证据（事实 / 假设分离）",
+        "报错是表名大小写",
+        "来源：真实运行日志",
+        "假设",
+        "方案取舍",
+        "先查日志",
+        "代价：",
+        "风险：",
+        "反例：",
+        "什么情况下改主意",
+        "已选",
+        "下一步行动",
+        "20 分钟",
+        "完成判据",
+        "真实结果",
+        "复盘卡与学会等级",
+        "本人写",
+        "教别人 / 迁移",
+        "讲给室友听",
+        "迁移到",
+        "数据库课程的小组作业",
+        "学会等级：L4 内化",
+        "跳过印章：未验证、未复盘",
+        "未验证",
+        "未复盘",
+      ]) {
+        assert.ok(harnessMd55.includes(piece55), `harness.md 缺少 ${piece55}`);
+      }
+      const extClarifySkip55 = skipHarnessGate(makeHarness55("standard"), "g-clarify", "赶时间", "2026-12-20T10:14:00.000Z");
+      const metaClarify55 = { ...metaMd55, extensions: { [HARNESS_KEY]: extClarifySkip55 } };
+      const harnessMdClarify55 = planMarkdownExport(canvasMd55, metaClarify55, { scope: "canvas" }).files.find((file) => file.path === "harness.md").content;
+      assert.ok(harnessMdClarify55.includes("未澄清") && harnessMdClarify55.includes("跳过印章：未澄清"), "V11 未澄清跳过仍需按原样写入 harness.md");
+      assert.ok(harnessMdClarify55.includes("学会等级：L1 看过"), "未写卡时 harness.md 应如实写 L1 看过");
+      ok("V12 导出：证据（事实 / 假设 + 来源）、方案取舍（代价 / 风险 / 反例 / 改主意 / 已选）、下一步行动（时长 / 判据 / 真实结果）、四段卡与教别人迁移、学会等级与缺项、跳过印章（未验证 / 未复盘 / 未澄清）全部随 V09 planMarkdownExport 写入 harness.md");
+
+      // —— 55.7 静态红线：V12 源码与样式不越界 ——
+      const srcDir55 = path.join(HERE, "..", "src");
+      const core55 = await fs.readFile(path.join(srcDir55, "core", "harness-shell.js"), "utf8");
+      const ui55 = await fs.readFile(path.join(srcDir55, "ui", "HarnessShell.jsx"), "utf8");
+      const app55 = await fs.readFile(path.join(srcDir55, "ui", "App.jsx"), "utf8");
+      const card55 = await fs.readFile(path.join(srcDir55, "ui", "CardNode.jsx"), "utf8");
+      const export55 = await fs.readFile(path.join(srcDir55, "core", "export-bundle.js"), "utf8");
+      const standalone55 = await fs.readFile(STANDALONE, "utf8");
+      const css55 = await fs.readFile(path.join(srcDir55, "styles.css"), "utf8");
+
+      assert.equal(/\bfrom\s+["']react["']|require\(["']react/.test(core55), false, "harness-shell.js 不应依赖 React");
+      assert.equal(/\buse(State|Effect|Memo|Ref|Callback)\b/.test(core55), false, "harness-shell.js 不应含 React Hook");
+      assert.equal(/\b(document|window|HTMLElement)\./.test(core55), false, "harness-shell.js 不应依赖 DOM");
+      assert.equal(/阶段\s*[0-6０-６]|stage\s*[_-]?[0-6]\b|STEP_[0-6]/i.test(core55), false, "harness-shell.js 不得硬编码 0–6 阶段编号");
+      assert.equal(/读题|审题|破题|列式|作答|第一步.*第二阶段/.test(core55), false, "harness-shell.js 不得写死固定解题步骤名");
+      for (const word55 of ["未澄清", "未验证", "未取舍", "未行动", "未复盘", "看过", "学懂", "学会", "内化", "不替你写可复用卡正文"]) {
+        assert.ok(core55.includes(word55), `harness-shell.js 缺少 ${word55}`);
+      }
+      assert.ok(ui55.includes("本人写") && ui55.includes("什么情况下改主意") && ui55.includes("完成判据") && ui55.includes("事实") && ui55.includes("假设") && ui55.includes("来源") && ui55.includes("AI 草稿"), "HarnessShell.jsx 缺 V12 关卡字段文案");
+      assert.ok(ui55.includes("{mastery.learned ? <span className=\"harness-level-learned\">已学会</span> : null}"), "「已学会」必须只在 learned 为真时渲染");
+      assert.ok(ui55.includes("evaluateMasteryLevel") && ui55.includes("MasteryBadge") && ui55.includes("SkipStamps") && ui55.includes("ReviewCardDone"), "HarnessShell.jsx 缺 V12 等级徽标 / 跳过印章 / 四段卡落成组件");
+      assert.ok(ui55.includes("onPatch") && ui55.includes("harness-card-done"), "HarnessShell.jsx 缺 extension_write 回调或四段卡落成块");
+      assert.equal(ui55.includes("推荐方向") || ui55.includes("就按推荐"), false, "HarnessShell 不得出现伪参与按钮文案");
+      assert.equal(ui55.includes("confirmHarnessGate") || ui55.includes("skipHarnessGate"), false, "HarnessShell 不得替用户调用确认或跳过");
+      assert.ok(app55.includes("patchHarnessExtension") && app55.includes("harnessPatch"), "App.jsx 缺 V12 记录落盘入口");
+      assert.ok(app55.includes("confirmHarnessGate(ext, gateId, answerText)") && app55.includes("skipHarnessGate(ext, gateId, reason)") && app55.includes("switchHarnessMode(ext, nextMode)"), "V11 App 回调契约不应回退");
+      assert.ok(card55.includes("onPatch={(patch, note) => api.harnessPatch?.(patch, note)}"), "CardNode 需把 onPatch 接到 HarnessShell");
+      for (const piece55 of ["validateEvidenceGate", "validateDecisionGate", "validateActionGate", "evaluateMasteryLevel", "skippedStampsOf", "证据（事实 / 假设分离）", "复盘卡与学会等级", "跳过印章："]) {
+        assert.ok(export55.includes(piece55), `export-bundle.js 缺 ${piece55}`);
+      }
+      assert.ok(standalone55.includes("buildReviewCritiqueResponse({ question, reviewCard: harnessExt.reviewCard, ext: harnessExt })") && standalone55.includes("critique: true"), "standalone-server.mjs 缺复盘挑刺接入");
+
+      const v12Start55 = css55.indexOf("Issue 27 · V12");
+      const v06Start55 = css55.indexOf("Issue 21 · V06");
+      assert.ok(v12Start55 > 0 && v06Start55 > v12Start55, "styles.css 缺 V12 分节或位置应在 V06 之前");
+      const v12Css55 = css55.slice(v12Start55, v06Start55);
+      assert.ok(v12Css55.includes("animation: ff-harness-card-in var(--dur-toast) var(--ease-viscous)"), "四段卡落成需走 var(--dur-toast) 淡入");
+      assert.ok(/@keyframes ff-harness-card-in\s*\{[\s\S]*opacity: 0[\s\S]*opacity: 1/.test(v12Css55), "四段卡淡入关键帧缺 opacity 0 -> 1");
+      const v12Anim55 = [...v12Css55.matchAll(/animation\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.ok(v12Anim55.length >= 1, "V12 缺淡入动画声明");
+      for (const anim55 of v12Anim55) {
+        assert.ok(anim55.includes("var(--dur-") && anim55.includes("var(--ease-"), `V12 动画未走 V10 令牌：${anim55}`);
+      }
+      const v12Trans55 = [...v12Css55.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      for (const trans55 of v12Trans55) {
+        assert.equal(/\b(left|width)\b/.test(trans55), false, `V12 过渡不应动 left / width：${trans55}`);
+        assert.ok(trans55.includes("var(--dur-") && trans55.includes("var(--ease-"), `V12 过渡未走 V10 令牌：${trans55}`);
+      }
+      assert.equal(/\b\d+ms\b/.test(v12Css55), false, "V12 不应裸写毫秒时长");
+      const v12Reduce55 = v12Css55.slice(v12Css55.indexOf("@media (prefers-reduced-motion: reduce)"));
+      assert.ok(v12Reduce55.includes("animation: none") && v12Reduce55.includes("transition: none"), "V12 缺 prefers-reduced-motion 即时兜底");
+      assert.ok(v12Reduce55.includes(".harness-card-done"), "V12 减动效兜底漏了四段卡淡入");
+      assert.equal(/:hover/.test(v12Css55), false, "V12 悬停样式应统一并入 V11 能力媒体查询块");
+      assert.equal(/filter:\s*(?:drop-shadow|blur)\(/.test(v12Css55), false, "V12 不应使用发光滤镜");
+      assert.equal(/backdrop-filter\s*:/.test(v12Css55), false, "V12 不应新增磨砂");
+      assert.equal(/position:\s*fixed/.test(v12Css55), false, "V12 不应出现全屏浮层遮罩");
+      assert.ok(v12Css55.includes(".harness-level-badge") && v12Css55.includes(".harness-form") && v12Css55.includes(".harness-card-done"), "V12 样式缺等级徽标 / 关卡表单 / 四段卡落成块");
+      assert.ok(css55.includes(".harness-add:hover") && css55.includes(".harness-save:hover"), "V12 悬停样式应包进 V11 能力媒体查询块");
+
+      const decor55 = /(confetti|彩带|celebrate|庆祝|glow|发光)/i;
+      const banned55 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite55 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name55, src55] of [
+        ["harness-shell.js", core55],
+        ["HarnessShell.jsx", ui55],
+        ["App.jsx", app55],
+        ["CardNode.jsx", card55],
+        ["export-bundle.js", export55],
+        ["standalone-server.mjs", standalone55],
+        ["styles.css", css55],
+      ]) {
+        for (const word55 of banned55) assert.equal(src55.includes(word55), false, `${name55} 命中禁用词`);
+        assert.equal(pureWhite55.test(src55), false, `${name55} 出现纯白字面量`);
+      }
+      assert.equal(decor55.test(v12Css55), false, "V12 样式出现多余庆祝 / 发光装饰词");
+      for (const [name55, src55] of [["harness-shell.js", core55], ["HarnessShell.jsx", ui55], ["App.jsx", app55], ["CardNode.jsx", card55], ["export-bundle.js", export55], ["standalone-server.mjs", standalone55]]) {
+        assert.equal(decor55.test(src55), false, `${name55} 出现多余庆祝 / 发光装饰词`);
+      }
+      const selfSrc55 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart55 = selfSrc55.indexOf('console.log("55) V12');
+      const selfEnd55 = selfSrc55.indexOf("console.log(`\\n全部", selfStart55);
+      assert.ok(selfStart55 > 0 && selfEnd55 > selfStart55, "smoke.test.mjs 第 55 节定位失败");
+      const selfV12Src55 = selfSrc55.slice(selfStart55, selfEnd55);
+      for (const word55 of banned55) assert.equal(selfV12Src55.includes(word55), false, "smoke.test.mjs 第 55 节命中禁用词");
+      assert.equal(pureWhite55.test(selfV12Src55), false, "smoke.test.mjs 第 55 节出现纯白字面量");
+      ok("V12 静态红线：核心纯函数零 React / 零 DOM、不硬编码阶段编号；关卡卡单层原位展开；动效走 V10 令牌（var(--dur-toast) 淡入）+ prefers-reduced-motion 即时；零多余装饰、零纯白、零禁用词；V11 未澄清契约未回退");
+    }
+
+    console.log("56) V13 画布交互语法、四角外壳与视觉纪律（Issue #28）：键鼠语法表 / ShortcutHelp / Esc 逐层栈 / 四角触控 / 对比度与红线...");
+    {
+      const appDir56 = path.join(HERE, "..");
+      const read56 = (rel) => fs.readFile(path.join(appDir56, rel), "utf8");
+      const { pathToFileURL } = await import("node:url");
+      const grammar56 = await import(pathToFileURL(path.join(appDir56, "src", "core", "interaction-grammar.js")).href);
+      const {
+        ESC_LAYER_ORDER,
+        ESC_LAYER_IDS,
+        MOUSE_ACTIONS,
+        KEYBOARD_SHORTCUTS,
+        INTERACTION_GRAMMAR,
+        resolveEscLayer,
+        escLayerById,
+      } = grammar56;
+      const [grammarSrc56, helpSrc56, chromeSrc56, appSrc56, css56, capsuleSrc56, labelsSrc56, wheelSrc56] = await Promise.all([
+        read56("src/core/interaction-grammar.js"),
+        read56("src/ui/ShortcutHelp.jsx"),
+        read56("src/ui/Chrome.jsx"),
+        read56("src/ui/App.jsx"),
+        read56("src/styles.css"),
+        read56("src/ui/ContextCapsule.jsx"),
+        read56("src/ui/labels.js"),
+        read56("src/ui/ColorWheel.jsx"),
+      ]);
+
+      const rule56 = (src, selector) => {
+        const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const match = src.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+        return match ? match[1] : "";
+      };
+
+      // —— 56.1 交互语法纯数据：鼠标 / 键盘 / Esc 优先级数组与纯函数 ——
+      assert.equal(/\bimport\s/.test(grammarSrc56), false, "interaction-grammar.js 应保持零 import 依赖");
+      assert.equal(/\b(?:document|window)\./.test(grammarSrc56), false, "interaction-grammar.js 不应触碰 DOM");
+      assert.equal(/\brequire\s*\(/.test(grammarSrc56), false, "interaction-grammar.js 不应使用 require");
+      assert.equal(Object.isFrozen(ESC_LAYER_ORDER), true);
+      assert.equal(Object.isFrozen(INTERACTION_GRAMMAR), true);
+      assert.deepEqual(ESC_LAYER_IDS, ["menu", "colorWheel", "dialog", "editing", "selection"]);
+      assert.deepEqual(ESC_LAYER_ORDER.map((layer) => layer.label), [
+        "右键菜单 / 更多菜单",
+        "调色色轮",
+        "帮助 / 外观 / 导出 / 确认弹窗",
+        "原地编辑 / 文件夹内部画布",
+        "清空选中",
+      ]);
+      for (const layer of ESC_LAYER_ORDER) {
+        assert.ok(layer.keys.length >= 1 && layer.hint.length >= 8, `Esc 层 ${layer.id} 缺 keys 或说明`);
+        assert.equal(escLayerById(layer.id).id, layer.id);
+      }
+      assert.equal(escLayerById("nope"), null);
+
+      const allOn56 = {
+        ctxMenu: true, moreMenu: true, newMenu: true, colorWheel: true,
+        help: true, appearance: true, export: true, confirm: true,
+        inlineEdit: true, folderInside: true, selection: true, search: true, spotlight: true, tool: true,
+      };
+      assert.equal(resolveEscLayer(allOn56), "menu", "全层打开时 Esc 先退菜单");
+      assert.equal(resolveEscLayer({ ...allOn56, ctxMenu: false, moreMenu: false, newMenu: false }), "colorWheel", "无菜单时 Esc 退色轮");
+      assert.equal(resolveEscLayer({ ...allOn56, ctxMenu: false, moreMenu: false, newMenu: false, colorWheel: false }), "dialog", "无色轮时 Esc 退弹窗");
+      assert.equal(resolveEscLayer({ ...allOn56, ctxMenu: false, moreMenu: false, newMenu: false, colorWheel: false, help: false, appearance: false, export: false, confirm: false }), "editing", "无弹窗时 Esc 退原地编辑 / 文件夹内部");
+      assert.equal(resolveEscLayer({ inlineEdit: false, folderInside: false, selection: true }), "selection", "无前四层时 Esc 才清空选中");
+      assert.equal(resolveEscLayer({ selection: true, moreMenu: true }), "menu");
+      assert.equal(resolveEscLayer({ selection: true, newMenu: true }), "menu");
+      assert.equal(resolveEscLayer({ selection: true, colorWheel: true }), "colorWheel");
+      assert.equal(resolveEscLayer({ selection: true, help: true }), "dialog");
+      assert.equal(resolveEscLayer({ selection: true, confirm: true }), "dialog");
+      assert.equal(resolveEscLayer({ selection: true, folderInside: true }), "editing");
+      assert.equal(resolveEscLayer({ selection: true, inlineEdit: true }), "editing");
+      assert.equal(resolveEscLayer({ search: true }), "selection");
+      assert.equal(resolveEscLayer({}), null);
+      assert.equal(resolveEscLayer(null), null);
+      assert.equal(resolveEscLayer(undefined), null);
+      const probe56 = { selection: true };
+      resolveEscLayer(probe56);
+      assert.deepEqual(probe56, { selection: true }, "resolveEscLayer 不应改写入参");
+      assert.equal(Object.isFrozen(MOUSE_ACTIONS), true);
+      assert.equal(Object.isFrozen(KEYBOARD_SHORTCUTS), true);
+      assert.ok(MOUSE_ACTIONS.length >= 12, "鼠标动作表至少覆盖 12 条完整语法");
+      const mouseIds56 = new Set();
+      for (const item of MOUSE_ACTIONS) {
+        assert.ok(item.id && item.gesture && item.effect, "鼠标动作缺 id / gesture / effect");
+        assert.equal(mouseIds56.has(item.id), false, `鼠标动作 id 重复：${item.id}`);
+        mouseIds56.add(item.id);
+        assert.equal(Object.isFrozen(item), true);
+      }
+      const mouseText56 = MOUSE_ACTIONS.map((item) => `${item.gesture} ${item.effect}`).join(" ");
+      for (const token of ["左键选中", "掰卡", "内部画布", "堆叠", "原地编辑", "蓝图", "媒体预览", "右键", "点空白", "框选", "空格", "中键", "滚轮缩放"]) {
+        assert.ok(mouseText56.includes(token), `鼠标动作表缺关键词：${token}`);
+      }
+      assert.ok(KEYBOARD_SHORTCUTS.length >= 10, "键盘快捷键表至少覆盖 10 条");
+      const keyIds56 = new Set();
+      for (const item of KEYBOARD_SHORTCUTS) {
+        assert.ok(item.id && item.keys.length && item.label && item.detail, "快捷键缺 id / keys / label / detail");
+        assert.equal(keyIds56.has(item.id), false, `快捷键 id 重复：${item.id}`);
+        keyIds56.add(item.id);
+        assert.equal(Object.isFrozen(item), true);
+      }
+      const keyText56 = KEYBOARD_SHORTCUTS.map((item) => item.keys.join(" ")).join(" ");
+      for (const token of ["Esc", "Enter", "F2", "Delete", "⌘/Ctrl+D", "⌘/Ctrl+K", "⌘/Ctrl+E", "⌘/Ctrl+Z", "Shift+Z", "?"]) {
+        assert.ok(keyText56.includes(token), `键盘快捷键表缺按键：${token}`);
+      }
+      const escItem56 = KEYBOARD_SHORTCUTS.find((item) => item.id === "esc");
+      assert.ok(escItem56 && ESC_LAYER_ORDER.every((layer) => escItem56.detail.includes(layer.label)), "Esc 快捷键说明应按顺序写全五层名称");
+      ok("V13 交互语法纯数据：interaction-grammar.js 零 import / 零 DOM；鼠标动作完整覆盖左键选中 / 文件夹圆钮掰卡与本体进内部画布 / 堆叠只选中 / 双击文本原地编辑与蓝图分栏与媒体预览 / 右键菜单 / 点空白先收编辑 / 框选 / 空格与中键平移 / 滚轮缩放；键盘覆盖 Esc、Enter、F2、Delete、⌘Ctrl+D、⌘Ctrl+K、⌘Ctrl+E、⌘Ctrl+Z、Shift+Z、?；Esc 五层优先级数组与 resolveEscLayer 纯函数全分支正确");
+
+      // —— 56.2 四角外壳契约：无整条重顶栏、触控尺寸、ContextCapsule V14 保留 ——
+      const v13Start56 = css56.indexOf("Issue 28 · V13");
+      const v04Start56 = css56.indexOf("Issue 19 · V04");
+      assert.ok(v13Start56 > 0 && v04Start56 > v13Start56, "styles.css 缺 V13 分节或位置应在 V04 之前");
+      const v13Css56 = css56.slice(v13Start56, v04Start56);
+      const v14Start56 = css56.indexOf("Issue 29 · V14");
+      const v11Start56 = css56.indexOf("Issue 26 · V11");
+      assert.ok(v14Start56 > 0 && v11Start56 > v14Start56, "styles.css 缺 V14 分节或位置应在 V11 之前");
+      const v14Css56 = css56.slice(v14Start56, v11Start56);
+
+      assert.equal(chromeSrc56.includes("island-left") || chromeSrc56.includes("island-right"), false, "Chrome.jsx 不应残留旧左右浮岛");
+      assert.equal(appSrc56.includes("island-left") || appSrc56.includes("island-right"), false, "App.jsx 不应残留旧左右浮岛");
+      assert.equal(chromeSrc56.includes("top-bar") || chromeSrc56.includes("topbar"), false, "Chrome.jsx 不应出现整条重顶栏");
+      for (const piece of [
+        "export function TopLeft",
+        "export function TopRight",
+        "export function BottomLeft",
+        "export function BottomRight",
+        'className="shell-corner shell-top-left"',
+        'className="shell-corner shell-top-right"',
+        'className="shell-corner shell-bottom-left"',
+        'className="shell-corner shell-bottom-right"',
+      ]) {
+        assert.ok(chromeSrc56.includes(piece), `Chrome.jsx 缺四角外壳部件：${piece}`);
+      }
+      for (const piece of ["<TopLeft", "<TopRight", "<BottomLeft", "<BottomRight"]) {
+        assert.ok(appSrc56.includes(piece), `App.jsx 未挂载四角部件：${piece}`);
+      }
+      for (const piece of [
+        'aria-label="返回玄关"', 'aria-label="文件与目录"', 'aria-label="打开外观面板"',
+        'aria-label="导出与备份"', 'aria-label="写入权限两档"', 'aria-label="切换昼夜"',
+        'aria-label="搜索画布"', 'aria-label="更多菜单"', 'aria-label="新建"',
+        'aria-label="适应全览"', 'aria-label="撤销"', 'aria-label="重做"',
+        'aria-label="缩小"', 'aria-label="放大"', 'className="problem-tag"',
+        "问题卡", "导出与备份", "外观", "键鼠帮助", "昼夜切换", "收口", "待审提案", "PERMISSION_LABEL[mode]",
+        "onOpenAppearance", "onOpenExport",
+      ]) {
+        assert.ok(chromeSrc56.includes(piece), `Chrome.jsx 缺既有入口或文案：${piece}`);
+      }
+      assert.ok(labelsSrc56.includes("自动") && labelsSrc56.includes("需确认"), "labels.js 缺权限两档文案（自动 / 需确认）");
+      assert.ok(chromeSrc56.includes("搜索") && chromeSrc56.includes("MoreIcon") && chromeSrc56.includes("搜索胶囊"), "搜索胶囊入口缺失");
+      assert.ok(chromeSrc56.includes('role="menu"') && chromeSrc56.includes('role="menuitem"'), "更多菜单 / 新建菜单缺 menu 语义");
+
+      // 无整条重顶栏：四角是独立 fixed 簇，基础样式里 top-left 不拉满全宽。
+      const cornerRule56 = rule56(v13Css56, ".shell-corner");
+      assert.ok(cornerRule56.includes("position: fixed") && cornerRule56.includes("display: flex"), "四角外壳应为独立 fixed 簇");
+      const v13BeforeMedia56 = v13Css56.slice(0, v13Css56.indexOf("@media"));
+      const topLeftRule56 = rule56(v13BeforeMedia56, ".shell-top-left");
+      assert.ok(topLeftRule56.includes("top: 12px") && topLeftRule56.includes("left: 12px"), "左上角应贴左上角固定");
+      assert.equal(/\bright\s*:/.test(topLeftRule56), false, "基础态左上角不应左右拉满");
+      assert.equal(/\bwidth\s*:\s*100%/.test(topLeftRule56), false, "左上角不应是整条顶栏");
+      assert.equal(/\.shell-top-bar|\.top-bar\b/.test(v13Css56), false, "V13 样式不应定义整条顶栏");
+
+      // 触控目标 >= 40px，主操作 >= 44px。
+      const roundPillRule56 = (v13Css56.match(/\.shell-round,\s*\.shell-pill\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(roundPillRule56.includes("min-height: 44px;"), "圆钮与胶囊主触控高度至少 44px");
+      const roundRule56 = rule56(v13Css56, ".shell-round");
+      assert.ok(roundRule56.includes("width: 44px;") && roundRule56.includes("height: 44px;"), "圆钮应为 44×44");
+      const saveDotRule56 = rule56(v13Css56, ".shell-save-dot");
+      assert.ok(saveDotRule56.includes("min-width: 44px;") && saveDotRule56.includes("min-height: 44px;"), "保存状态按钮触控应 >= 44px");
+      const searchRule56 = rule56(v13Css56, ".shell-search");
+      assert.ok(searchRule56.includes("height: 44px;"), "搜索胶囊高度应 >= 44px");
+      const capRuleBtn56 = rule56(v13Css56, ".shell-cap-btn");
+      assert.ok(capRuleBtn56.includes("min-width: 40px;") && capRuleBtn56.includes("height: 40px;"), "缩放 / 全览 / 撤销重做按钮触控应 >= 40px");
+      const menuItemRule56 = rule56(v13Css56, ".shell-menu-item");
+      assert.ok(menuItemRule56.includes("min-height: 40px;"), "更多菜单项触控高度应 >= 40px");
+      const permItemRule56 = rule56(v13Css56, ".shell-perm-item");
+      assert.ok(permItemRule56.includes("min-width: 54px;") && permItemRule56.includes("min-height: 40px;"), "权限两档按钮触控应 >= 40px");
+      const menuPrimaryRule56 = rule56(v13Css56, ".shell-menu-primary");
+      assert.ok(menuPrimaryRule56.includes("min-height: 44px;"), "主要操作（收口）触控应 >= 44px");
+      const fabRule56 = rule56(v13Css56, ".shell-fab");
+      assert.ok(fabRule56.includes("width: 48px;") && fabRule56.includes("height: 48px;"), "新建圆形入口应为 48×48");
+      const helpCloseRule56 = rule56(v13Css56, ".shortcut-help-close");
+      assert.ok(helpCloseRule56.includes("width: 44px;") && helpCloseRule56.includes("height: 44px;"), "帮助面板关闭圆钮应 >= 44px");
+
+      // ContextCapsule：保留 V14 四项与 48 ↔ 232 展开 / 收起 / 30ms 错峰 / 零宽度过渡。
+      for (const label of ["调色", "弹出", "导出", "更多"]) {
+        assert.ok(capsuleSrc56.includes(label), `ContextCapsule.jsx 缺 V14 按钮：${label}`);
+      }
+      const capRule56 = rule56(v14Css56, ".context-capsule");
+      assert.ok(capRule56.includes("width: 232px;") && capRule56.includes("height: 48px;"), "上下文胶囊应为 232×48");
+      assert.ok(capRule56.includes("clip-path: inset(0 92px 0 92px round 24px);") && capRule56.includes("clip-path: inset(0 0 0 0 round 24px);") === false, "收起态 clip-path 应从 48px 圆钮展开");
+      assert.ok(capRule56.includes("transition: clip-path var(--dur-capsule-close) var(--ease-viscous);"), "收起应走 160ms clip-path");
+      const capLayer56 = rule56(v14Css56, ".context-capsule-layer");
+      assert.ok(capLayer56.includes("bottom: 92px;"), "底部中央上下文胶囊应保持 bottom: 92px");
+      const capOpen56 = rule56(v14Css56, '.context-capsule-layer[data-open="true"] .context-capsule');
+      assert.ok(capOpen56.includes("clip-path: inset(0 0 0 0 round 24px);"), "展开态 clip-path 应铺到 232px");
+      assert.ok(capOpen56.includes("transition: clip-path var(--dur-capsule) var(--ease-viscous);"), "展开应走 220ms clip-path");
+      const delayMatches56 = [...v14Css56.matchAll(/\.context-capsule-btn:nth-of-type\((\d)\)\s*\{\s*transition-delay:\s*([^;]+);/g)];
+      assert.equal(delayMatches56.length, 4, "上下文胶囊四枚按钮应各有错峰延迟");
+      const delayStarts56 = delayMatches56.map((match) => parseInt(match[2].trim().split(",")[0], 10));
+      assert.deepEqual(delayStarts56, [90, 120, 150, 180], "进入错峰延迟应为 90 / 120 / 150 / 180ms");
+      for (let i = 1; i < delayStarts56.length; i += 1) {
+        assert.equal(delayStarts56[i] - delayStarts56[i - 1], 30, "胶囊按钮进入错峰应每枚 30ms");
+      }
+      assert.equal(/transition\s*:[^;]*\b(?:width|left)\b/.test(v14Css56), false, "上下文胶囊不得动 width / left");
+      assert.equal(/transition-property\s*:[^;]*\b(?:width|left)\b/.test(v14Css56), false, "上下文胶囊不得声明 width / left 过渡属性");
+      assert.equal(v14Css56.includes("transition: width"), false, "上下文胶囊不得出现 width 过渡");
+      ok("V13 四角外壳契约：无整条重顶栏与旧左右浮岛；左上（返回 / 画布名 / 问题卡 / 保存点 / 文件目录）、右上（搜索胶囊 / ⋯ 更多菜单收纳导出与备份、外观、权限两档、待审、键鼠帮助、昼夜、收口）、左下（外观 / 键鼠帮助圆钮）、右下（缩放 / 适应全览 / 撤销重做胶囊 + 48px 圆形＋新建）全部就位；既有 aria-label 与问题卡文字保留，权限两档走 PERMISSION_LABEL；触控目标 >= 40px、主操作 >= 44px；ContextCapsule 保持 232×48、220ms 展开 / 160ms 收起、30ms 错峰、零宽度过渡");
+
+      // —— 56.3 ShortcutHelp 面板：? 触发、Esc 关闭、Tab 可达 ——
+      assert.ok(helpSrc56.includes('role="dialog"') && helpSrc56.includes('aria-modal="true"') && helpSrc56.includes('aria-label="键鼠帮助"'), "ShortcutHelp 缺对话框语义");
+      assert.ok(helpSrc56.includes("../core/interaction-grammar.js") && helpSrc56.includes("MOUSE_ACTIONS") && helpSrc56.includes("KEYBOARD_SHORTCUTS") && helpSrc56.includes("ESC_LAYER_ORDER"), "ShortcutHelp 应直接读取交互语法数据表");
+      assert.ok(helpSrc56.includes('event.key === "Escape"') && helpSrc56.includes("event.preventDefault()") && helpSrc56.includes("event.stopPropagation()"), "ShortcutHelp 内 Esc 应只关面板并阻止冒泡");
+      assert.ok(helpSrc56.includes('event.key !== "Tab"') && helpSrc56.includes("querySelectorAll(FOCUSABLE)") && helpSrc56.includes("last.focus()") && helpSrc56.includes("first.focus()"), "ShortcutHelp 应实现 Tab / Shift+Tab 在面板内循环");
+      assert.ok(helpSrc56.includes("closeRef.current.focus()") && helpSrc56.includes("tabIndex={-1}") && helpSrc56.includes("onKeyDown={onPanelKeyDown}"), "ShortcutHelp 打开应聚焦关闭圆钮并挂面板键盘处理");
+      assert.ok(helpSrc56.includes("onClick={close}") && helpSrc56.includes("event.stopPropagation()"), "帮助面板点遮罩应关闭、点面板内不误关");
+      assert.ok(appSrc56.includes('import { ShortcutHelp } from "./ShortcutHelp.jsx"'), "App.jsx 未引入 ShortcutHelp");
+      assert.ok(appSrc56.includes("const [helpOpen, setHelpOpen] = useState(false)"), "App.jsx 缺 helpOpen 状态");
+      assert.ok(appSrc56.includes('key === "?"') && appSrc56.includes("setHelpOpen((open) => !open)"), "App.jsx 缺 ? 键打开 / 收起帮助");
+      assert.ok(appSrc56.includes("<ShortcutHelp") && appSrc56.includes("open={helpOpen}") && appSrc56.includes("onClose={() => setHelpOpen(false)}"), "App.jsx 未接线 ShortcutHelp 开关");
+      assert.ok(appSrc56.includes("onOpenHelp") && chromeSrc56.includes('aria-haspopup="dialog"'), "左下帮助圆钮未接线或缺少可访问语义");
+      assert.ok(helpSrc56.includes("鼠标动作") && helpSrc56.includes("键盘快捷键") && helpSrc56.includes("Esc 逐层退出顺序"), "ShortcutHelp 缺三段式内容");
+      assert.ok(v13Css56.includes(".shortcut-help-panel") && v13Css56.includes(".shortcut-help-scrim") && v13Css56.includes(".shortcut-help-kbd"), "styles.css 缺帮助面板样式");
+      ok("V13 键鼠帮助面板：ShortcutHelp.jsx 从 interaction-grammar.js 读取三段内容；左下 ? 圆钮与键盘 ? 均可打开；Esc 只关面板并阻止冒泡；打开聚焦关闭圆钮，Tab / Shift+Tab 在面板内循环可达，点遮罩关闭");
+
+      // —— 56.4 Esc 逐层优先级接线校验：App onEsc 严格按五层顺序、绝不误删 ——
+      const escStart56 = appSrc56.indexOf("const onEsc = (event) => {");
+      const escEnd56 = appSrc56.indexOf("const onDragOver = (event) => {", escStart56);
+      assert.ok(escStart56 > 0 && escEnd56 > escStart56, "App.jsx 未找到 onEsc 处理函数");
+      const escBody56 = appSrc56.slice(escStart56, escEnd56);
+      assert.ok(escBody56.includes("resolveEscLayer({"), "App.jsx 的 Esc 口令应交给 resolveEscLayer 纯函数");
+      for (const flagKey of ["ctxMenu", "moreMenu", "newMenu", "colorWheel", "help", "appearance", "export", "confirm", "inlineEdit", "folderInside", "selection", "search", "spotlight", "tool"]) {
+        assert.ok(escBody56.includes(`${flagKey}:`), `App.jsx onEsc 缺层状态：${flagKey}`);
+      }
+      const layerChecks56 = ['layer === "menu"', 'layer === "colorWheel"', 'layer === "dialog"', 'layer === "editing"'];
+      const layerIdx56 = layerChecks56.map((token) => escBody56.indexOf(token));
+      for (const idx of layerIdx56) assert.ok(idx >= 0, "App.jsx onEsc 缺层分支");
+      assert.deepEqual([...layerIdx56].sort((a, b) => a - b), layerIdx56, "App.jsx onEsc 五层分支顺序必须与优先级一致");
+      for (const closer of [
+        "setMoreMenuOpen(false)", "setNewMenuOpen(false)", "setCtxMenu(null)",
+        "setColorWheelOpen(false)", "setHelpOpen(false)", "setAppearanceOpen(false)",
+        "setExportOpen(false)", "setConfirmDeleteStack(null)", "setExpandedStackId(\"\")",
+        "node.selected ? { ...node, selected: false } : node",
+      ]) {
+        assert.ok(escBody56.includes(closer), `App.jsx onEsc 缺退层动作：${closer}`);
+      }
+      assert.ok(escBody56.indexOf("layer === \"editing\"") < escBody56.indexOf("node.selected ? { ...node, selected: false } : node"), "清空选中必须在最底层");
+      assert.equal(/\b(?:deleteNode|removeNode|deleteSelected|splice)\b/.test(escBody56), false, "Esc 栈绝不能调用删除动作");
+      assert.equal(/\.filter\(/.test(escBody56), false, "Esc 栈不能以 filter 删卡片");
+      assert.ok(appSrc56.includes('addEventListener("keydown", onEsc)') && appSrc56.includes('removeEventListener("keydown", onEsc)'), "App.jsx 缺 Esc 全局监听挂载 / 卸载");
+      assert.ok(wheelSrc56.includes("event.stopImmediatePropagation()") && wheelSrc56.includes('event.key === "Escape"'), "ColorWheel 色轮 Esc 应独立拦截，不连跳下层");
+      ok("V13 Esc 严格逐层退出：App.jsx onEsc 经 resolveEscLayer 判定 右键菜单 / 更多菜单 / 新建菜单 → 调色色轮 → 帮助 / 外观 / 导出 / 确认弹窗 → 原地编辑 / 文件夹内部画布 → 清空选中；五层分支按序且每层只退自身；最后一层先退画笔 / 搜索 / 聚光灯再清选中；全程无删除动作、无误删卡片");
+
+      // —— 56.5 视觉纪律与红线：无橙色抢戏、无暗色发光白块、对比度 >= 4.5、V10 令牌、hover 媒体查询、减动效、零纯白、零禁用词 ——
+      assert.equal(/var\(--orange\)|var\(--accent|#BC5215|#DA702C|var\(--vermilion/i.test(v13Css56), false, "V13 外壳样式不应新增橙色边条 / 强调色");
+      const shadows56 = [...v13Css56.matchAll(/box-shadow\s*:\s*([^;]+);/g)].map((match) => match[1].trim());
+      assert.ok(shadows56.length >= 6, "V13 外壳应有统一中性落影");
+      for (const shadow of shadows56) assert.equal(shadow, "var(--shadow-float)", `V13 外壳只允许中性阴影：${shadow}`);
+      assert.equal(/rgba\(\s*255\s*,/.test(v13Css56), false, "V13 样式不应出现亮白叠加或发光白块");
+      assert.equal(/backdrop-filter\s*:/.test(v13Css56), false, "V13 外壳不应新增磨砂");
+      assert.equal(/filter\s*:/.test(v13Css56), false, "V13 外壳不应使用滤镜发光");
+      const darkShield56 = v13Css56.slice(v13Css56.indexOf(':root[data-theme="dark"]'));
+      assert.ok(darkShield56.includes(".shell-round") && darkShield56.includes(".shortcut-help-panel") && darkShield56.includes("box-shadow: var(--shadow-float);"), "V13 暗色外壳应只留中性阴影");
+      const islandRule56 = rule56(css56, ".island");
+      assert.equal(islandRule56.includes("backdrop-filter"), false, "旧浮岛样式应已去掉磨砂");
+      assert.ok((css56.match(/(?<!-webkit-)backdrop-filter:/g) || []).length <= 2, "全站 backdrop-filter 配额不应超过 2 处");
+
+      const colorVals56 = [...v13Css56.matchAll(/(?<![a-z-])color\s*:\s*([^;]+);/g)].map((match) => match[1].trim());
+      assert.ok(colorVals56.length >= 6, "V13 样式应有明确正文 / 按钮文字色");
+      for (const value of colorVals56) {
+        assert.ok(["var(--ink)", "var(--ink-2)", "var(--paper)"].includes(value), `V13 样式出现未自检对比度的文字色：${value}`);
+      }
+      const hexLum56 = (hex) => {
+        const h = hex.replace("#", "");
+        const channels = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+      };
+      const contrast56 = (a, b) => {
+        const la = hexLum56(a);
+        const lb = hexLum56(b);
+        const hi = Math.max(la, lb);
+        const lo = Math.min(la, lb);
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      for (const token of ["--paper: #FFFCF0;", "--paper-muted: #E6E4D9;", "--overlay: #FFFCF0;", "--ink: #100F0F;", "--ink-2: #6F6E69;", "--paper: #1C1B1A;", "--paper-muted: #282726;", "--overlay: #1C1B1A;", "--ink: #CECDC3;", "--ink-2: #878580;", "--hover: #DAD8CE;", "--hover: #343331;"]) {
+        assert.ok(css56.includes(token), `styles.css 缺对比度自检所用 Flexoki 变量：${token}`);
+      }
+      const contrastPairs56 = [
+        ["亮色 正文/纸面", "#100F0F", "#FFFCF0", "18.62"],
+        ["亮色 次级文字/纸面", "#6F6E69", "#FFFCF0", "4.97"],
+        ["亮色 正文/纸面次层", "#100F0F", "#E6E4D9", "15.00"],
+        ["亮色 正文/悬停底", "#100F0F", "#DAD8CE", "13.39"],
+        ["暗色 正文/纸面", "#CECDC3", "#1C1B1A", "10.77"],
+        ["暗色 次级文字/纸面", "#878580", "#1C1B1A", "4.67"],
+        ["暗色 正文/纸面次层", "#CECDC3", "#282726", "9.33"],
+        ["暗色 正文/悬停底", "#CECDC3", "#343331", "7.90"],
+      ];
+      for (const [label, fg, bg, expected] of contrastPairs56) {
+        const ratio = contrast56(fg, bg);
+        assert.ok(ratio >= 4.5, `${label} 对比度 ${ratio.toFixed(2)} 低于 4.5:1`);
+        assert.equal(ratio.toFixed(2), expected, `${label} 对比度锚点应为 ${expected}:1`);
+      }
+
+      const transVals56 = [...v13Css56.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.ok(transVals56.length >= 6, "V13 外壳应有动效过渡声明");
+      for (const value of transVals56) {
+        assert.equal(/\b(left|width)\b/.test(value), false, `V13 过渡不应动 left / width：${value}`);
+        assert.ok(value.includes("var(--dur-") && value.includes("var(--ease-"), `V13 过渡未走 V10 令牌：${value}`);
+      }
+      const animVals56 = [...v13Css56.matchAll(/animation\s*:\s*([^;]+);/g)].map((match) => match[1].trim()).filter((value) => value !== "none");
+      assert.ok(animVals56.length >= 2, "V13 帮助面板应有淡入动画");
+      for (const value of animVals56) assert.ok(value.includes("var(--dur-") && value.includes("var(--ease-"), `V13 动画未走 V10 令牌：${value}`);
+      assert.equal(/\b(?:340|360|420)ms\b/.test(v13Css56), false, "V13 不应裸写 340 / 360 / 420ms");
+      assert.deepEqual([...v13Css56.matchAll(/\b(\d+(?:\.\d+)?)ms\b/g)].map((match) => Number(match[1])).filter((value) => value > 300), [], "V13 不应出现超过 300ms 的裸时长");
+      assert.equal(/transition-property\s*:[^;]*\b(left|width)\b/.test(v13Css56), false, "V13 不应声明 left / width 过渡属性");
+      const hoverStack56 = [];
+      const hoverOutside56 = [];
+      for (const line of v13Css56.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed.includes(":hover") && !hoverStack56.some(Boolean)) hoverOutside56.push(trimmed);
+        for (const ch of line) {
+          if (ch === "{") hoverStack56.push(trimmed.startsWith("@media (hover: hover) and (pointer: fine)"));
+          else if (ch === "}") hoverStack56.pop();
+        }
+      }
+      assert.deepEqual(hoverOutside56, [], `V13 有 :hover 未包进能力媒体查询：${hoverOutside56[0] || ""}`);
+      assert.equal(hoverStack56.length, 0, "V13 样式块花括号不平衡");
+      assert.ok(v13Css56.includes("@media (hover: hover) and (pointer: fine)"), "V13 缺 hover 能力媒体查询");
+      const reducedStart56 = v13Css56.indexOf("@media (prefers-reduced-motion: reduce)");
+      assert.ok(reducedStart56 > 0, "V13 缺 prefers-reduced-motion 兜底");
+      const reducedBlock56 = v13Css56.slice(reducedStart56);
+      assert.ok(reducedBlock56.includes("animation: none") && reducedBlock56.includes("transition: none"), "V13 减动效应关闭动画与过渡");
+      assert.ok(reducedBlock56.includes(".shell-round") && reducedBlock56.includes(".shortcut-help-panel"), "V13 减动效兜底应覆盖外壳与帮助面板");
+
+      const banned56 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite56 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureRgbWhite56 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name, src] of [
+        ["interaction-grammar.js", grammarSrc56],
+        ["ShortcutHelp.jsx", helpSrc56],
+        ["Chrome.jsx", chromeSrc56],
+        ["App.jsx", appSrc56],
+        ["styles.css", css56],
+        ["ContextCapsule.jsx", capsuleSrc56],
+        ["labels.js", labelsSrc56],
+        ["ColorWheel.jsx", wheelSrc56],
+      ]) {
+        for (const word of banned56) assert.equal(src.includes(word), false, `${name} 命中禁用词`);
+        assert.equal(pureWhite56.test(src), false, `${name} 出现纯白字面量`);
+        assert.equal(pureRgbWhite56.test(src), false, `${name} 出现纯白 rgb 写法`);
+      }
+      const selfSrc56 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart56 = selfSrc56.indexOf('console.log("56) V13');
+      const selfEnd56 = selfSrc56.indexOf("console.log(`\\n全部", selfStart56);
+      assert.ok(selfStart56 > 0 && selfEnd56 > selfStart56, "smoke.test.mjs 第 56 节定位失败");
+      const selfV13Src56 = selfSrc56.slice(selfStart56, selfEnd56);
+      for (const word of banned56) assert.equal(selfV13Src56.includes(word), false, "smoke.test.mjs 第 56 节命中禁用词");
+      assert.equal(pureWhite56.test(selfV13Src56), false, "smoke.test.mjs 第 56 节出现纯白字面量");
+      assert.equal(pureRgbWhite56.test(selfV13Src56), false, "smoke.test.mjs 第 56 节出现纯白 rgb 写法");
+      ok("V13 视觉纪律与红线：外壳零橙色边条 / 零发光白块，只用中性 var(--shadow-float) 落影且暗色显式覆写；文字色只用已自检变量，亮色 18.62 / 4.97 / 15.00 / 13.39:1 与暗色 10.77 / 4.67 / 9.33 / 7.90:1 全部 >= 4.5:1；过渡与动画全走 V10 令牌、无 left/width 过渡、无超 300ms 裸时长；:hover 全包能力媒体查询；prefers-reduced-motion 即时；全仓零纯白字面量与纯白 rgb、零禁用词");
+    }
+
+    console.log("57) V15 原理蓝图三张样张、白名单消毒、三档语义缩放与旧 DSL 标注迁移（Issue #30）...");
+    {
+      // —— 57.1 三张内置样张：冻结、可取回、过消毒、可渲染、零纯白 / 零脚本 / 零外链 ——
+      const blueprint57 = await import("../src/core/blueprint.js");
+      const sampleList57 = blueprint57.listBlueprintSamples();
+      assert.equal(Object.isFrozen(blueprint57.BLUEPRINT_SAMPLES), true, "BLUEPRINT_SAMPLES 应为冻结数组");
+      assert.equal(Object.isFrozen(sampleList57), true, "listBlueprintSamples 应返回冻结数组");
+      assert.deepEqual([...sampleList57.map((item) => item.kind)], ["flowchart", "mindmap", "architecture"], "三张样张种类顺序不对");
+      assert.deepEqual([...sampleList57.map((item) => item.label)], ["流程图", "思维导图", "架构图"], "三张样张中文名不对");
+      assert.deepEqual([...blueprint57.BLUEPRINT_SAMPLE_KINDS], ["flowchart", "mindmap", "architecture"], "样张种类清单不对");
+      for (const sample57 of sampleList57) {
+        assert.equal(Object.isFrozen(sample57), true, `样张 ${sample57.kind} 应被冻结`);
+        assert.strictEqual(blueprint57.getBlueprintSample(sample57.kind), sample57, `getBlueprintSample(${sample57.kind}) 应取回原样张`);
+        assert.strictEqual(blueprint57.getBlueprintSample(`  ${sample57.kind.toUpperCase()}  `), sample57, "种类归一应去空白并忽略大小写");
+        assert.ok(String(sample57.title || "").length > 2 && String(sample57.summary || "").length > 2, `样张 ${sample57.kind} 缺标题或摘要`);
+        assert.ok(String(sample57.markup || "").startsWith("<svg"), `样张 ${sample57.kind} 应为完整 svg 源码`);
+        const plan57 = blueprint57.planBlueprintPreview(sample57.markup);
+        assert.equal(plan57.ok, true, `样张 ${sample57.kind} 应通过 V07 预览检查：${plan57.error}`);
+        assert.equal(plan57.error, "");
+        const clean57 = blueprint57.sanitizeBlueprintSvg(sample57.markup);
+        assert.equal(clean57, plan57.svg, `样张 ${sample57.kind} 卡面消毒与预览消毒应一致`);
+        for (const token57 of ["<svg", "</svg>", "<title>", "<desc>", "<defs>", "<marker", "<path", "<rect", "<text", "stroke-width", "marker-end=\"url(#"]) {
+          assert.ok(clean57.includes(token57), `样张 ${sample57.kind} 消毒后缺 ${token57}`);
+        }
+        assert.ok(clean57.includes('stroke="#BC5215"') || clean57.includes('fill="#BC5215"'), `样张 ${sample57.kind} 缺单点暖橙 #BC5215`);
+        assert.ok(clean57.includes("bp-accent"), `样张 ${sample57.kind} 暖橙点应带 bp-accent 类供主题变量接管`);
+        assert.equal(clean57.includes("var(--paper)"), false, `样张 ${sample57.kind} 不应铺纸色底块`);
+        assert.equal(new RegExp(`fill\\s*=\\s*["'](?:#f{3}|#f{6}|white)["']`, "i").test(clean57), false, `样张 ${sample57.kind} 出现纯白铺底`);
+        assert.equal(new RegExp("fill\\s*=\\s*[\"']" + "#" + "F".repeat(6) + "[\"']", "i").test(clean57), false, `样张 ${sample57.kind} 出现纯白字面量`);
+        assert.equal(/<\s*(?:script|iframe|foreignobject|object|embed)\b/i.test(clean57), false, `样张 ${sample57.kind} 出现危险标签`);
+        assert.equal(/\son[a-z]+\s*=/i.test(clean57), false, `样张 ${sample57.kind} 出现事件属性`);
+        assert.equal(/\b(?:xlink:)?href\s*=/i.test(clean57), false, `样张 ${sample57.kind} 不应带 href 外链`);
+        assert.equal(/javascript:/i.test(clean57), false, `样张 ${sample57.kind} 出现脚本协议`);
+        const urls57 = clean57.match(/https?:\/\/[^\s"'<>]+/gi) || [];
+        assert.equal(urls57.every((url) => url === "http://www.w3.org/2000/svg"), true, `样张 ${sample57.kind} 只允许 SVG 命名空间地址：${urls57.join(", ")}`);
+        assert.ok(blueprint57.blueprintTitleOf(sample57.markup) === sample57.title, `样张 ${sample57.kind} 的 <title> 应等于样张标题`);
+      }
+      assert.equal(new Set(sampleList57.map((item) => item.markup)).size, 3, "三张样张不应重样");
+      assert.equal(blueprint57.getBlueprintSample("unknown"), null, "未知样张种类应返回 null");
+      assert.equal(blueprint57.getBlueprintSample(""), null, "空种类应返回 null");
+      const sheetSrc57 = await fs.readFile(path.join(HERE, "..", "src", "ui", "SheetModal.jsx"), "utf8");
+      assert.ok(sheetSrc57.includes("getBlueprintSample") && sheetSrc57.includes("listBlueprintSamples"), "SheetModal 未接样张纯函数");
+      assert.ok(sheetSrc57.includes("applyBlueprintSample") && sheetSrc57.includes("advanceBlueprintPreview(prev, next)") && sheetSrc57.includes("onSaveText(node.id, next)"), "SheetModal 切换样张未走安全预览 + 保存（内含 pushHistory 撤销）");
+      assert.ok(sheetSrc57.includes("sheet-blueprint-samples") && sheetSrc57.includes("aria-label=\"一键切换内置蓝图样张\""), "SheetModal 缺样张一键切换条");
+      const appSrc57 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+      assert.ok(appSrc57.includes("onSaveText={saveSheetText}"), "App 未把保存回调接到 SheetModal");
+      const saveSheetBody57 = (appSrc57.match(/function saveSheetText\(nodeId, text\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(saveSheetBody57.includes("updateText(nodeId, text)"), "saveSheetText 应复用 updateText");
+      const updateTextBody57 = (appSrc57.match(/function updateText\(nodeId, text\) \{[\s\S]*?\n  \}/) || [""])[0];
+      assert.ok(updateTextBody57.includes("pushHistory()"), "updateText 应压入撤销栈，样张切换一步可撤销");
+      ok("V15 三张蓝图样张：BLUEPRINT_SAMPLES 冻结、flowchart / mindmap / architecture 均可取回、过 V07 预览与消毒器、零纯白 / 零脚本 / 零外链、单点暖橙与 marker 箭头完整保留；SheetModal 一键切换走 advanceBlueprintPreview + onSaveText（updateText → pushHistory 可撤销）");
+
+      // —— 57.2 SVG 白名单消毒强化：危险标签 / 事件属性 / 脚本协议 / 外链全部拦截或清理，合法图形完整保留 ——
+      const legalSvg57 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" role="img" aria-label="合法图"><title>合法图</title><desc>说明文字</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="currentColor"/></marker></defs><g class="bp-accent"><path d="M10 10L40 10" stroke="#BC5215" stroke-width="1.5" stroke-linecap="round" marker-end="url(#ar)"/><rect x="6" y="20" width="30" height="18" rx="4" fill="none" stroke="currentColor"/><circle cx="60" cy="30" r="8" fill="none"/><ellipse cx="80" cy="30" rx="10" ry="6" fill="none"/><line x1="10" y1="50" x2="50" y2="50" stroke="currentColor"/><polyline points="10,60 20,70 30,60" fill="none"/><polygon points="60,50 70,70 50,70" fill="none"/><text x="10" y="78" font-size="12" text-anchor="start" fill="currentColor">说明<tspan>补充</tspan></text></g></svg>';
+      const legalClean57 = sanitizeBlueprintSvg(legalSvg57);
+      for (const tag57 of ["svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "defs", "marker", "title", "desc"]) {
+        assert.ok(new RegExp(`<${tag57}[\\s>]`).test(legalClean57), `合法标签 <${tag57}> 应完整保留`);
+      }
+      for (const attr57 of ['class="bp-accent"', 'viewBox="0 0 120 80"', 'stroke="#BC5215"', 'stroke-width="1.5"', 'stroke-linecap="round"', 'marker-end="url(#ar)"', 'rx="4"', 'points="10,60 20,70 30,60"', 'text-anchor="start"', 'font-size="12"', 'refX="8"', 'orient="auto"']) {
+        assert.ok(legalClean57.includes(attr57), `合法属性 ${attr57} 应完整保留`);
+      }
+      assert.ok(legalClean57.includes("<desc>说明文字</desc>") && legalClean57.includes("<tspan>补充</tspan>"), "desc 与 tspan 文本应保留");
+      const dirtySvg57 = '<svg viewBox="0 0 100 100" onload="x()"><script>alert(1)</script><foreignObject><div>外框</div></foreignObject><iframe src="https://evil.example/x"></iframe><object data="https://evil.example/o"></object><embed src="https://evil.example/e"/><a href="https://evil.example/a"><rect x="1" y="1" width="8" height="8" fill="none"/></a><rect x="2" y="2" width="6" height="6" onerror="alert(2)" onclick="alert(3)" fill="none" stroke="currentColor"/><path d="M0 0L9 9" href="javascript:alert(4)" xlink:href="https://evil.example/p" fill="none"/><path d="M0 9L9 0" fill="url(https://evil.example/g)" stroke="url(//evil.example/s)"/><rect x="3" y="3" width="4" height="4" fill="currentColor" marker-end="url(#ok)"/></svg>';
+      const dirtyClean57 = sanitizeBlueprintSvg(dirtySvg57);
+      assert.ok(dirtyClean57.includes("<svg") && dirtyClean57.includes("</svg>"), "清理危险内容后仍应保留合法骨架");
+      for (const bad57 of [/<script/i, /<foreignObject/i, /<iframe/i, /<object/i, /<embed/i, /\son[a-z]+\s*=/i, /javascript:/i, /evil\.example/i, /https?:\/\/(?!www\.w3\.org)/i, /url\(\s*(?:https?:|\/\/)/i]) {
+        assert.equal(bad57.test(dirtyClean57), false, `消毒后残留危险模式：${bad57}`);
+      }
+      assert.ok(dirtyClean57.includes('fill="none"') && dirtyClean57.includes('marker-end="url(#ok)"') && dirtyClean57.includes('stroke="currentColor"'), "消毒不应误伤合法描边与内部 marker 引用");
+      for (const [badLabel57, badSvg57, expect57] of [
+        ["iframe", '<svg viewBox="0 0 10 10"><iframe src="https://evil.example"></iframe></svg>', "iframe"],
+        ["foreignObject", '<svg viewBox="0 0 10 10"><foreignObject><div>x</div></foreignObject></svg>', "foreignObject"],
+        ["object", '<svg viewBox="0 0 10 10"><object data="x"></object></svg>', "object"],
+        ["embed", '<svg viewBox="0 0 10 10"><embed src="x"/></svg>', "embed"],
+        ["javascript", '<svg viewBox="0 0 10 10"><rect width="4" height="4" href="javascript:alert(1)"/></svg>', "javascript"],
+        ["外链 href", '<svg viewBox="0 0 10 10"><rect width="4" height="4" href="https://evil.example/x"/></svg>', "外部 http(s)"],
+        ["外链 url()", '<svg viewBox="0 0 10 10"><rect width="4" height="4" fill="url(https://evil.example/x)"/></svg>', "外部 http(s)"],
+      ]) {
+        const reject57 = blueprint57.planBlueprintPreview(badSvg57);
+        assert.equal(reject57.ok, false, `${badLabel57} 应被预览检查拒绝`);
+        assert.ok(reject57.error.includes(expect57), `${badLabel57} 的报错应点名原因：${reject57.error}`);
+      }
+      ok("V15 SVG 白名单消毒强化：合法图形标签（含 desc）与几何 / 描边 / marker 属性完整保留；script、foreignObject、iframe、object、embed、onerror / onclick 事件属性、javascript: 与外部 http(s) href / url() 全部清理或拒绝");
+
+      // —— 57.3 三档语义缩放：统一阈值、BlueprintNode 中景摘要、PillEdge 同档简化 / 退淡、140ms 淡切与减动效即时 ——
+      const model57 = await import("../src/ui/canvas-model.js");
+      assert.deepEqual({ ...model57.ZOOM_TIER_THRESHOLDS }, { near: 0.8, mid: 0.55 }, "三档阈值常量应为 near 0.8 / mid 0.55");
+      assert.equal(model57.zoomTierOf(1), "near", "1 倍应为近景");
+      assert.equal(model57.zoomTierOf(0.8), "near", "0.8 边界归近景");
+      assert.equal(model57.zoomTierOf(0.7999), "mid", "0.8 以下应为中景");
+      assert.equal(model57.zoomTierOf(0.55), "mid", "0.55 边界归中景");
+      assert.equal(model57.zoomTierOf(0.5499), "far", "0.55 以下应为远景");
+      assert.equal(model57.zoomTierOf(0.2), "far", "0.2 倍应为远景");
+      assert.equal(model57.zoomTierOf(Number.NaN), "near", "非法缩放应回落到默认近景");
+      const bpNodeSrc57 = await fs.readFile(path.join(HERE, "..", "src", "ui", "BlueprintNode.jsx"), "utf8");
+      const pillEdgeSrc57 = await fs.readFile(path.join(HERE, "..", "src", "ui", "PillEdge.jsx"), "utf8");
+      const css57All = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const css15Start57 = css57All.indexOf("Issue 30 · V15");
+      assert.ok(css15Start57 > 0, "styles.css 缺 V15 样式段");
+      const css15 = css57All.slice(css15Start57);
+      assert.ok(bpNodeSrc57.includes("blueprint-mid-title") && bpNodeSrc57.includes("blueprint-far-title") && bpNodeSrc57.includes("blueprint-graphic"), "BlueprintNode 缺中景 / 远景标题或矢量层");
+      assert.ok(pillEdgeSrc57.includes("useStore") && pillEdgeSrc57.includes("zoomTierOf") && pillEdgeSrc57.includes("data-zoom-tier={zoomTier}") && pillEdgeSrc57.includes("edge-pill-text"), "PillEdge 未按同一套缩放阈值接线");
+      assert.ok(/\.zoom-mid \.blueprint-node \.blueprint-graphic svg text\s*\{\s*opacity:\s*0;?\s*\}/.test(css15), "中景应淡出图内小字");
+      assert.ok(/\.zoom-mid \.blueprint-node \.blueprint-graphic svg \.bp-detail\s*\{\s*opacity:\s*0\.16;?\s*\}/.test(css15), "中景应压暗装饰细节");
+      assert.ok(/\.zoom-mid \.blueprint-mid-title\s*\{\s*opacity:\s*1;?\s*\}/.test(css15), "中景应亮出摘要标题");
+      assert.ok(/\.zoom-far \.blueprint-node \.blueprint-graphic\s*\{[^}]*opacity:\s*0[^}]*\}/.test(css15), "远景应淡出矢量层");
+      assert.ok(/\.zoom-far \.blueprint-far-title\s*\{\s*opacity:\s*1;?\s*\}/.test(css15), "远景应亮出抗缩放标题");
+      assert.ok(/\.blueprint-far-title\s*\{[^}]*top:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/.test(css15), "远景标题应在卡面居中");
+      assert.ok(css15.includes("font-size: clamp(11px, calc(11.5px / var(--scale, 1)), 22px)"), "中景摘要标题应按 scale 反比稳住可读字号");
+      assert.ok(/\.edge-pill\[data-zoom-tier="mid"\]\s*\{[^}]*box-shadow:\s*none[^}]*opacity:\s*0\.86/.test(css15), "中景连线胶囊应去投影并略退淡");
+      assert.ok(/\.edge-pill\[data-zoom-tier="mid"\] \.edge-pill-text\s*\{\s*max-width:\s*6em;?\s*\}/.test(css15), "中景连线胶囊文字应截短简化");
+      assert.ok(/\.edge-pill\[data-zoom-tier="far"\]\s*\{[^}]*opacity:\s*0[^}]*pointer-events:\s*none/.test(css15), "远景连线胶囊应淡出并让出点击");
+      assert.ok(/\.edge-line\[data-zoom-tier="mid"\]\s*\{\s*opacity:\s*0\.86;?\s*\}/.test(css15) && /\.edge-line\[data-zoom-tier="far"\]\s*\{\s*opacity:\s*0\.5;?\s*\}/.test(css15), "连线本体应随档位略退淡");
+      assert.ok(css57All.includes("--dur-blend: 140ms;"), "V10 的 --dur-blend 令牌应保持 140ms");
+      const blendTransitions57 = css15.match(/transition\s*:[^;]*var\(--dur-blend\)[^;]*;/g) || [];
+      assert.ok(blendTransitions57.length >= 6, `V15 蓝图与连线过渡应统一引用 var(--dur-blend)，实际 ${blendTransitions57.length} 处`);
+      assert.equal(blendTransitions57.every((decl) => decl.includes("var(--ease-viscous)")), true, "V15 过渡缓动应统一引用 var(--ease-viscous)");
+      assert.equal(/transition\s*:[^;]*\b(?:left|width)\b/.test(css15), false, "V15 不得出现 left/width 几何过渡");
+      assert.equal(/\b(?:340|360|420)ms\b/.test(css15), false, "V15 不得裸写超预算时长");
+      assert.equal(/\b\d+(?:\.\d+)?ms\b/.test(css15), false, "V15 时长应全部走 V10 令牌");
+      const reduce15 = (css15.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/) || [""])[0];
+      assert.ok(reduce15.includes("animation: none") && reduce15.includes("transition: none"), "V15 减动效下应即时切换");
+      for (const sel57 of [".blueprint-graphic", ".blueprint-mid-title", ".blueprint-far-title", ".edge-pill", ".edge-line", ".sheet-blueprint-sample"]) {
+        assert.ok(reduce15.includes(sel57), `V15 减动效兜底缺 ${sel57}`);
+      }
+      const hoverBlock57 = (css15.match(/@media \(hover: hover\) and \(pointer: fine\)\s*\{[\s\S]*?\n\}/) || [""])[0];
+      assert.ok(hoverBlock57.includes(".sheet-blueprint-sample:hover"), "样张按钮悬停应包进 hover 能力媒体查询");
+      assert.equal(/:hover/.test(css15.replace(hoverBlock57, "")), false, "V15 的 :hover 不得散落在能力媒体查询之外");
+      // 暗色主题：蓝图透明底、零发光白块，盖板走暗纸与细描边。
+      assert.ok(/:root\[data-theme="dark"\] \.blueprint-node\s*\{[^}]*background:\s*transparent[^}]*box-shadow:\s*none/s.test(css15), "暗色下蓝图卡应透明底且无投影发光");
+      const darkTitle57 = (css15.match(/:root\[data-theme="dark"\] \.blueprint-mid-title,[\s\S]*?\n\}/) || [""])[0];
+      assert.ok(darkTitle57.includes("background: var(--paper-muted)") && darkTitle57.includes("box-shadow: none") && darkTitle57.includes("color: var(--ink)"), "暗色下中 / 远景标题应用暗纸且无发光");
+      assert.equal(new RegExp("#(?:f{3}|f{6})(?![0-9a-f])", "i").test(css15), false, "V15 样式不得出现纯白色值");
+      ok("V15 三档语义缩放：统一阈值 near >= 0.8 / mid >= 0.55 / far < 0.55；中景淡出图内小字与装饰并亮出摘要标题，远景只留反比放大标题；PillEdge 与连线本体同档截短 / 退淡；全部过渡引用 var(--dur-blend) 140ms + var(--ease-viscous) 交叉淡切，减动效即时；暗色透明底零发光白块");
+
+      // —— 57.4 旧 DSL 标注迁移：无损并入 annotations[]、移除旧键、两次往返零重复零丢失 ——
+      const store57 = await import("../src/core/canvas-store.js");
+      const canvas57 = { nodes: [{ id: "n57", type: "text", text: "旧标注画布" }], edges: [] };
+      const legacyMeta57 = {
+        version: 1,
+        permissionMode: "confirm",
+        nodesMeta: { n57: { role: "claim" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [
+          { id: "ann-keep", color: "#BC5215", width: 2, opacity: 1, tool: "pen", points: [[10, 10], [20, 20]] },
+        ],
+        dslAnnotations: [
+          { id: "ann-dsl", stroke: "#115577", strokeWidth: 3, strokeOpacity: 0.7, path: "M 0 0 L 12 8 L 24 4" },
+          { strokes: [{ path: [[1, 1], [3, 3]] }, { points: [{ x: 5, y: 5 }, { x: 7, y: 7 }], color: "#BC5215", width: 4 }], color: "#333333", strokeWidth: 2 },
+        ],
+        annotationsDsl: { id: "ann-map", pts: [[30, 30], [40, 42]], tool: "highlighter", stackId: "nope" },
+        legacyAnnotations: [{ id: "ann-keep", points: [[50, 50], [60, 60]] }],
+      };
+      const legacyRaw57 = JSON.stringify(legacyMeta57);
+      const migrated57 = store57.migrateLegacyDslAnnotations(legacyMeta57);
+      assert.equal(JSON.stringify(legacyMeta57), legacyRaw57, "迁移纯函数不得改写入参");
+      assert.equal("dslAnnotations" in migrated57, false, "迁移后应移除 dslAnnotations 旧键");
+      assert.equal("annotationsDsl" in migrated57, false, "迁移后应移除 annotationsDsl 旧键");
+      assert.equal("legacyAnnotations" in migrated57, false, "迁移后应移除 legacyAnnotations 旧键");
+      assert.equal(migrated57.annotations.length, 6, "迁移后应保留 1 条标准 + 2 条 dsl（一条 strokes 拆成两条）+ 1 条对象映射 + 1 条重名 = 6 条");
+      const map57 = new Map(migrated57.annotations.map((ann) => [ann.id, ann]));
+      assert.deepEqual(map57.get("ann-keep").points, [[10, 10], [20, 20]], "标准标注应原样保留");
+      assert.deepEqual(map57.get("ann-keep-m2").points, [[50, 50], [60, 60]], "与标准标注撞 id 的旧条目应改名避让而不覆盖");
+      assert.deepEqual(map57.get("ann-dsl").points, [[0, 0], [12, 8], [24, 4]], "SVG path 字符串应无损换算成点阵");
+      assert.equal(map57.get("ann-dsl").color, "#115577", "旧 stroke 应映射到 color");
+      assert.equal(map57.get("ann-dsl").width, 3, "旧 strokeWidth 应映射到 width");
+      assert.equal(map57.get("ann-dsl").opacity, 0.7, "旧 strokeOpacity 应映射到 opacity");
+      assert.deepEqual(map57.get("legacy-ann-2").points, [[1, 1], [3, 3]], "strokes 第一条应展开成独立标注");
+      assert.equal(map57.get("legacy-ann-2").color, "#333333", "strokes 子笔画应继承外层颜色");
+      assert.equal(map57.get("legacy-ann-2").width, 2, "strokes 子笔画应继承外层粗细");
+      assert.deepEqual(map57.get("legacy-ann-2-2").points, [[5, 5], [7, 7]], "strokes 第二条 {x, y} 点阵应展开");
+      assert.equal(map57.get("legacy-ann-2-2").width, 4, "子笔画自带 width 不应被外层覆盖");
+      assert.deepEqual(map57.get("ann-map").points, [[30, 30], [40, 42]], "pts 点阵应无损迁入");
+      assert.equal(map57.get("ann-map").tool, "highlighter", "highlighter 工具类型应保留");
+
+      const reconciled57 = reconcileMeta(canvas57, legacyMeta57);
+      assert.equal("dslAnnotations" in reconciled57, false, "reconcileMeta 后不应留下 dslAnnotations");
+      assert.equal("annotationsDsl" in reconciled57, false, "reconcileMeta 后不应留下 annotationsDsl");
+      assert.equal("legacyAnnotations" in reconciled57, false, "reconcileMeta 后不应留下 legacyAnnotations");
+      assert.equal(reconciled57.annotations.length, 6, "reconcileMeta 应迁入全部 6 条旧标注");
+      assert.equal(reconciled57.annotations.some((ann) => ann.id === "ann-map" && !("stackId" in ann)), true, "指向不存在文件夹的 stackId 应按原规则清掉");
+      assert.equal(reconciled57.annotations.some((ann) => ann.id === "ann-dsl" && ann.stackId === undefined), true);
+      const roundTrip57 = reconcileMeta(canvas57, JSON.parse(JSON.stringify(reconciled57)));
+      assert.deepEqual(roundTrip57.annotations, reconciled57.annotations, "第二次 reconcileMeta 往返应零重复、零丢失");
+      assert.equal(new Set(roundTrip57.annotations.map((ann) => ann.id)).size, roundTrip57.annotations.length, "迁移后标注 id 不应重复");
+      const migratedAgain57 = store57.migrateLegacyDslAnnotations(JSON.parse(JSON.stringify(reconciled57)));
+      assert.deepEqual(migratedAgain57.annotations, reconciled57.annotations, "migrateLegacyDslAnnotations 重复调用应幂等");
+      // 顶层旧形状 { strokes } 与 extensions 命名空间里的旧键也应迁走，标准字段不受影响。
+      const shapeMeta57 = {
+        ...canvas57,
+        annotations: [],
+        strokes: [{ path: "M0 0L6 6" }],
+        extensions: { "old-dsl": { dslAnnotations: [{ points: [[1, 1], [2, 2]] }], keep: true } },
+      };
+      const shapeMigrated57 = store57.migrateLegacyDslAnnotations(shapeMeta57);
+      assert.equal("strokes" in shapeMigrated57, false, "顶层旧 strokes 字段应移除");
+      assert.equal(shapeMigrated57.annotations.length, 2, "顶层 strokes 与扩展里的 dslAnnotations 都应迁入");
+      assert.equal("dslAnnotations" in shapeMigrated57.extensions["old-dsl"], false, "扩展命名空间里的旧键也应移除");
+      assert.equal(shapeMigrated57.extensions["old-dsl"].keep, true, "扩展里的其他字段应原样保留");
+      ok("V15 旧 DSL 标注迁移：dslAnnotations / annotationsDsl / legacyAnnotations 与 { strokes } / { path } / { pts } 旧字段无损并入 annotations[]（颜色 / 粗细 / 透明度 / 工具 / stackId 全保留，撞 id 自动改名）；旧键全部移除；reconcileMeta 两次往返零重复、零丢失且幂等");
+
+      // —— 57.5 V09 导出 .svg 自动消毒：危险残留不回退原文，三张样张导出保持干净 ——
+      const evilBp57 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60" onload="alert(1)"><script>alert(2)</script><foreignObject><div>x</div></foreignObject><rect x="4" y="4" width="40" height="24" fill="none" stroke="currentColor"/><text x="8" y="20" fill="currentColor">导出蓝图</text><image href="https://evil.example/x.png"/></svg>';
+      const exportMeta57 = {
+        version: 2,
+        permissionMode: "confirm",
+        nodesMeta: { "bp-57": { role: "material", display: "frameless-media" } },
+        edgesMeta: {},
+        proposals: [],
+        pendingOps: [],
+        annotations: [],
+      };
+      const exportCanvas57 = { nodes: [{ id: "bp-57", type: "text", text: evilBp57, x: 0, y: 0, width: 320, height: 200 }], edges: [] };
+      const mdPlan57 = planMarkdownExport(exportCanvas57, exportMeta57, { scope: "canvas", canvasName: "V15-导出.canvas" });
+      const svgFile57 = mdPlan57.files.find((file) => file.path.startsWith("blueprints/") && file.path.endsWith(".svg"));
+      assert.ok(svgFile57, "V09 导出应产出 blueprints/*.svg");
+      assert.equal(/<script|<foreignObject|<image|<iframe/i.test(svgFile57.content), false, "导出的 .svg 应已消毒危险标签");
+      assert.equal(/\son[a-z]+\s*=/i.test(svgFile57.content), false, "导出的 .svg 不应带事件属性");
+      assert.equal(/https?:\/\/(?!www\.w3\.org)/i.test(svgFile57.content), false, "导出的 .svg 不应带外链");
+      assert.ok(svgFile57.content.includes("<rect") && svgFile57.content.includes("导出蓝图") && svgFile57.content.includes("xmlns="), "导出的 .svg 应保留合法矢量与命名空间");
+      const brokenBp57 = '<svg viewBox="0 0 10 10"><script>alert(1)</script><iframe src="https://evil.example"></iframe></svg>';
+      const brokenMeta57 = { ...exportMeta57, nodesMeta: { "bp-bad-57": { role: "material", display: "frameless-media" } } };
+      const brokenCanvas57 = { nodes: [{ id: "bp-bad-57", type: "text", text: brokenBp57, x: 0, y: 0, width: 200, height: 120 }], edges: [] };
+      const badPlan57 = planMarkdownExport(brokenCanvas57, brokenMeta57, { scope: "canvas", canvasName: "V15-坏图.canvas" });
+      const badSvgFile57 = badPlan57.files.find((file) => file.path.startsWith("blueprints/") && file.path.endsWith(".svg"));
+      assert.ok(badSvgFile57, "消毒后为空的坏图也应输出安全占位 .svg");
+      assert.equal(/<script|<iframe|alert\(|evil\.example|https?:\/\/(?!www\.w3\.org)/i.test(badSvgFile57.content), false, "坏图占位不得回退未消毒原文");
+      assert.ok(badSvgFile57.content.includes("<svg") && badSvgFile57.content.includes("xmlns=") && badSvgFile57.content.includes("viewBox="), "安全占位应是带 xmlns 的空 svg");
+      for (const sample57 of sampleList57) {
+        const id57 = `bp-${sample57.kind}-57`;
+        const metaOne57 = { ...exportMeta57, nodesMeta: { [id57]: { role: "material", display: "frameless-media", title: sample57.title } } };
+        const canvasOne57 = { nodes: [{ id: id57, type: "text", text: sample57.markup, x: 0, y: 0, width: 360, height: 240 }], edges: [] };
+        const planOne57 = planMarkdownExport(canvasOne57, metaOne57, { scope: "canvas", canvasName: `V15-${sample57.kind}.canvas` });
+        const fileOne57 = planOne57.files.find((file) => file.path.startsWith("blueprints/") && file.path.endsWith(".svg"));
+        assert.ok(fileOne57, `${sample57.kind} 导出缺 .svg`);
+        assert.equal(fileOne57.content, `${sample57.markup}\n`, `${sample57.kind} 导出应保持消毒后的完整样张`);
+        assert.equal(new RegExp("#(?:f{3}|f{6})(?![0-9a-f])", "i").test(fileOne57.content), false, `${sample57.kind} 导出不得含纯白色值`);
+      }
+      ok("V15 导出 .svg：V09 planMarkdownExport 产出的蓝图 .svg 自动过白名单消毒（script / foreignObject / image / 事件属性 / 外链清零），坏图输出带 xmlns 的安全空图而非未消毒原文，三张样张导出原文与消毒结果一致且零纯白");
+
+      // —— 57.6 红线自查：本轮改动的纯模块与界面文件零禁用词、零纯白；V15 样式不破坏 V10 令牌纪律 ——
+      const banned57 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhite57 = /#(?:f{3}|f{6})(?![0-9a-f])/i;
+      const changed57 = [
+        ["blueprint.js", await fs.readFile(path.join(HERE, "..", "src", "core", "blueprint.js"), "utf8")],
+        ["canvas-store.js", await fs.readFile(path.join(HERE, "..", "src", "core", "canvas-store.js"), "utf8")],
+        ["canvas-model.js", await fs.readFile(path.join(HERE, "..", "src", "ui", "canvas-model.js"), "utf8")],
+        ["BlueprintNode.jsx", bpNodeSrc57],
+        ["PillEdge.jsx", pillEdgeSrc57],
+        ["SheetModal.jsx", sheetSrc57],
+        ["export-bundle.js", await fs.readFile(path.join(HERE, "..", "src", "core", "export-bundle.js"), "utf8")],
+      ];
+      for (const [name57, source57] of changed57) {
+        for (const word57 of banned57) assert.equal(source57.includes(word57), false, `${name57} 命中禁用词`);
+        assert.equal(pureWhite57.test(source57), false, `${name57} 出现纯白色值`);
+      }
+      assert.equal(pureWhite57.test(css15), false, "styles.css V15 段出现纯白色值");
+      for (const word57 of banned57) assert.equal(css15.includes(word57), false, "styles.css V15 段命中禁用词");
+      const selfSrc57 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart57 = selfSrc57.indexOf('console.log("57) V15');
+      const selfEnd57 = selfSrc57.indexOf("console.log(`\\n全部", selfStart57);
+      assert.ok(selfStart57 > 0 && selfEnd57 > selfStart57, "smoke.test.mjs 第 57 节定位失败");
+      const selfV1557 = selfSrc57.slice(selfStart57, selfEnd57);
+      for (const word57 of banned57) assert.equal(selfV1557.includes(word57), false, "smoke.test.mjs 第 57 节命中禁用词");
+      assert.equal(pureWhite57.test(selfV1557), false, "smoke.test.mjs 第 57 节出现纯白字面量");
+      ok("V15 红线自查：blueprint.js / canvas-store.js / canvas-model.js / BlueprintNode.jsx / PillEdge.jsx / SheetModal.jsx / export-bundle.js / styles.css V15 段零禁用词、零纯白；过渡全走 V10 令牌且无 left/width、:hover 全包能力媒体查询、prefers-reduced-motion 即时");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

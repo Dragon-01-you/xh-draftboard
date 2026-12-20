@@ -118,10 +118,79 @@ export const DEFAULT_THEME_CONFIG = Object.freeze({
   dark: DARK_TOKENS,
 });
 
+/** 外观面板可覆写的 token 白名单：界面只能改这些固定键，绝不拼接任意 CSS。 */
+export const APPEARANCE_FIELDS = Object.freeze([
+  Object.freeze({ key: "--stage", label: "画布底色", kind: "color", hint: "画布最外层的纸面底色" }),
+  Object.freeze({ key: "--paper", label: "卡片纸面", kind: "color", hint: "卡片与右侧栏的底纸" }),
+  Object.freeze({ key: "--overlay", label: "浮层纸面", kind: "color", hint: "菜单、浮岛与输入面底色" }),
+  Object.freeze({ key: "--ink", label: "正文墨色", kind: "color", hint: "主要文字颜色" }),
+  Object.freeze({ key: "--ink-2", label: "次要墨色", kind: "color", hint: "说明文字颜色" }),
+  Object.freeze({ key: "--hairline", label: "细线", kind: "color", hint: "分隔线与描边颜色" }),
+  Object.freeze({ key: "--accent", label: "强调色", kind: "color", hint: "单点强调色（默认 Flexoki 橙）" }),
+  Object.freeze({ key: "--font-ui", label: "界面字体", kind: "font", hint: "CSS font-family 字体栈" }),
+  Object.freeze({ key: "--font-mono", label: "等宽字体", kind: "font", hint: "源码与代码的字体栈" }),
+]);
+
 const VAR_KEY_RE = /^--[a-z0-9-]+$/i;
 const BAD_VALUE_RE = /[;{}<>\n\r]/;
+const INJECTION_VALUE_RE = /url\s*\(|expression\s*\(|javascript:|@import/i;
+const COLOR_VALUE_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|rgba|hsl|hsla|oklch|oklab|color-mix)\([^;{}<>]+\)|[a-z]{3,24})$/i;
 const MAX_VALUE_LENGTH = 240;
 const THEME_NAMES = ["light", "dark"];
+
+/**
+ * 纯白判定：全站禁用纯白（三连 / 六连 f 的十六进制、white、rgb 三通道 255）。
+ * 覆写值即使语法合法，也会在这里被拒，避免刺眼白块或破坏昼夜对比。
+ */
+export function isPureWhiteThemeValue(value) {
+  const text = String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!text) return false;
+  const hex = text.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
+  if (hex) {
+    const body = hex[1];
+    const six = body.length <= 4
+      ? body.slice(0, 3).split("").map((ch) => ch + ch).join("")
+      : body.slice(0, 6);
+    return six === "ffffff";
+  }
+  if (text === "white") return true;
+  const rgb = text.match(/^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*[0-9.]+%?)?\s*\)$/);
+  if (!rgb) return false;
+  const white = (raw) => (String(raw).endsWith("%") ? Number.parseFloat(raw) >= 100 : Number.parseFloat(raw) >= 255);
+  return white(rgb[1]) && white(rgb[2]) && white(rgb[3]);
+}
+
+/**
+ * 单条主题覆写校验：供外观面板即时提示与测试共用。
+ * 只认 --token 键、短文本值；拒绝注入片段与纯白。
+ */
+export function validateThemeOverrideValue(key, value, kind = "") {
+  if (typeof key !== "string" || !VAR_KEY_RE.test(key)) {
+    return { ok: false, value: "", reason: "只能改 -- 开头的主题变量名。" };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, value: "", reason: "主题值必须是文本。" };
+  }
+  const text = value.trim();
+  if (!text) {
+    return { ok: false, value: "", reason: "值不能为空；想回到默认请点「恢复默认」。" };
+  }
+  if (text.length > MAX_VALUE_LENGTH) {
+    return { ok: false, value: "", reason: "太长了：主题值请控制在 240 个字符以内。" };
+  }
+  if (BAD_VALUE_RE.test(text) || INJECTION_VALUE_RE.test(text)) {
+    return { ok: false, value: "", reason: "值里不能带分号、花括号、标签或 url() / expression() 等可注入内容。" };
+  }
+  if (isPureWhiteThemeValue(text)) {
+    return { ok: false, value: "", reason: "全站禁用纯白：请换一个暖纸白或浅灰（默认 #FFFCF0 可以直接用）。" };
+  }
+  const field = APPEARANCE_FIELDS.find((item) => item.key === key);
+  const fieldKind = kind || (field && field.kind) || "";
+  if (fieldKind === "color" && !COLOR_VALUE_RE.test(text)) {
+    return { ok: false, value: "", reason: "颜色只收 #十六进制、rgb()/rgba()/hsl() 或 CSS 颜色名。" };
+  }
+  return { ok: true, value: text, reason: "" };
+}
 
 function storageOf() {
   try {
@@ -137,6 +206,8 @@ function cleanValue(value) {
   const text = value.trim();
   if (!text || text.length > MAX_VALUE_LENGTH) return null;
   if (BAD_VALUE_RE.test(text)) return null;
+  if (INJECTION_VALUE_RE.test(text)) return null;
+  if (isPureWhiteThemeValue(text)) return null;
   return text;
 }
 

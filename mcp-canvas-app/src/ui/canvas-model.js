@@ -5,6 +5,7 @@
 
 import { cleanStandardCanvas, createEmptyMeta, isStackEntry, migrateRole } from "../core/canvas-store.js";
 import { isBlueprintNode } from "../core/blueprint.js";
+import { computeFolderCollapsedSize } from "../core/folder-spatial.js";
 
 export const SIDES = ["top", "right", "bottom", "left"];
 
@@ -60,12 +61,15 @@ export function cardFlagOf(role, frontierStatus) {
 /**
  * 三档语义缩放：近景读全貌，中景只留标题加一句摘要，远景只朗读标题。
  * 0.8 与 0.55 两个边界都归上一档，滚轮停在边界上不来回抖。
+ * 卡片、原理蓝图与连线胶囊共用这一套阈值，V15 起把边界显式导出给测试与连线组件。
  */
+export const ZOOM_TIER_THRESHOLDS = Object.freeze({ near: 0.8, mid: 0.55 });
+
 export function zoomTierOf(zoom) {
   const raw = Number(zoom);
   const safe = Number.isFinite(raw) ? raw : 1;
-  if (safe >= 0.8) return "near";
-  if (safe >= 0.55) return "mid";
+  if (safe >= ZOOM_TIER_THRESHOLDS.near) return "near";
+  if (safe >= ZOOM_TIER_THRESHOLDS.mid) return "mid";
   return "far";
 }
 
@@ -303,8 +307,10 @@ export function toFlowNodes(canvas, meta) {
   }
   // 前置卡标题表：受阻卡要当场说清「在等哪几张」，不在卡片里再翻一遍画布。
   const titleById = new Map();
+  const nodeById = new Map();
   for (const node of canvas.nodes || []) {
     titleById.set(node.id, nodeTitleOf({ data: node }, nodesMeta[node.id]));
+    nodeById.set(node.id, node);
   }
 
   // 文件夹收纳共识：收起态成员收进代表卡，代表自己不被收；摊开态反过来，代表退场、成员回到台面。
@@ -320,6 +326,21 @@ export function toFlowNodes(canvas, meta) {
       fanLayout: entry.fanLayout === "list" ? "list" : "grid",
     });
   }
+  const IMAGE_FILE_RE = /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i;
+  const peekOfMember = (id) => {
+    const member = nodeById.get(id);
+    const entry = nodesMeta[id] || {};
+    const file = String(member?.file || "");
+    const kind = member?.type === "file"
+      ? (IMAGE_FILE_RE.test(file) ? "image" : "file")
+      : (member?.type === "group" ? "group" : "text");
+    return {
+      id,
+      title: titleById.get(id) || (file ? file.split("/").pop() : "") || "未命名",
+      file,
+      kind,
+    };
+  };
 
   const mapped = (canvas.nodes || []).map((node) => {
     const entry = nodesMeta[node.id] || {};
@@ -334,19 +355,33 @@ export function toFlowNodes(canvas, meta) {
     const color = String(node.color || "");
     if (isStackEntry({ nodesMeta }, node.id)) {
       const stack = stacks.find((item) => item.id === node.id);
+      const memberIds = stack ? stack.memberIds : [];
+      const size = computeFolderCollapsedSize(memberIds.length);
       return {
         ...common,
+        style: { ...common.style, width: size.width, height: size.height },
         type: "stack",
         draggable: true,
         selectable: true,
         data: {
           stackTitle: stack ? stack.title : "未命名文件夹",
-          memberIds: stack ? stack.memberIds : [],
-          memberTitles: (stack ? stack.memberIds : []).map((id) => titleById.get(id)).filter(Boolean),
+          memberIds,
+          memberTitles: memberIds.map((id) => titleById.get(id)).filter(Boolean),
+          memberPeek: memberIds.slice(0, 3).map(peekOfMember),
+          memberCount: memberIds.length,
+          sizeTier: size.tier,
+          peekCount: size.peekCount,
+          peekOverflow: size.peekOverflow,
+          adaptiveWidth: size.width,
+          adaptiveHeight: size.height,
+          nativeWidth: node.width,
+          nativeHeight: node.height,
+          memberShelfPos: entry.memberShelfPos && typeof entry.memberShelfPos === "object" ? entry.memberShelfPos : {},
           collapsed: stack ? stack.collapsed : true,
           fanLayout: stack ? stack.fanLayout : "grid",
           locked: entry.locked === true,
           color,
+          folderIcon: String(entry.folderIcon || ""),
         },
       };
     }
@@ -367,12 +402,15 @@ export function toFlowNodes(canvas, meta) {
         type: "media",
         data: {
           file: String(node.file || ""),
+          title: String(entry.title || ""),
+          caption: String(entry.caption || ""),
           role: roleOf(entry),
           display: displayOf(entry),
-          caption: String(node.file || "").split("/").pop(),
           locked: entry.locked === true,
           proposal,
           color,
+          reservedWidth: Number(entry.mediaWidth) > 0 ? Number(entry.mediaWidth) : Number(node.width) || 320,
+          reservedHeight: Number(entry.mediaHeight) > 0 ? Number(entry.mediaHeight) : Number(node.height) || 200,
         },
       };
     }
@@ -650,7 +688,16 @@ export function toCanvas(nodes, edges) {
       official.push({ ...base, type: "text", text: String(node.data?.text || "") });
     } else if (node.type === "stack") {
       // 叠代表卡在盘上只是一枚书签：正文写叠标题，成员表与姿态全在 .meta.json。
-      official.push({ ...base, type: "text", text: String(node.data?.stackTitle || "未命名文件夹") });
+      // V08 自适应尺寸只改视图锚点，写回 .canvas 时仍保留代表卡原始宽高。
+      const nativeWidth = Number(node.data?.nativeWidth);
+      const nativeHeight = Number(node.data?.nativeHeight);
+      official.push({
+        ...base,
+        width: Number.isFinite(nativeWidth) && nativeWidth > 0 ? Math.round(nativeWidth) : base.width,
+        height: Number.isFinite(nativeHeight) && nativeHeight > 0 ? Math.round(nativeHeight) : base.height,
+        type: "text",
+        text: String(node.data?.stackTitle || "未命名文件夹"),
+      });
     } else {
       official.push({ ...base, type: "text", text: String(node.data?.text || "") });
     }

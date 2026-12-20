@@ -23,6 +23,7 @@ const TOKEN_TOOLS = new Set([
   "app_open_vault_file",
   "apply_layout_ops",
   "extension_write",
+  "app_restore_backup",
 ]);
 
 /** 读宿主注入的一次性凭证（只有从宿主资源加载时才存在）。 */
@@ -197,6 +198,12 @@ export function createBridge() {
       if (Number.isFinite(Number(opts.maxChars))) args.maxChars = Math.max(200, Math.floor(Number(opts.maxChars)));
       return callTool("app_read_vault_asset", args);
     },
+    /** V08：只读 MCP 工具 describe_asset，返回文件名 / 尺寸 / 日期 / 7 色参考色板。 */
+    async describeAsset(file, canvasPath) {
+      const args = { file };
+      if (canvasPath) args.canvasPath = canvasPath;
+      return callTool("describe_asset", args);
+    },
     async reloadLatest(canvasPath) {
       return callTool("app_reload_latest_canvas", { canvasPath });
     },
@@ -247,6 +254,47 @@ export function createBridge() {
     /** 用系统默认程序打开工作区内单个文件：PDF 与代码全文的兜底通道。 */
     async openVaultFile(filePath) {
       return callTool("app_open_vault_file", { filePath });
+    },
+    /** V09：Markdown 包预览 / 下载（scope: canvas / folder / selection；preview: true 只看文件树）。 */
+    async exportMarkdown(payload) {
+      return callTool("app_export_markdown", payload || {});
+    },
+    /** V09：结构化备份预览 / 下载（含完整 meta、真实资产字节与校验清单）。 */
+    async exportBackup(payload) {
+      return callTool("app_export_backup", payload || {});
+    },
+    /** V09：校验并恢复结构化备份（默认落盘为新画布；overwrite 需 expectedMtimeMs 保护）。 */
+    async restoreBackup(payload) {
+      return callTool("app_restore_backup", payload || {});
+    },
+    /** V09：二进制文件下载（ZIP）：优先宿主 downloadFile 的 blob 资源，失败退回浏览器原生下载。 */
+    async downloadBytes(name, base64, mimeType = "application/zip") {
+      const raw = String(base64 || "");
+      if (bridge.app && typeof bridge.app.downloadFile === "function") {
+        try {
+          const contents = [{
+            type: "resource",
+            resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType, blob: raw },
+          }];
+          const res = await bridge.app.downloadFile({ contents });
+          if (!(res && res.isError)) return true;
+        } catch (err) {
+          // 宿主不支持 blob 资源：退回浏览器原生下载。
+        }
+      }
+      const binary = atob(raw);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const blob = new Blob([bytes], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      return true;
     },
     /** 手写收口：三栏由本人填写，服务端只负责落盘与回写元数据。 */
     async saveKnowledgeCard(payload) {

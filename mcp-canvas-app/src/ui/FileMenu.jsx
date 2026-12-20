@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 /** 文件与目录小面板：新建 / 切换 / 导出 / 打开本地文件夹。 */
-export function FileMenu({ canvases, currentPath, onCreate, onSwitch, onExport, onOpenFolder, onClose, live }) {
+export function FileMenu({ canvases, currentPath, onCreate, onSwitch, onExport, onOpenExport, onOpenFolder, onClose, live }) {
   const [name, setName] = useState("");
 
   const submit = () => {
@@ -53,6 +53,7 @@ export function FileMenu({ canvases, currentPath, onCreate, onSwitch, onExport, 
 
       <div className="panel-actions">
         <button type="button" className="text-btn" onClick={onExport} disabled={!live}>导出 .canvas</button>
+        <button type="button" className="text-btn" onClick={onOpenExport} disabled={!live}>导出与备份（Markdown / 备份）</button>
         <button type="button" className="text-btn" onClick={onOpenFolder} disabled={!live}>打开本地文件夹</button>
       </div>
       {!live ? <p className="empty-note" style={{ marginTop: 8 }}>独立预览：文件操作要等接上宿主。</p> : null}

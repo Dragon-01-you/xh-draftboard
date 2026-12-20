@@ -84,7 +84,7 @@
 ### 三步上手
 
 ```bash
-# 1. 安装依赖，跑通全部 142 组冒烟断言
+# 1. 安装依赖，跑通全部 177 组冒烟断言
 cd mcp-canvas-app
 npm ci
 npm test
@@ -95,7 +95,7 @@ npm run standalone
 # 2B. 或作为本地 MCP 服务接入 AI 宿主（画布唯一写者）
 node server.mjs --root ../test-vault
 
-# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1107.9 KiB / gzip 315.6 KiB，零外链）
+# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1260.5 KiB / gzip 355.6 KiB，零外链）
 npm run build
 ```
 
@@ -171,9 +171,9 @@ flowchart LR
 | `standalone-server.mjs` | 本地 HTTP 桥接与资产直传，复用 `server.mjs` 单写者 |
 | React 18 + `@xyflow/react` | 无限画布、节点、连线、语义缩放与多选 |
 | `SailingTocEngine`（零第三方依赖） | 原生物理弹簧 + SVG 航线与帆船交互导览 |
-| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1107.9 KiB / gzip 315.6 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
+| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1260.5 KiB / gzip 355.6 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
 | JSON Canvas 1.0 | 画布文件格式，Obsidian 原生兼容 |
-| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，142 组断言全程在临时目录运行 |
+| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，177 组断言全程在临时目录运行 |
 
 ## 对比同类项目
 
@@ -242,13 +242,13 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 - [x] 统一拖拽文件夹、分组一键收成文件夹、指针拖出、自由画笔图层与穿透 `Ctrl+F` 搜索
 - [x] 全站 Flexoki 亮 / 暗双模配色（`theme-config.js`）+ 4 文件 `SailingToc` 交互导览 + 中英双语界面
 - [x] 原理蓝图远景清晰标题 + 暗夜白底语义化替换 + `Shift` 多选与锁定防误删
-- [x] CI：Node 20 / 22 矩阵 + 142 组冒烟断言
+- [x] CI：Node 20 / 22 矩阵 + 177 组冒烟断言
 - [ ] V2：跨文件子白板导航与更丰富的主题字体自定义面板
 - [ ] 一键安装的分发方式（npm / 预编译发布包）
 
 ## 参与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（142 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（177 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
 
 ## 已知限制
 
