@@ -50,6 +50,9 @@ const BODY_LIMIT = 32 * 1024 * 1024;
 const UI_STATE_LIMIT = 1024 * 1024;
 const MCP_PATH = "/mcp";
 const UI_STATE_PATH = "/api/ui-state";
+const UI_SESSION_COOKIE = "xh_session";
+const UI_SESSION_HINT = "仅限画布界面会话访问；外部进程请改走 /mcp 提案通道";
+const LOOPBACK_ORIGIN_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -222,6 +225,68 @@ function isLoopback(req) {
 }
 
 /**
+ * 同源校验：浏览器跨源请求会带 Origin 头，必须是与当前服务同端口的本机回环源；
+ * 没有 Origin 头的非浏览器本机客户端（如自检脚本）放行给后续凭证校验。
+ */
+function isSameOrigin(req) {
+  const raw = req && req.headers ? req.headers.origin : undefined;
+  if (raw === undefined || raw === null || raw === "") return true;
+  let parsed = null;
+  try {
+    parsed = new URL(String(raw));
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") return false;
+  if (!LOOPBACK_ORIGIN_HOSTS.has(String(parsed.hostname || "").toLowerCase())) return false;
+  const originPort = parsed.port || "80";
+  const localPort = String((req.socket && req.socket.localPort) || "");
+  return Boolean(localPort) && originPort === localPort;
+}
+
+/** 读取 Cookie 头里的单个键；不存在或解析失败返回空串。 */
+function cookieOf(req, name) {
+  const raw = String((req.headers && req.headers.cookie) || "");
+  if (!raw) return "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() !== name) continue;
+    let value = part.slice(idx + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      // 保持原值，交给定长比较判否。
+    }
+    return value;
+  }
+  return "";
+}
+
+/** 界面会话 401：文案清楚，绝不回显任何令牌值。 */
+function uiUnauthorized(res, present) {
+  json(res, 401, {
+    error: present
+      ? `界面会话凭证无效，${UI_SESSION_HINT}`
+      : `缺少界面会话凭证，${UI_SESSION_HINT}`,
+  });
+}
+
+/** 跨源 403：源不是本机同端口回环地址时统一拒绝。 */
+function crossOriginForbidden(res) {
+  json(res, 403, { error: "跨源请求被拒绝：只接受本机同源访问" });
+}
+
+/** 真实路径比较前抹平平台差异：Windows 去掉长路径前缀并忽略大小写。 */
+function normalizePathForCompare(input) {
+  let text = String(input || "");
+  if (process.platform === "win32") text = text.replace(/^\\\\\?\\/, "");
+  const resolved = path.resolve(text);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
  * 启动独立模式本地服务。
  * 返回 { url, port, host, vaultRoot, toolCount, close }。
  * options: { root, port, host, logPath, args, quiet, env }
@@ -260,6 +325,8 @@ export async function startStandaloneServer(options = {}) {
   // 宿主凭证由 server.mjs 注入在 HTML 里：这里读出来，独立模式的直接接口调用也能带上。
   const tokenMatch = appHtml.match(/window\.__XH_APP_TOKEN__\s*=\s*"([^"]+)"/);
   const appToken = tokenMatch ? tokenMatch[1] : "";
+  // 界面会话 Cookie 用独立随机密钥，不把 appToken 直接塞进 Cookie；每次启动重新生成。
+  const uiSessionSecret = randomBytes(32).toString("hex");
 
   // 回环 MCP 令牌：优先读 XH_MCP_TOKEN，缺省每次启动随机生成 24 字节。
   const mcpToken = String(env.XH_MCP_TOKEN || "").trim() || randomBytes(24).toString("hex");
@@ -576,6 +643,10 @@ export async function startStandaloneServer(options = {}) {
       json(res, 403, { error: "只允许本机回环访问 MCP 端点" });
       return;
     }
+    if (!isSameOrigin(req)) {
+      crossOriginForbidden(res);
+      return;
+    }
     if (!tokenEquals(bearerTokenOf(req), mcpToken)) {
       res.setHeader("WWW-Authenticate", 'Bearer realm="xh-draftboard"');
       json(res, 401, { error: "未授权" });
@@ -631,15 +702,33 @@ export async function startStandaloneServer(options = {}) {
       json(res, 400, { error: "路径编码不合法" });
       return;
     }
+    if (rel.includes("\0")) {
+      json(res, 400, { error: "路径不合法" });
+      return;
+    }
     const target = path.resolve(vaultRoot, rel);
     if (target !== vaultRoot && !target.startsWith(vaultRoot + path.sep)) {
       json(res, 403, { error: "越界访问被拒绝" });
       return;
     }
+    // 真实路径二次核对：符号链接 / 联结点必须仍落在真实工作区目录内，越界一律 403。
+    let targetReal = "";
     try {
-      const data = await fs.readFile(target);
+      const rootReal = await fs.realpath(vaultRoot);
+      targetReal = await fs.realpath(target);
+      const relReal = path.relative(normalizePathForCompare(rootReal), normalizePathForCompare(targetReal));
+      if (!relReal || relReal.startsWith("..") || path.isAbsolute(relReal)) {
+        json(res, 403, { error: "越界访问被拒绝" });
+        return;
+      }
+    } catch {
+      json(res, 404, { error: `工作区里没有 ${rel}` });
+      return;
+    }
+    try {
+      const data = await fs.readFile(targetReal);
       res.writeHead(200, {
-        "content-type": MIME[path.extname(target).toLowerCase()] || "application/octet-stream",
+        "content-type": MIME[path.extname(targetReal).toLowerCase()] || "application/octet-stream",
         "content-length": data.length,
         "cache-control": "no-store",
       });
@@ -690,22 +779,41 @@ export async function startStandaloneServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
+    // 跨源请求统一先拒：浏览器带 Origin 时必须是本机同端口同源，否则 403。
+    if (!isSameOrigin(req)) {
+      crossOriginForbidden(res);
+      return;
+    }
+
     if (url.pathname === MCP_PATH) {
       await handleMcpRequest(req, res);
       return;
     }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问画布界面" });
+        return;
+      }
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "content-length": Buffer.byteLength(html),
         "cache-control": "no-store",
+        "set-cookie": `${UI_SESSION_COOKIE}=${uiSessionSecret}; HttpOnly; SameSite=Strict; Path=/`,
       });
       res.end(html);
       return;
     }
 
     if (req.method === "GET" && url.pathname === "/api/health") {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问健康检查" });
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
       json(res, 200, {
         ok: true,
         vault: path.basename(vaultRoot),
@@ -720,12 +828,37 @@ export async function startStandaloneServer(options = {}) {
         json(res, 403, { error: "只允许本机关闭" });
         return;
       }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
+      const givenToken = String(req.headers["x-xh-app-token"] || "").trim();
+      if (!tokenEquals(givenToken, appToken)) {
+        uiUnauthorized(res, Boolean(givenToken));
+        return;
+      }
       json(res, 200, { ok: true });
       setTimeout(() => { close().finally(() => process.exit(0)); }, 20);
       return;
     }
 
     if (req.method === "GET" && url.pathname.startsWith("/vault/")) {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问工作区文件" });
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
+      const givenToken = String(req.headers["x-xh-app-token"] || "").trim();
+      const sessionCookie = cookieOf(req, UI_SESSION_COOKIE);
+      const headerOk = tokenEquals(givenToken, appToken);
+      const cookieOk = tokenEquals(sessionCookie, uiSessionSecret);
+      if (!headerOk && !cookieOk) {
+        uiUnauthorized(res, Boolean(givenToken || sessionCookie));
+        return;
+      }
       await serveVaultFile(res, url.pathname);
       return;
     }
@@ -735,10 +868,14 @@ export async function startStandaloneServer(options = {}) {
         json(res, 403, { error: "只允许本机回环访问视图状态接口" });
         return;
       }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
       if (req.method === "GET") {
         const givenToken = String(req.headers["x-xh-app-token"] || url.searchParams.get("appToken") || "").trim();
         if (!tokenEquals(givenToken, appToken)) {
-          json(res, 401, { error: "未授权" });
+          uiUnauthorized(res, Boolean(givenToken));
           return;
         }
         const key = uiStateKey(url.searchParams.get("canvasPath") || "");
@@ -760,7 +897,7 @@ export async function startStandaloneServer(options = {}) {
           const body = await readBody(req, UI_STATE_LIMIT);
           const givenToken = String(req.headers["x-xh-app-token"] || (body && body.appToken) || "").trim();
           if (!tokenEquals(givenToken, appToken)) {
-            json(res, 401, { error: "未授权" });
+            uiUnauthorized(res, Boolean(givenToken));
             return;
           }
           const key = uiStateKey(body && body.canvasPath);
@@ -791,6 +928,15 @@ export async function startStandaloneServer(options = {}) {
         json(res, 403, { error: "只允许本机回环访问工具桥" });
         return;
       }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
+      const headerToken = String(req.headers["x-xh-app-token"] || "").trim();
+      if (!tokenEquals(headerToken, appToken)) {
+        uiUnauthorized(res, Boolean(headerToken));
+        return;
+      }
       try {
         const body = await readBody(req, BODY_LIMIT);
         const name = String(body.name || "");
@@ -798,9 +944,17 @@ export async function startStandaloneServer(options = {}) {
           json(res, 404, { error: `未知工具 ${name}` });
           return;
         }
-        const args = { ...(body.arguments || {}) };
-        // 本地桥就是这台机器的宿主：缺少凭证时替界面补上，服务端照常校验。
-        if (appToken && !args.appToken) args.appToken = appToken;
+        const rawArgs = body && body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
+          ? body.arguments
+          : {};
+        const args = { ...rawArgs };
+        // 请求体自带 appToken 时必须与本次界面会话一致；不一致直接 401，绝不回显任何令牌。
+        if (Object.prototype.hasOwnProperty.call(args, "appToken") && !tokenEquals(args.appToken, appToken)) {
+          json(res, 401, { error: `界面会话凭证无效，${UI_SESSION_HINT}` });
+          return;
+        }
+        // 只有通过回环 + 同源 + 界面会话凭证校验后，才替真实界面把宿主凭证带给唯一写盘进程。
+        if (!args.appToken) args.appToken = appToken;
         attachLiveViewport(args, name);
         let result = await client.callTool({ name, arguments: args });
         if (name === "canvas_state" && result && !result.isError) result = mergeUiStateOverlay(result);
@@ -820,6 +974,19 @@ export async function startStandaloneServer(options = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/ai") {
+      if (!isLoopback(req)) {
+        json(res, 403, { error: "只允许本机回环访问问 AI 接口" });
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        crossOriginForbidden(res);
+        return;
+      }
+      const headerToken = String(req.headers["x-xh-app-token"] || "").trim();
+      if (!tokenEquals(headerToken, appToken)) {
+        uiUnauthorized(res, Boolean(headerToken));
+        return;
+      }
       try {
         json(res, 200, await answerFor(await readBody(req, BODY_LIMIT)));
       } catch (err) {
