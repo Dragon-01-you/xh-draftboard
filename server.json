@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Dragon-01-you/xh-draftboard",
+  "title": "XH-思维稿桌 · xh-draftboard",
+  "description": "Local-first AI thinking canvas (JSON Canvas 1.0, Obsidian-compatible) with permissioned MCP tools, resources, and prompts.",
+  "repository": {
+    "url": "https://github.com/Dragon-01-you/xh-draftboard",
+    "source": "github",
+    "subfolder": "mcp-canvas-app"
+  },
+  "version": "1.2.0",
+  "remotes": [],
+  "environmentVariables": [
+    {
+      "name": "XH_VAULT_ROOT",
+      "description": "Optional default directory containing .canvas files",
+      "isRequired": false
+    }
+  ]
+}

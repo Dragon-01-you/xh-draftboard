@@ -38,6 +38,10 @@
   },
   "type": "module",
   "private": true,
+  "bin": {
+    "xh-draftboard": "./server.mjs",
+    "xh-draftboard-web": "./standalone-server.mjs"
+  },
   "scripts": {
     "build": "node build.mjs",
     "test": "node test/smoke.test.mjs",

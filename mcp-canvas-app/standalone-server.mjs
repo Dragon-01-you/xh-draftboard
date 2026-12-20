@@ -24,7 +24,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ListToolsRequestSchema,
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ReadResourceRequestSchema,
+  ListPromptsRequestSchema,
+  GetPromptRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import {
   HARNESS_KEY,
   buildClarifyFirstResponse,
@@ -506,13 +513,30 @@ export async function startStandaloneServer(options = {}) {
       { name: "xh-draftboard-loopback", version: "1.0.0" },
       { capabilities: {} },
     );
-    mcp.server.registerCapabilities({ tools: {} });
+    mcp.server.registerCapabilities({ tools: {}, resources: {}, prompts: {} });
     mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {
       const listed = await client.listTools();
       return { tools: Array.isArray(listed?.tools) ? listed.tools : [] };
     });
     mcp.server.setRequestHandler(CallToolRequestSchema, async (request) => (
       forwardMcpCall(request?.params?.name, request?.params?.arguments)
+    ));
+    mcp.server.setRequestHandler(ListResourcesRequestSchema, async () => {
+      const listed = await client.listResources();
+      return { resources: Array.isArray(listed?.resources) ? listed.resources : [] };
+    });
+    mcp.server.setRequestHandler(ReadResourceRequestSchema, async (request) => (
+      client.readResource({ uri: String(request?.params?.uri || "") })
+    ));
+    mcp.server.setRequestHandler(ListPromptsRequestSchema, async () => {
+      const listed = await client.listPrompts();
+      return { prompts: Array.isArray(listed?.prompts) ? listed.prompts : [] };
+    });
+    mcp.server.setRequestHandler(GetPromptRequestSchema, async (request) => (
+      client.getPrompt({
+        name: String(request?.params?.name || ""),
+        arguments: request?.params?.arguments || {},
+      })
     ));
     session.transport = transport;
     session.mcp = mcp;

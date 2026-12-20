@@ -9,6 +9,7 @@
 [中文](README.md) · [English](README_EN.md) · [定位](POSITIONING.md) · [信息架构](MESSAGE.md) · [更新日志](CHANGELOG.md) · [文档索引](#文档索引)
 
 [![CI](https://github.com/Dragon-01-you/xh-draftboard/actions/workflows/ci.yml/badge.svg)](https://github.com/Dragon-01-you/xh-draftboard/actions/workflows/ci.yml)
+[![MCP Badge](https://lobehub.com/badge/mcp/dragon-01-you-xh-draftboard)](https://lobehub.com/mcp/dragon-01-you-xh-draftboard)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-20%2B-brightgreen.svg)](#环境要求)
 [![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](mcp-canvas-app/package.json)
@@ -94,11 +95,11 @@ npm run standalone
 # 2B. 或作为本地 MCP 服务接入 AI 宿主（画布唯一写者）
 node server.mjs --root ../test-vault
 
-# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 987 KiB，零外链）
+# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1107.9 KiB / gzip 315.6 KiB，零外链）
 npm run build
 ```
 
-在支持 MCP 的宿主里登记服务（路径换成你的绝对路径）：
+在支持 MCP 的宿主里登记服务（路径换成你的绝对路径；仓内已提供 `server.json` / `smithery.yaml` / `glama.json` 供索引器识别）：
 
 ```json
 {
@@ -113,6 +114,20 @@ npm run build
   }
 }
 ```
+
+### 简易安装（本地一条命令启动网页 + 回环 MCP）
+
+```bash
+git clone https://github.com/Dragon-01-you/xh-draftboard.git && cd xh-draftboard/mcp-canvas-app && npm ci && npm run standalone
+```
+
+启动后会同时打开本地网页并暴露 `http://127.0.0.1:8787/mcp`（Bearer 令牌保护，仅限本机回环访问）。
+
+### MCP 能力清单（Tools / Resources / Prompts）
+
+- **Tools（24 个）**：`canvas_state`、`apply_layout_ops`（21 op 强校验）、`search_canvas`、`extension_read` / `extension_write`、`open_canvas` 等；
+- **Resources（3 个）**：`ui://canvas-mvp/app.html`（单文件工作台）、`xh-draftboard://glossary`（术语与 5 角色说明）、`xh-draftboard://playbook`（默认可替换总控规程）；
+- **Prompts（3 个）**：`clarify_problem`（先澄清再给方案）、`summarize_canvas`（只读总结当前画布与卡点）、`review_proposals`（核对需确认提案差异）。
 
 `--root` 指向你的画布目录，不给就默认用仓库里的 `test-vault/`。本地独立体验推荐直接跑 `npm run standalone`（底层仍复用同一 `server.mjs` 单写者保障）；直接双击打开 `dist/app.html` 则以离线预览方式工作：
 

@@ -9,6 +9,7 @@
 [中文](README.md) · [English](README_EN.md) · [Changelog](CHANGELOG.md) · [Positioning](POSITIONING.md) · [llms.txt](llms.txt)
 
 [![CI](https://github.com/Dragon-01-you/xh-draftboard/actions/workflows/ci.yml/badge.svg)](https://github.com/Dragon-01-you/xh-draftboard/actions/workflows/ci.yml)
+[![MCP Badge](https://lobehub.com/badge/mcp/dragon-01-you-xh-draftboard)](https://lobehub.com/mcp/dragon-01-you-xh-draftboard)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-20%2B-brightgreen.svg)](#requirements)
 [![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](mcp-canvas-app/package.json)

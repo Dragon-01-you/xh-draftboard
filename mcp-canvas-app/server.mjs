@@ -783,6 +783,140 @@ registerAppResource(
   }),
 );
 
+// —— 标准只读资源（供外部 MCP 客户端读取项目术语与可替换总控规程） ——
+
+const REPO_ROOT = path.resolve(HERE, "..");
+
+async function readRepoDocSafe(relPaths, fallbackText) {
+  for (const rel of relPaths) {
+    try {
+      const text = await fs.readFile(path.join(REPO_ROOT, rel), "utf8");
+      if (text && text.trim()) return text;
+    } catch {
+      // 跳过不存在的候选文档，继续尝试下一个。
+    }
+  }
+  return fallbackText;
+}
+
+server.registerResource(
+  "xh-glossary",
+  "xh-draftboard://glossary",
+  {
+    title: "XH-思维稿桌 · 术语、角色与权限说明",
+    description: "5 个规范角色（problem/material/claim/decision/action）、两档权限（auto/confirm）与 Folder/Stack/Frame 容器边界。",
+    mimeType: "text/markdown",
+  },
+  async (uri) => ({
+    contents: [{
+      uri: uri.toString(),
+      mimeType: "text/markdown",
+      text: await readRepoDocSafe(
+        ["docs/v1-glossary-and-roles.md", "GLOSSARY.md"],
+        "# xh-draftboard 术语说明\n\n规范角色：problem / material / claim / decision / action；写入权限：auto / confirm。",
+      ),
+    }],
+  }),
+);
+
+server.registerResource(
+  "xh-playbook",
+  "xh-draftboard://playbook",
+  {
+    title: "XH-思维稿桌 · 默认可替换总控规程",
+    description: "画布外挂的极薄总控文档 DEFAULT-AGENT-PLAYBOOK.md，用于约束 Agent 先读画布状态、尊重锁卡与权限边界。",
+    mimeType: "text/markdown",
+  },
+  async (uri) => ({
+    contents: [{
+      uri: uri.toString(),
+      mimeType: "text/markdown",
+      text: await readRepoDocSafe(
+        ["DEFAULT-AGENT-PLAYBOOK.md"],
+        "# 默认总控规程\n\n动手前先调用 canvas_state 读取视口、选中态、问题卡与权限档位；严禁替人类解锁、拍板或审批提案。",
+      ),
+    }],
+  }),
+);
+
+// —— 标准 MCP 提示（Prompts）：供任意 MCP 宿主直接调用的协作工作流模板 ——
+
+server.registerPrompt(
+  "clarify_problem",
+  {
+    title: "先澄清再给方案",
+    description: "面对模糊问题时，先复述用户真实目标并追问 1–3 个关键问题，确认或显式跳过后再推进方案。",
+    argsSchema: {
+      question: z.string().describe("用户当前要解决的问题或卡点"),
+      canvasPath: z.string().optional().describe("可选：关联的 .canvas 文件相对路径"),
+    },
+  },
+  async ({ question, canvasPath }) => ({
+    messages: [{
+      role: "user",
+      content: {
+        type: "text",
+        text: [
+          `请围绕问题「${question}」协作${canvasPath ? `（画布：${canvasPath}）` : ""}：`,
+          "1. 先调用 `canvas_state` 读取当前视口、选中对象、问题卡（`problem`）与 `extensions`；",
+          "2. 本轮不要直接给方案答案：先用一句人话复述我真正想解决的问题，再列出 1–3 个最关键的澄清问题；",
+          "3. 若信息不足，标明待核项；等我回答确认或显式跳过后，再继续写卡（`at: \"viewport-center\"` 或 `near: \"<nodeId>\"`）。",
+        ].join("\n"),
+      },
+    }],
+  }),
+);
+
+server.registerPrompt(
+  "summarize_canvas",
+  {
+    title: "总结当前画布与卡点",
+    description: "只读检查画布现状、待定前沿、受阻项与软预算告警，给出清晰的下一步建议。",
+    argsSchema: {
+      canvasPath: z.string().optional().describe("可选：要检查的 .canvas 文件相对路径"),
+    },
+  },
+  async ({ canvasPath }) => ({
+    messages: [{
+      role: "user",
+      content: {
+        type: "text",
+        text: [
+          `请只读调用 \`canvas_state\`${canvasPath ? `（canvasPath: \"${canvasPath}\"）` : ""}，不要修改画布。`,
+          "按四点用简短中文汇报：",
+          "1. 当前 `problem` 问题卡与已确认结论；",
+          "2. 待定前沿卡与受阻项；",
+          "3. 待审批提案数、软预算或侦探告警；",
+          "4. 给出一个 30 分钟内可启动的最小验证动作。",
+        ].join("\n"),
+      },
+    }],
+  }),
+);
+
+server.registerPrompt(
+  "review_proposals",
+  {
+    title: "核对需确认提案差异",
+    description: "在 confirm 权限档下逐条解释待审提案改动前后的差异与风险，由人类决定是否批准。",
+    argsSchema: {
+      canvasPath: z.string().optional().describe("可选：包含待审提案的 .canvas 文件相对路径"),
+    },
+  },
+  async ({ canvasPath }) => ({
+    messages: [{
+      role: "user",
+      content: {
+        type: "text",
+        text: [
+          `请只读查看画布${canvasPath ? ` ${canvasPath}` : ""}的待审提案（\`canvas_state\`），严禁替我批准或拒绝提案。`,
+          "逐条列出：目标卡片、改动前要点、改动后要点、潜在代价或风险；最后等待我本人确认。",
+        ].join("\n"),
+      },
+    }],
+  }),
+);
+
 const APP_META = { ui: { resourceUri: APP_URI } };
 
 registerAppTool(

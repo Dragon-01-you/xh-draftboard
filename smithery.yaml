@@ -1,0 +1,18 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties:
+      vaultRoot:
+        type: string
+        title: Vault Root Directory
+        description: Local folder storing your .canvas files (defaults to ./test-vault).
+  commandFunction: |-
+    (config) => ({
+      command: "node",
+      args: [
+        "mcp-canvas-app/server.mjs",
+        ...(config.vaultRoot ? ["--root", config.vaultRoot] : [])
+      ]
+    })
