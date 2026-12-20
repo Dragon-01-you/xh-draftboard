@@ -87,7 +87,8 @@ import { FileMenu } from "./FileMenu.jsx";
 import { DetectivePop } from "./DetectivePop.jsx";
 import { AskAiBar } from "./AskAiBar.jsx";
 import { CloseoutModal } from "./CloseoutModal.jsx";
-import { PERMISSION_LABEL } from "./labels.js";
+import { CONFLICT_COPY, PERMISSION_LABEL } from "./labels.js";
+import { isConflictCopyPath } from "../core/conflict-policy.js";
 import { copyOf } from "./home-copy.js";
 import { addDemoFolder } from "./home-demo.js";
 import { HomePage } from "./HomePage.jsx";
@@ -374,6 +375,7 @@ function Shell({ bridge }) {
         mode={mode}
         setMode={setMode}
         theme={theme}
+        lang={lang}
         onToggleTheme={toggleTheme}
         onNavigate={setPage}
       />
@@ -414,8 +416,9 @@ function Shell({ bridge }) {
   );
 }
 
-function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavigate }) {
+function Workbench({ bridge, apiRef, mode, setMode, theme, lang, onToggleTheme, onNavigate }) {
   const flowInstance = useReactFlow();
+  const conflictCopy = CONFLICT_COPY[lang === "en" ? "en" : "zh"];
   const fitRef = useRef(flowInstance);
   fitRef.current = flowInstance;
   const projectRef = useRef(flowInstance);
@@ -432,6 +435,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   const [toastLeaving, setToastLeaving] = useState(false);
   const [toastSeq, setToastSeq] = useState(0);
   const [conflictPath, setConflictPath] = useState("");
+  const [conflictBusy, setConflictBusy] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
   const [canvases, setCanvases] = useState([]);
   const [showDetective, setShowDetective] = useState(false);
@@ -737,6 +741,8 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
   /** 独立模式：把当前视口与选中节点上报给本地桥；非独立模式或离线时静默跳过。 */
   function reportUiStateNow() {
     if (modeRef.current !== "live") return;
+    // 冲突未处理时不写主画布侧车：连 viewport / selection 也先不碰磁盘。
+    if (saveStateRef.current === "conflict") return;
     const canvasPath = docRef.current.canvasPath;
     if (!canvasPath || typeof bridge.reportUiState !== "function") return;
     const selection = nodesRef.current
@@ -831,6 +837,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
         expectedMtimeMs: doc.mtimeMs,
       });
       if (result && result.conflict) {
+        // 默认冲突探测只回报冲突：不落盘、不生副本，主画布路径与当前编辑内容都留着。
         setConflictPath(result.conflictPath || "");
         setSaveState("conflict");
         return;
@@ -847,6 +854,57 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     } finally {
       savingRef.current = false;
     }
+  }
+
+  /** 冲突三选一之「另存我的副本」：显式带 saveConflictCopy 意图落一份副本，当前画布仍指向主画布。 */
+  async function saveConflictCopy() {
+    if (modeRef.current !== "live" || conflictBusy) return;
+    const doc = docRef.current;
+    if (!doc.canvasPath) return;
+    // 存盘串行等待间隔（互斥轮询，不是动效等待）。
+    while (savingRef.current) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    savingRef.current = true;
+    setConflictBusy(true);
+    try {
+      const metaPayload = {
+        ...metaRef.current,
+        viewport: viewportStateNow(),
+        selection: nodesRef.current.filter((node) => node && node.selected && node.id).map((node) => node.id),
+      };
+      const result = await bridge.saveCanvas({
+        canvasPath: doc.canvasPath,
+        canvas: toCanvas(nodesRef.current, edgesRef.current),
+        meta: metaPayload,
+        expectedMtimeMs: doc.mtimeMs,
+        saveConflictCopy: true,
+      });
+      if (result && result.conflict) {
+        const copyPath = result.conflictPath || "";
+        setConflictPath(copyPath);
+        setSaveState("conflict");
+        notify(copyPath ? conflictCopy.saved(copyPath) : "没能另存副本：主画布未被覆盖，请稍后重试或选择保留磁盘新版");
+        return;
+      }
+      // 另存副本绝不切换当前画布：这里不 applyLoad、不改 docRef 的 canvasPath。
+      if (!result || !result.saved) notify("另存副本没有返回结果：主画布未被覆盖，请稍后重试");
+    } catch (err) {
+      setConflictBusy(false);
+      notify(`另存副本失败：${err && err.message ? err.message : err}`);
+    } finally {
+      savingRef.current = false;
+      setConflictBusy(false);
+    }
+  }
+
+  /** 冲突三选一之「取消」：收起提示，保留当前编辑内容与主画布路径，不覆盖磁盘主画布。 */
+  function cancelConflict() {
+    clearTimeout(saveTimer.current);
+    setConflictPath("");
+    setConflictBusy(false);
+    setSaveState("dirty");
+    notify(conflictCopy.cancelled);
   }
 
   function scheduleSave(delay = SAVE_DEBOUNCE_MS) {
@@ -875,6 +933,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setDocInfo(docRef.current);
     setPairedCard(null);
     setConflictPath("");
+    setConflictBusy(false);
   }
 
   /** 独立预览里从玄关点进来的画布：单张问题卡起手，纯本地演示态，不写盘。 */
@@ -1024,6 +1083,7 @@ function Workbench({ bridge, apiRef, mode, setMode, theme, onToggleTheme, onNavi
     setNodes(toFlowNodes(canvasObj, nextMeta));
     setEdges(toFlowEdges(canvasObj, nextMeta));
     setConflictPath("");
+    setConflictBusy(false);
     setSaveState("synced");
     setMode("live");
     if (!options.keepHistory) {
@@ -3197,18 +3257,22 @@ function clearInhale(stackId) {
     if (modeRef.current !== "live") return;
     try {
       const result = await bridge.listCanvases();
-      setCanvases((result && result.canvases) || []);
+      const list = (result && result.canvases) || [];
+      // 冲突副本不进切换清单，主画布清单只认真实画布。
+      setCanvases(list.filter((item) => item && !isConflictCopyPath(item.path)));
     } catch (err) {
       notify(`列画布失败：${err && err.message ? err.message : err}`);
     }
   }
 
+  /** 冲突三选一之「保留磁盘新版」：重载磁盘最新内容，主画布路径保持不变。 */
   async function reloadLatest() {
     if (modeRef.current !== "live") return;
+    clearTimeout(saveTimer.current);
     try {
       const fresh = await bridge.loadCanvas(docRef.current.canvasPath);
       applyLoad(fresh, { keepHistory: true });
-      notify("已重载磁盘最新画布");
+      notify("已保留磁盘新版：已重载磁盘最新内容，当前画布仍是主画布");
     } catch (err) {
       notify(`重载失败：${err && err.message ? err.message : err}`);
     }
@@ -5589,9 +5653,13 @@ function clearInhale(stackId) {
       ) : null}
 
       {saveState === "conflict" ? (
-        <div className="conflict-bar">
-          <span>检测到外部修改{conflictPath ? `，已另存 ${conflictPath}` : "，原文件没有被覆盖"}</span>
-          <button type="button" onClick={reloadLatest}>重新加载最新画布</button>
+        <div className="conflict-bar" role="alertdialog" aria-label="冲突处理：保留磁盘新版 / 另存我的副本 / 取消">
+          <span>{conflictPath ? conflictCopy.saved(conflictPath) : conflictCopy.lead}</span>
+          <div className="conflict-actions">
+            <button type="button" onClick={reloadLatest}>{conflictCopy.keepDisk}</button>
+            <button type="button" onClick={saveConflictCopy} disabled={conflictBusy}>{conflictCopy.saveCopy}</button>
+            <button type="button" onClick={cancelConflict} disabled={conflictBusy}>{conflictCopy.cancel}</button>
+          </div>
         </div>
       ) : null}
 

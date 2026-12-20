@@ -30,6 +30,7 @@ import {
   zoomTierOf,
 } from "../src/ui/canvas-model.js";
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
+import { isConflictCopyPath } from "../src/core/conflict-policy.js";
 import {
   INLINE_EDITOR_MAX_HEIGHT,
   INLINE_EDITOR_MIN_HEIGHT,
@@ -342,14 +343,37 @@ async function main() {
         appToken: APP_TOKEN,
       },
     });
+    assert.equal(conflict.isError, undefined, "界面通道冲突应走结构化 conflict 回包，不是 isError");
+    assert.equal(conflict.structuredContent.saved, false, "界面冲突默认不应落盘");
     assert.equal(conflict.structuredContent.conflict, true, "没有识别出外部修改");
+    assert.equal(conflict.structuredContent.conflictPath, "", "默认冲突探测不得生成冲突副本");
+    assert.equal(typeof conflict.structuredContent.latestMtimeMs, "number", "冲突回包缺 latestMtimeMs");
     assert.equal(await fs.readFile(canvasPath, "utf8"), externalText, "原文件被覆盖了");
+    assert.equal((await fs.readdir(root)).filter((name) => /\.conflict/i.test(name)).length, 0, "默认冲突探测不得生成任何冲突文件");
+
+    const conflictCopyRes = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvas: latestOnDisk,
+        meta: cleanMeta,
+        expectedMtimeMs: staleStat.mtimeMs,
+        saveConflictCopy: true,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(conflictCopyRes.structuredContent.saved, false, "另存副本不应把主画布标成已保存");
+    assert.equal(conflictCopyRes.structuredContent.conflict, true, "显式另存副本仍应识别冲突");
+    assert.equal(await fs.readFile(canvasPath, "utf8"), externalText, "另存副本改动了原文件");
     const conflictNames = (await fs.readdir(root)).filter((name) => /^01-实战测试画布\.conflict-\d{8}-\d{6}-\d{3}(-\d+)?\.canvas$/.test(name));
-    assert.equal(conflictNames.length, 1, "没有生成带毫秒时间戳的冲突副本");
+    assert.equal(conflictNames.length, 1, "显式 saveConflictCopy 没有生成带毫秒时间戳的冲突副本");
     const conflictPath = path.join(root, conflictNames[0]);
+    assert.equal(path.resolve(root, conflictCopyRes.structuredContent.conflictPath), conflictPath, "返回的 conflictPath 与磁盘副本不一致");
     const conflictStat = await fs.stat(conflictPath);
     assert.ok(conflictStat.size > 0, "没有生成冲突副本");
-    ok("冲突时原文件毫发无损，同目录生成带毫秒时间戳的 .conflict-*.canvas");
+    const conflictCopyData = JSON.parse(await fs.readFile(conflictPath, "utf8"));
+    assert.ok(conflictCopyData.nodes.some((n) => n.id === "n-default"), "冲突副本丢失了原有卡片");
+    assert.equal(conflictCopyData.nodes.some((n) => n.id === "outside-edit"), false, "冲突副本混入了磁盘外部改动");
+    ok("界面冲突默认只回报冲突、不落盘不生副本；显式 saveConflictCopy 才生成带毫秒时间戳的 .conflict-*.canvas，主画布毫发无损");
 
     console.log("6) 静态资源代理与路径防穿越");
     const png = Buffer.from(
@@ -666,6 +690,8 @@ async function main() {
     assert.equal(afterSoftCount, plateNodeCount + 39, "三批软预算写入应全部落盘（25 + 1 + 13）");
 
     const orchStatBefore = await fs.stat(orchAbs);
+    const orchTextBeforeStale = await fs.readFile(orchAbs, "utf8");
+    const orchDirEntriesBefore = (await fs.readdir(path.dirname(orchAbs))).sort();
     const staleConflict = await client.callTool({
       name: "apply_layout_ops",
       arguments: {
@@ -675,11 +701,15 @@ async function main() {
       },
     });
     assert.equal(staleConflict.isError, true, "过期的 expectedMtimeMs 没有被拒");
-    assert.ok(String(staleConflict.content[0].text).includes("整批拒绝"), "冲突提示没有说明整批拒绝");
+    const staleConflictMsg = String(staleConflict.content[0].text);
+    assert.ok(staleConflictMsg.includes("整批拒绝"), "冲突提示没有说明整批拒绝");
+    assert.ok(staleConflictMsg.includes("文件已被外部改动") && staleConflictMsg.includes("canvas_state") && staleConflictMsg.includes("mtimeMs"), `外部通道冲突提示不清晰：${staleConflictMsg}`);
     const afterBudget = await countLogLines(orchLogAbs);
     assert.equal(afterBudget, beforeBudget + 3, "三批软预算写入应各记一条成长日志，冲突批次不许记");
     assert.equal((await readJson(orchAbs)).nodes.length, afterSoftCount, "冲突批次仍然改了画布");
-    ok("25 张超卡 / 801 字超字 / 13 张超结论均落盘并带软预算告警，过期 mtime 冲突仍整批拒绝");
+    assert.equal(await fs.readFile(orchAbs, "utf8"), orchTextBeforeStale, "外部通道冲突批次改动了主画布文件");
+    assert.deepEqual((await fs.readdir(path.dirname(orchAbs))).sort(), orchDirEntriesBefore, "外部通道冲突批次生成了多余文件（含 .conflict-*.canvas）");
+    ok("25 张超卡 / 801 字超字 / 13 张超结论均落盘并带软预算告警，过期 mtime 冲突仍整批拒绝且不生成任何文件");
 
     const plainCards = await client.callTool({
       name: "apply_layout_ops",
@@ -3998,21 +4028,62 @@ async function main() {
     const saveSC = [saveA.structuredContent, saveB.structuredContent];
     assert.equal(saveSC.filter((sc) => sc.saved === true).length, 1, "并发整张保存应恰好一路成功落主文件");
     assert.equal(saveSC.filter((sc) => sc.conflict === true).length, 1, "拿同一旧基线的第二路应被识别为冲突");
-    const concConflictAbs = path.resolve(root, saveSC.find((sc) => sc.conflict === true).conflictPath);
-    assert.match(path.basename(concConflictAbs), /^02-并发\.conflict-\d{8}-\d{6}-\d{3}(-\d+)?\.canvas$/, "并发冲突副本名不是带毫秒时间戳的格式");
+    const concConflictSc = saveSC.find((sc) => sc.conflict === true);
+    assert.equal(concConflictSc.conflictPath, "", "并发整张保存的默认冲突探测不得生成副本");
+    const concDir = path.dirname(concAbs);
+    assert.equal(
+      (await fs.readdir(concDir)).filter((name) => /^02-并发\.conflict-/.test(name) && name.endsWith(".canvas")).length,
+      0,
+      "并发整张保存默认冲突探测不得生成 .conflict-*.canvas",
+    );
     const concMainIds = (await readJson(concAbs)).nodes.map((n) => n.id);
-    const concConflictIds = (await readJson(concConflictAbs)).nodes.map((n) => n.id);
     const winnerId = concMainIds.includes("save-a") ? "save-a" : "save-b";
     const loserId = winnerId === "save-a" ? "save-b" : "save-a";
     assert.ok(concMainIds.includes(winnerId), "主文件没有保留先写入的整张保存");
     assert.ok(!concMainIds.includes(loserId), "后写入的旧基线保存覆盖了主文件");
-    assert.ok(concConflictIds.includes(loserId), "后写入的旧基线保存没有完整进入冲突副本");
-    assert.ok(concConflictIds.includes("seed-0"), "冲突副本丢失了原有卡片");
-
-    // 连续两次过期基线：生成两份不同毫秒名冲突副本，互不覆盖
     const concCurrentText = await fs.readFile(concAbs, "utf8");
     const concCurrentMtime = (await fs.stat(concAbs)).mtimeMs;
+    // 显式 saveCopy 才把落败一路另存为冲突副本（主画布仍原样不动）
+    const concCopySave = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvasPath: concRel,
+        canvas: saveVariant(loserId, loserId === "save-a" ? 80 : 240),
+        meta: concBaseMeta,
+        expectedMtimeMs: concBaseMtime,
+        saveConflictCopy: true,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(concCopySave.isError, undefined, `并发落败路显式另存副本失败：${JSON.stringify(concCopySave)}`);
+    assert.equal(concCopySave.structuredContent.conflict, true, "显式 saveCopy 应返回 conflict: true");
+    assert.equal(concCopySave.structuredContent.saved, false, "显式 saveCopy 不应标成 saved: true");
+    const concConflictAbs = path.resolve(root, concCopySave.structuredContent.conflictPath);
+    assert.match(path.basename(concConflictAbs), /^02-并发\.conflict-\d{8}-\d{6}-\d{3}(-\d+)?\.canvas$/, "并发冲突副本名不是带毫秒时间戳的格式");
+    const concConflictIds = (await readJson(concConflictAbs)).nodes.map((n) => n.id);
+    assert.ok(concConflictIds.includes(loserId), "后写入的旧基线保存没有完整进入冲突副本");
+    assert.ok(concConflictIds.includes("seed-0"), "冲突副本丢失了原有卡片");
+    assert.equal(await fs.readFile(concAbs, "utf8"), concCurrentText, "显式另存副本时改动了主文件");
+
+    // 连续两次过期基线：默认不落盘；显式 saveCopy 两次生成不同毫秒名冲突副本，互不覆盖
     const staleBase = concCurrentMtime - 60000;
+    const staleReject = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvasPath: concRel,
+        canvas: saveVariant("stale-0", 400),
+        meta: concBaseMeta,
+        expectedMtimeMs: staleBase,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(staleReject.structuredContent.conflict, true, "过期基线默认探测应判冲突");
+    assert.equal(staleReject.structuredContent.conflictPath, "", "过期基线默认探测不得生成冲突副本");
+    assert.equal(
+      (await fs.readdir(concDir)).filter((name) => /^02-并发\.conflict-/.test(name) && name.endsWith(".canvas")).length,
+      1,
+      "过期基线默认探测不得新增任何 .conflict-*.canvas",
+    );
     const staleOne = await client.callTool({
       name: "app_save_canvas",
       arguments: {
@@ -4020,6 +4091,7 @@ async function main() {
         canvas: saveVariant("stale-1", 400),
         meta: concBaseMeta,
         expectedMtimeMs: staleBase,
+        saveConflictCopy: true,
         appToken: APP_TOKEN,
       },
     });
@@ -4030,23 +4102,25 @@ async function main() {
         canvas: saveVariant("stale-2", 560),
         meta: concBaseMeta,
         expectedMtimeMs: staleBase,
+        saveConflictCopy: true,
         appToken: APP_TOKEN,
       },
     });
-    assert.equal(staleOne.isError, undefined, `过期基线保存一失败：${JSON.stringify(staleOne)}`);
-    assert.equal(staleTwo.isError, undefined, `过期基线保存二失败：${JSON.stringify(staleTwo)}`);
+    assert.equal(staleOne.isError, undefined, `过期基线另存副本一失败：${JSON.stringify(staleOne)}`);
+    assert.equal(staleTwo.isError, undefined, `过期基线另存副本二失败：${JSON.stringify(staleTwo)}`);
     assert.equal(staleOne.structuredContent.conflict, true, "过期基线第一次没有进冲突副本");
     assert.equal(staleTwo.structuredContent.conflict, true, "过期基线第二次没有进冲突副本");
     const staleOneAbs = path.resolve(root, staleOne.structuredContent.conflictPath);
     const staleTwoAbs = path.resolve(root, staleTwo.structuredContent.conflictPath);
     assert.notEqual(staleOneAbs, staleTwoAbs, "两次时间戳冲突撞名，后一份覆盖了前一份");
+    assert.equal(new Set([concConflictAbs, staleOneAbs, staleTwoAbs]).size, 3, "三次显式另存副本路径应互不相同");
     for (const abs of [staleOneAbs, staleTwoAbs]) {
       assert.match(path.basename(abs), /^02-并发\.conflict-\d{8}-\d{6}-\d{3}(-\d+)?\.canvas$/, "冲突副本名缺毫秒时间戳或防重后缀");
     }
     assert.ok((await readJson(staleOneAbs)).nodes.some((n) => n.id === "stale-1"), "第一份冲突副本内容丢失");
     assert.ok((await readJson(staleTwoAbs)).nodes.some((n) => n.id === "stale-2"), "第二份冲突副本内容丢失");
     assert.equal(await fs.readFile(concAbs, "utf8"), concCurrentText, "冲突另存时改动了主文件");
-    ok("同画布并发写入串行落盘零丢失；并发整张保存一路落主文件、一路进冲突副本；连续两次过期基线生成两份不同毫秒名 .conflict-*.canvas 互不覆盖");
+    ok("同画布并发写入串行落盘零丢失；并发整张保存一路落主文件、一路只回报冲突不生副本；显式 saveCopy 与连续两次过期基线生成三份不同毫秒名 .conflict-*.canvas 互不覆盖");
 
     // 38.3 全入口真实路径校验：指向工作区外部的联结点一律拒绝
     const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-mvp-outside-"));
@@ -12339,6 +12413,246 @@ async function main() {
       assert.equal(pureWhite57.test(selfV1557), false, "smoke.test.mjs 第 57 节出现纯白字面量");
       ok("V15 红线自查：blueprint.js / canvas-store.js / canvas-model.js / BlueprintNode.jsx / PillEdge.jsx / SheetModal.jsx / export-bundle.js / styles.css V15 段零禁用词、零纯白；过渡全走 V10 令牌且无 left/width、:hover 全包能力媒体查询、prefers-reduced-motion 即时");
     }
+
+    console.log("58) T02 冲突策略统一与主画布保护");
+
+    // 58.1 冲突副本判定与前端玄关/清单/标本库过滤
+    assert.equal(isConflictCopyPath("T02主题匣/01-主画布.canvas"), false, "正常画布被误判成冲突副本");
+    assert.equal(isConflictCopyPath("T02主题匣/01-主画布.conflict-20261221-120000-123.canvas"), true, "毫秒时间戳冲突副本没被识别");
+    assert.equal(isConflictCopyPath("T02主题匣/01-主画布.conflict-20261221-120000-123-2.canvas"), true, "防重后缀冲突副本没被识别");
+    assert.equal(isConflictCopyPath("T02主题匣/01-主画布.conflict.canvas"), true, "无时间戳 .conflict.canvas 没被识别");
+    assert.equal(isConflictCopyPath("T02主题匣/01-主画布.conflict-notes.card.md"), false, "知识卡被误判成冲突副本");
+    const t02Library = await import("../src/ui/library-model.js");
+    const t02Merged = t02Library.mergeSpecimens([
+      { kind: "canvas", path: "T02主题匣/01-主画布.canvas", title: "01-主画布", mtimeMs: 1 },
+      { kind: "canvas", path: "T02主题匣/01-主画布.conflict-20261221-120000-123.canvas", title: "01-主画布.conflict-20261221-120000-123", mtimeMs: 2 },
+      { kind: "canvas", path: "T02主题匣/01-主画布.conflict.canvas", title: "01-主画布.conflict", mtimeMs: 3 },
+    ]);
+    assert.equal(t02Merged.length, 1, "标本库合并时应排除冲突副本");
+    assert.equal(t02Merged[0].path, "T02主题匣/01-主画布.canvas", "标本库留下的不是主画布");
+
+    // 58.2 建一只干净主题匣，外部改盘后逐个验证外部 MCP 写工具整批拒绝且零文件生成
+    const t02Rel = "T02主题匣/01-主画布.canvas";
+    const t02Abs = path.join(root, "T02主题匣", "01-主画布.canvas");
+    const t02MetaAbs = `${t02Abs}.meta.json`;
+    const t02LogAbs = path.join(root, "T02主题匣", "01-主画布.log.md");
+    const t02Dir = path.dirname(t02Abs);
+    const t02Seed = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: t02Rel,
+        ops: [{ op: "addCard", id: "main-1", role: "fact", text: "主画布原有卡片", x: 80, y: 80, width: 320, height: 120 }],
+      },
+    });
+    assert.equal(t02Seed.isError, undefined, `T02 主画布建盘失败：${JSON.stringify(t02Seed)}`);
+    const t02LoadedRes = await client.callTool({ name: "app_load_canvas", arguments: { canvasPath: t02Rel } });
+    assert.equal(t02LoadedRes.isError, undefined, `T02 主画布读取失败：${JSON.stringify(t02LoadedRes)}`);
+    const t02Loaded = t02LoadedRes.structuredContent;
+    const t02BaseMtime = t02Loaded.mtimeMs;
+    const t02DiskBefore = JSON.parse(await fs.readFile(t02Abs, "utf8"));
+    const t02External = {
+      nodes: [...t02DiskBefore.nodes, { id: "disk-outside", type: "text", text: "外部改盘卡", x: 600, y: 80, width: 260, height: 100 }],
+      edges: [...t02DiskBefore.edges],
+    };
+    const t02ExternalText = `${JSON.stringify(t02External, null, 2)}\n`;
+    await fs.writeFile(t02Abs, t02ExternalText, "utf8");
+    const t02Future = new Date(Date.now() + 9000);
+    await fs.utimes(t02Abs, t02Future, t02Future);
+    const t02MetaText = await fs.readFile(t02MetaAbs, "utf8");
+    const t02LogText = await fs.readFile(t02LogAbs, "utf8");
+    const t02EntriesBefore = (await fs.readdir(t02Dir)).sort();
+    const t02DiskMtime = (await fs.stat(t02Abs)).mtimeMs;
+
+    const assertT02StaleReject = async (res, toolName) => {
+      assert.equal(res.isError, true, `${toolName} 过期 mtime 应返回 isError: true`);
+      const msg = String((res.content && res.content[0] && res.content[0].text) || "");
+      assert.ok(msg.includes("文件已被外部改动"), `${toolName} 冲突提示缺核心句：${msg}`);
+      assert.ok(msg.includes("canvas_state"), `${toolName} 冲突提示缺 canvas_state：${msg}`);
+      assert.ok(msg.includes("mtimeMs"), `${toolName} 冲突提示缺 mtimeMs：${msg}`);
+      assert.ok(msg.includes("整批拒绝"), `${toolName} 冲突提示缺整批拒绝：${msg}`);
+      assert.equal(await fs.readFile(t02Abs, "utf8"), t02ExternalText, `${toolName} 写动了主画布`);
+      assert.equal(await fs.readFile(t02MetaAbs, "utf8"), t02MetaText, `${toolName} 写动了主画布元数据`);
+      assert.equal(await fs.readFile(t02LogAbs, "utf8"), t02LogText, `${toolName} 往主画布成长日志写了记录`);
+      assert.deepEqual((await fs.readdir(t02Dir)).sort(), t02EntriesBefore, `${toolName} 生成了任何新文件（含 .conflict 副本）`);
+    };
+
+    const t02NodesStale = await client.callTool({
+      name: "patch_canvas_nodes",
+      arguments: {
+        canvasPath: t02Rel,
+        upsertNodes: [{ id: "ai-should-not-write", type: "text", text: "不该落盘", x: 900, y: 520, width: 200, height: 80 }],
+        expectedMtimeMs: t02BaseMtime,
+        actor: "human",
+        appToken: APP_TOKEN,
+      },
+    });
+    await assertT02StaleReject(t02NodesStale, "patch_canvas_nodes");
+
+    const t02EdgesStale = await client.callTool({
+      name: "patch_canvas_edges",
+      arguments: {
+        canvasPath: t02Rel,
+        upsertEdges: [],
+        expectedMtimeMs: t02BaseMtime,
+        actor: "human",
+        appToken: APP_TOKEN,
+      },
+    });
+    await assertT02StaleReject(t02EdgesStale, "patch_canvas_edges");
+
+    const t02TemplateStale = await client.callTool({
+      name: "apply_six_zone_template",
+      arguments: {
+        canvasPath: t02Rel,
+        expectedMtimeMs: t02BaseMtime,
+        actor: "human",
+        appToken: APP_TOKEN,
+      },
+    });
+    await assertT02StaleReject(t02TemplateStale, "apply_six_zone_template");
+
+    const t02OpsStale = await client.callTool({
+      name: "apply_layout_ops",
+      arguments: {
+        canvasPath: t02Rel,
+        expectedMtimeMs: t02BaseMtime,
+        ops: [{ op: "addCard", role: "fact", text: "不该落盘", x: 900, y: 520, width: 200, height: 80 }],
+      },
+    });
+    await assertT02StaleReject(t02OpsStale, "apply_layout_ops");
+
+    // 58.3 界面通道：默认冲突只回报、不落盘；显式 saveConflictCopy 两次生成不同毫秒名副本且主画布不变
+    const t02LocalCanvas = JSON.parse(JSON.stringify(t02Loaded.canvas));
+    t02LocalCanvas.nodes.push({ id: "my-local-edit", type: "text", text: "我还没保存的本地修改", x: 80, y: 320, width: 260, height: 100 });
+    const t02ConflictDefault = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvasPath: t02Rel,
+        canvas: t02LocalCanvas,
+        meta: t02Loaded.meta,
+        expectedMtimeMs: t02BaseMtime,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(t02ConflictDefault.isError, undefined, `界面冲突默认应走结构化回包：${JSON.stringify(t02ConflictDefault)}`);
+    const t02ConflictSc = t02ConflictDefault.structuredContent;
+    assert.equal(t02ConflictSc.saved, false, "界面冲突默认不应标成已保存");
+    assert.equal(t02ConflictSc.conflict, true, "界面冲突默认应标 conflict: true");
+    assert.equal(t02ConflictSc.conflictPath, "", "界面冲突默认 conflictPath 应为空串");
+    assert.equal(t02ConflictSc.canvasPath, t02Rel, "界面冲突默认 canvasPath 应仍是主画布");
+    assert.ok(Math.abs(t02ConflictSc.latestMtimeMs - t02DiskMtime) <= 5, "界面冲突回包缺准确 latestMtimeMs");
+    assert.equal(await fs.readFile(t02Abs, "utf8"), t02ExternalText, "界面默认冲突探测覆盖了主画布");
+    assert.equal(await fs.readFile(t02MetaAbs, "utf8"), t02MetaText, "界面默认冲突探测改动了主画布元数据");
+    assert.equal(await fs.readFile(t02LogAbs, "utf8"), t02LogText, "界面默认冲突探测改动了主画布成长日志");
+    assert.deepEqual((await fs.readdir(t02Dir)).sort(), t02EntriesBefore, "界面默认冲突探测生成了任何文件");
+
+    const t02Copy1 = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvasPath: t02Rel,
+        canvas: t02LocalCanvas,
+        meta: t02Loaded.meta,
+        expectedMtimeMs: t02BaseMtime,
+        saveConflictCopy: true,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(t02Copy1.isError, undefined, `显式另存副本失败：${JSON.stringify(t02Copy1)}`);
+    const t02Copy1Sc = t02Copy1.structuredContent;
+    assert.equal(t02Copy1Sc.saved, false, "另存副本不应回 saved: true");
+    assert.equal(t02Copy1Sc.conflict, true, "另存副本应回 conflict: true");
+    assert.equal(t02Copy1Sc.canvasPath, t02Rel, "另存副本后当前画布仍应指向主画布");
+    assert.match(path.basename(t02Copy1Sc.conflictPath), /^01-主画布\.conflict-\d{8}-\d{6}-\d{3}(-\d+)?\.canvas$/, "冲突副本名缺毫秒时间戳");
+    const t02Copy1Abs = path.resolve(root, t02Copy1Sc.conflictPath);
+    const t02Copy1Data = JSON.parse(await fs.readFile(t02Copy1Abs, "utf8"));
+    assert.ok(t02Copy1Data.nodes.some((n) => n.id === "my-local-edit"), "冲突副本没保存当前页面修改");
+    assert.ok(t02Copy1Data.nodes.some((n) => n.id === "main-1"), "冲突副本丢失原有卡片");
+    assert.equal(t02Copy1Data.nodes.some((n) => n.id === "disk-outside"), false, "冲突副本混入磁盘外部改动");
+    assert.equal(await fs.stat(`${t02Copy1Abs}.meta.json`).then(() => true).catch(() => false), true, "冲突副本缺同名 .meta.json");
+    assert.equal(await fs.readFile(t02Abs, "utf8"), t02ExternalText, "另存副本覆盖了主画布");
+    assert.equal(await fs.readFile(t02MetaAbs, "utf8"), t02MetaText, "另存副本改动了主画布元数据");
+    assert.equal(await fs.readFile(t02LogAbs, "utf8"), t02LogText, "另存副本往主画布成长日志写了记录");
+    assert.equal((await fs.readdir(t02Dir)).filter((name) => /^01-主画布\.conflict-\d/.test(name) && name.endsWith(".canvas")).length, 1, "第一次另存副本文件数不对");
+
+    const t02LocalCanvas2 = JSON.parse(JSON.stringify(t02LocalCanvas));
+    t02LocalCanvas2.nodes.push({ id: "my-local-edit-2", type: "text", text: "第二次本地修改", x: 380, y: 320, width: 260, height: 100 });
+    const t02Copy2 = await client.callTool({
+      name: "app_save_canvas",
+      arguments: {
+        canvasPath: t02Rel,
+        canvas: t02LocalCanvas2,
+        meta: t02Loaded.meta,
+        expectedMtimeMs: t02BaseMtime,
+        saveConflictCopy: true,
+        appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(t02Copy2.isError, undefined, `第二次显式另存副本失败：${JSON.stringify(t02Copy2)}`);
+    const t02Copy2Sc = t02Copy2.structuredContent;
+    assert.equal(t02Copy2Sc.canvasPath, t02Rel, "第二次另存副本后当前画布仍应指向主画布");
+    const t02Copy2Abs = path.resolve(root, t02Copy2Sc.conflictPath);
+    assert.notEqual(t02Copy2Abs, t02Copy1Abs, "连续两次显式另存副本撞名覆盖");
+    assert.ok(t02Copy2Sc.conflictPath !== t02Copy1Sc.conflictPath, "两次另存的 conflictPath 不应相同");
+    assert.ok((await readJson(t02Copy2Abs)).nodes.some((n) => n.id === "my-local-edit-2"), "第二份副本缺第二次修改");
+    assert.ok((await readJson(t02Copy1Abs)).nodes.some((n) => n.id === "my-local-edit"), "第二份副本覆盖了第一份内容");
+    assert.equal((await readJson(t02Copy1Abs)).nodes.some((n) => n.id === "my-local-edit-2"), false, "第一份副本被第二份写脏");
+    assert.equal(await fs.readFile(t02Abs, "utf8"), t02ExternalText, "第二次另存副本覆盖了主画布");
+
+    // 58.4 玄关总览与画布清单过滤 *.conflict-*.canvas 与 *.conflict.canvas
+    const t02PlainConflictAbs = path.join(t02Dir, "01-主画布.conflict.canvas");
+    await fs.writeFile(t02PlainConflictAbs, `${JSON.stringify({ nodes: [], edges: [] }, null, 2)}\n`, "utf8");
+    const t02ListRes = await client.callTool({ name: "app_list_canvases", arguments: { folder: "T02主题匣" } });
+    assert.equal(t02ListRes.isError, undefined, `T02 画布清单失败：${JSON.stringify(t02ListRes)}`);
+    const t02ListedPaths = t02ListRes.structuredContent.canvases.map((item) => item.path);
+    assert.deepEqual(t02ListedPaths, [t02Rel], "app_list_canvases 没过滤冲突副本");
+    const t02OverviewRes = await client.callTool({ name: "app_list_workspace_overview", arguments: {} });
+    assert.equal(t02OverviewRes.isError, undefined, `T02 玄关总览失败：${JSON.stringify(t02OverviewRes)}`);
+    const t02Folder = t02OverviewRes.structuredContent.folders.find((item) => item.folderId === "T02主题匣");
+    assert.ok(t02Folder, "玄关总览里没找到 T02主题匣");
+    assert.deepEqual(t02Folder.items.map((item) => item.path), [t02Rel], "app_list_workspace_overview 没过滤冲突副本");
+    assert.equal(t02Folder.activeCount, 1, "玄关待破计数把冲突副本也算进去了");
+    assert.equal(t02Folder.sealedCount, 0, "玄关封存计数不对");
+
+    // 58.5 界面三选一结构与文案：保留磁盘新版 / 另存我的副本 / 取消，且另存副本不切换当前画布
+    const appSrc58 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+    const labelsSrc58 = await fs.readFile(path.join(HERE, "..", "src", "ui", "labels.js"), "utf8");
+    const homeSrc58 = await fs.readFile(path.join(HERE, "..", "src", "ui", "HomePage.jsx"), "utf8");
+    const librarySrc58 = await fs.readFile(path.join(HERE, "..", "src", "ui", "library-model.js"), "utf8");
+    for (const label of ["保留磁盘新版", "另存我的副本", "取消"]) {
+      assert.ok(labelsSrc58.includes(label), `labels.js 缺冲突三选一文案：${label}`);
+      assert.ok(appSrc58.includes(label), `App.jsx 缺冲突三选一文案：${label}`);
+    }
+    assert.ok(appSrc58.includes("saveConflictCopy: true"), "界面另存副本没显式传 saveConflictCopy: true");
+    assert.ok(appSrc58.includes("async function saveConflictCopy()"), "App.jsx 缺另存副本处理函数");
+    const t02SaveCopyStart = appSrc58.indexOf("async function saveConflictCopy()");
+    const t02SaveCopyEnd = appSrc58.indexOf("function cancelConflict()", t02SaveCopyStart);
+    assert.ok(t02SaveCopyStart > 0 && t02SaveCopyEnd > t02SaveCopyStart, "定位 saveConflictCopy 函数失败");
+    const t02SaveCopyBody = appSrc58.slice(t02SaveCopyStart, t02SaveCopyEnd);
+    for (const forbidden of ["applyLoad(", "setDocInfo(", "docRef.current =", "setDocInfo", "setCanvases"]) {
+      assert.equal(t02SaveCopyBody.includes(forbidden), false, `另存副本函数不得切换当前画布：命中 ${forbidden}`);
+    }
+    const t02SaveNowStart = appSrc58.indexOf("async function saveNow()");
+    const t02SaveNowEnd = appSrc58.indexOf("/** 冲突三选一之「另存我的副本」", t02SaveNowStart);
+    assert.ok(t02SaveNowStart > 0 && t02SaveNowEnd > t02SaveNowStart, "定位 saveNow 函数失败");
+    const t02SaveNowBody = appSrc58.slice(t02SaveNowStart, t02SaveNowEnd);
+    assert.equal(t02SaveNowBody.includes("saveConflictCopy"), false, "默认保存路径不得带另存副本意图");
+    assert.ok(t02SaveNowBody.includes("setConflictPath(result.conflictPath || \"\")"), "默认保存路径应接住空 conflictPath 的冲突回包");
+    const t02CancelStart = appSrc58.indexOf("function cancelConflict()");
+    const t02CancelBody = appSrc58.slice(t02CancelStart, t02CancelStart + 500);
+    assert.equal(t02CancelBody.includes("bridge.saveCanvas"), false, "取消冲突不得发起写盘");
+    assert.ok(t02CancelBody.includes("setConflictPath(\"\")") && t02CancelBody.includes("setSaveState(\"dirty\")"), "取消冲突应收起提示并保留脏状态");
+    assert.ok(appSrc58.includes("isConflictCopyPath(item.path)"), "画布切换清单没过滤冲突副本");
+    assert.ok(homeSrc58.includes("isConflictCopyPath(item.path)"), "玄关清单没过滤冲突副本");
+    assert.ok(librarySrc58.includes("isConflictCopyPath(item.path)"), "标本库没过滤冲突副本");
+    const readmeZh58 = await fs.readFile(path.join(HERE, "..", "..", "README.md"), "utf8");
+    const readmeEn58 = await fs.readFile(path.join(HERE, "..", "..", "README_EN.md"), "utf8");
+    for (const needle of ["整批拒绝", "保留磁盘新版", "另存我的副本", "取消", ".conflict-*.canvas"]) {
+      assert.ok(readmeZh58.includes(needle), `README.md 冲突策略段缺：${needle}`);
+    }
+    for (const needle of ["reject", "Keep disk version", "Save my copy", "Cancel", ".conflict-*.canvas"]) {
+      assert.ok(readmeEn58.includes(needle), `README_EN.md 冲突策略段缺：${needle}`);
+    }
+    ok("T02 冲突策略统一：外部 MCP 四工具过期 mtime 均 isError 整批拒绝且零文件生成；界面默认冲突不落盘，显式 saveConflictCopy 两次生成不同毫秒副本且主画布/路径不变；玄关、画布清单、标本库过滤冲突副本；界面三选一与 README 中英文一致");
 
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {

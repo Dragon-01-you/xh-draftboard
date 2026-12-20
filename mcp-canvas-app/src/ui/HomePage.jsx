@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isConflictCopyPath } from "../core/conflict-policy.js";
 import { copyOf } from "./home-copy.js";
 import { demoOverview } from "./home-demo.js";
 import { readProfile, writeProfile } from "./home-profile.js";
@@ -62,8 +63,22 @@ export function HomePage({
     try {
       const result = await bridge.listWorkspaceOverview();
       if (result && Array.isArray(result.folders)) {
+        // 玄关清单默认过滤冲突副本（*.conflict-*.canvas 与 *.conflict.canvas），不把副本当成新卡展示。
+        const folders = result.folders
+          .map((folder) => {
+            const items = Array.isArray(folder.items)
+              ? folder.items.filter((item) => item && !isConflictCopyPath(item.path))
+              : [];
+            return {
+              ...folder,
+              items,
+              sealedCount: items.filter((item) => item.sealed === true).length,
+              activeCount: items.filter((item) => !item.sealed).length,
+            };
+          })
+          .filter((folder) => folder.items.length > 0);
         setOverview({
-          folders: result.folders,
+          folders,
           skills: Array.isArray(result.skills) ? result.skills : [],
           vaultDir: result.vaultDir || "",
         });

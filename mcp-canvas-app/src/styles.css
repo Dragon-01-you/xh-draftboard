@@ -1439,6 +1439,16 @@ html[data-theme="dark"] {
   font-size: 11px;
   cursor: pointer;
 }
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.conflict-bar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 @media (hover: hover) and (pointer: fine) {
   .conflict-bar button:hover { background: var(--orange); color: var(--on-orange); }
 }

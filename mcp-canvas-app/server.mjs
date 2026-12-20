@@ -74,6 +74,7 @@ import {
 } from "./src/core/layout.js";
 import { validateLayoutOps, LAYOUT_OP_NAMES } from "./src/core/ops-schema.js";
 import { analyzeCanvas, formatGrowthLogEntry } from "./src/core/detective.js";
+import { isConflictCopyPath } from "./src/core/conflict-policy.js";
 import {
   buildZipFromPlan,
   collectReferencedAssetPaths,
@@ -802,12 +803,20 @@ async function conflictPathOf(target) {
   return candidate;
 }
 
-/** 时间戳守卫：外部改过就另存带毫秒时间戳的独立冲突副本，绝不覆盖原文件。 */
-async function guardedWrite(target, canvas, meta, expectedMtimeMs, growth = null) {
+/**
+ * 时间戳守卫：默认 onConflict: "reject" 只回报冲突，不写主画布也不生成任何副本；
+ * 只有界面显式点「另存我的副本」传 onConflict: "saveCopy" 才另存带毫秒时间戳的独立冲突副本，主画布一字不动。
+ */
+async function guardedWrite(target, canvas, meta, expectedMtimeMs, growth = null, options = {}) {
+  const onConflict = options && options.onConflict === "saveCopy" ? "saveCopy" : "reject";
   const stat = await statSafe(target);
   const current = stat ? stat.mtimeMs : 0;
-  if (typeof expectedMtimeMs === "number" && Number.isFinite(expectedMtimeMs)
-    && Math.abs(current - expectedMtimeMs) > 2) {
+  const stale = typeof expectedMtimeMs === "number" && Number.isFinite(expectedMtimeMs)
+    && Math.abs(current - expectedMtimeMs) > 2;
+  if (stale || onConflict === "saveCopy") {
+    if (onConflict !== "saveCopy") {
+      return { saved: false, conflict: true, conflictPath: "", latestMtimeMs: current };
+    }
     const conflictPath = await conflictPathOf(target);
     const written = await writeCanvas(conflictPath, canvas, meta, null);
     return { saved: false, conflict: true, conflictPath, latestMtimeMs: current, ...written };
@@ -835,9 +844,9 @@ function sameNodePayload(a, b) {
 }
 
 /**
- * 统一写入守卫：apply_layout_ops / patch_canvas_nodes / patch_canvas_edges / app_save_canvas 共用。
+ * 统一写入守卫：apply_layout_ops / patch_canvas_nodes / patch_canvas_edges / apply_six_zone_template / app_save_canvas 共用。
  * 判定集中在 judgeWrite 这个纯函数里：锁卡、问题卡保护、需确认档三道闸一次查完。
- * 通过后再走时间戳守卫，冲突另存，绝不覆盖原文件。
+ * 通过后再走时间戳守卫：默认 onConflict: "reject" 整批不落盘，只有界面显式另存副本才传 onConflict: "saveCopy"。
  */
 async function guardWrite({
   actor = "ai",
@@ -853,6 +862,7 @@ async function guardWrite({
   canvas,
   nextMeta = null,
   growth = null,
+  onConflict = "reject",
 }) {
   const lockSource = lockMeta || meta;
   const decision = judgeWrite({
@@ -874,7 +884,7 @@ async function guardWrite({
   if (ops && actor !== "human") assertBlueprintWithinLimit(ops, { meta });
   let softAlerts = [];
   if (ops) softAlerts = checkSoftBudget(ops, { meta });
-  const written = await guardedWrite(target, canvas, nextMeta || meta || createEmptyMeta(), expectedMtimeMs, growth);
+  const written = await guardedWrite(target, canvas, nextMeta || meta || createEmptyMeta(), expectedMtimeMs, growth, { onConflict });
   return { ...written, softAlerts };
 }
 
@@ -894,6 +904,11 @@ function textBlock(text) {
 
 function fail(message) {
   return { content: [textBlock(message)], isError: true };
+}
+
+/** 外部 MCP / 机器人通道收到过期 mtimeMs 时的统一拒绝文案：不写主画布，也不生任何副本。 */
+function staleMtimeFail(tool) {
+  return fail(`文件已被外部改动，请先重新调用 canvas_state 取最新 mtimeMs 后重试（${tool} 整批拒绝：主画布与 .conflict-*.canvas 副本均未写入，未生成任何文件）。`);
 }
 
 function detectiveOf(canvas, meta) {
@@ -1012,6 +1027,8 @@ async function listCanvasFiles(dir, depth = 2) {
       continue;
     }
     if (!/\.canvas$/i.test(entry.name)) continue;
+    // 冲突副本（*.conflict-*.canvas 与 *.conflict.canvas）不进画布清单，避免被当成新画布。
+    if (isConflictCopyPath(entry.name)) continue;
     try {
       await resolveInsideVaultRealPath(full);
     } catch {
@@ -1256,7 +1273,7 @@ registerAppTool(
   "patch_canvas_nodes",
   {
     title: "改画布节点",
-    description: "按 ID 增改删画布节点并同步扩展元数据；写盘前校验修改时间戳，冲突时另存不覆盖。已锁定（locked: true）的节点一律物理拒写，删也不行。公开通道没有宿主凭证时一律按机器人处理。",
+    description: "按 ID 增改删画布节点并同步扩展元数据；写盘前校验修改时间戳，过期时整批拒绝并返回 isError（不写主画布，也不生成 .conflict-*.canvas 副本）。已锁定（locked: true）的节点一律物理拒写，删也不行。公开通道没有宿主凭证时一律按机器人处理。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
       upsertNodes: z.array(z.record(z.any())).optional().describe("要新增或更新的节点数组，字段同 JSON Canvas 1.0；可另带 role、frontierStatus 等扩展字段，只会落进 meta"),
@@ -1346,17 +1363,8 @@ registerAppTool(
         const canvasPath = relOf(target);
 
         if (result.conflict) {
-          await appendLog({ kind: "conflict", canvasPath, actor, tool: "patch_canvas_nodes", conflictPath: relOf(path.resolve(result.conflictPath)) });
-          return {
-            content: [textBlock(`检测到外部修改，已另存到 ${relOf(path.resolve(result.conflictPath))}，原文件未动。请重新加载最新画布。`)],
-            structuredContent: {
-              canvasPath,
-              conflict: true,
-              conflictPath: relOf(path.resolve(result.conflictPath)),
-              latestMtimeMs: result.latestMtimeMs,
-              aiHighlightIds: [],
-            },
-          };
+          // 外部 MCP 通道过期：整批拒绝，主画布与冲突副本都不落盘。
+          return staleMtimeFail("patch_canvas_nodes");
         }
 
         const detective = detectiveOf(result.canvas);
@@ -1455,17 +1463,8 @@ registerAppTool(
       const canvasPath = relOf(target);
 
       if (result.conflict) {
-        await appendLog({ kind: "conflict", canvasPath, actor, tool: "patch_canvas_edges" });
-        return {
-          content: [textBlock(`检测到外部修改，已另存到 ${relOf(path.resolve(result.conflictPath))}，原文件未动。`)],
-          structuredContent: {
-            canvasPath,
-            conflict: true,
-            conflictPath: relOf(path.resolve(result.conflictPath)),
-            latestMtimeMs: result.latestMtimeMs,
-            aiHighlightIds: [],
-          },
-        };
+        // 外部 MCP 通道过期：整批拒绝，主画布与冲突副本都不落盘。
+        return staleMtimeFail("patch_canvas_edges");
       }
 
       await appendLog({
@@ -1500,10 +1499,11 @@ registerAppTool(
   "apply_six_zone_template",
   {
     title: "铺开六分区母版（示例母版 · 兼容工具）",
-    description: "示例母版，非默认强制流程：新建画布默认只落单问题卡种子（buildAnchorSeed，即一张 role: problem 的问题卡），绝不自动铺这套教学母版。需要时可在空白处手动追加 G0 导航条与区 1~区 5 骨架；reset 模式会先查锁卡，只要画布里存在 locked: true 的节点，人类通道也一律拒写，绝不静默清空。公开通道没有宿主凭证时一律按机器人处理，清空重铺会被需确认（confirm）档拦下。",
+    description: "示例母版，非默认强制流程：新建画布默认只落单问题卡种子（buildAnchorSeed，即一张 role: problem 的问题卡），绝不自动铺这套教学母版。需要时可在空白处手动追加 G0 导航条与区 1~区 5 骨架；reset 模式会先查锁卡，只要画布里存在 locked: true 的节点，人类通道也一律拒写，绝不静默清空。公开通道没有宿主凭证时一律按机器人处理，清空重铺会被需确认（confirm）档拦下。带 expectedMtimeMs 且文件已被外部改动时整批拒绝，不写主画布也不生成冲突副本。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
       mode: z.enum(["append", "reset"]).optional().describe("append 在旁边追加（默认），reset 清空后重铺"),
+      expectedMtimeMs: z.number().optional().describe("上次读到的磁盘 mtime；与真实值不符则整批拒绝，不写主画布也不生冲突副本"),
       actor: z.enum(["human", "ai"]).optional().describe("谁在写，默认 ai；只有带宿主凭证时 human 才被承认"),
       appToken: z.string().optional().describe(APP_TOKEN_DESC),
     },
@@ -1555,7 +1555,7 @@ registerAppTool(
         targetIds: guardTargets,
         existingIds: new Set(targetIds),
         ops: budgetOps,
-        expectedMtimeMs: data.mtimeMs,
+        expectedMtimeMs: typeof (args && args.expectedMtimeMs) === "number" ? args.expectedMtimeMs : data.mtimeMs,
         target,
         canvas,
         growth: {
@@ -1567,16 +1567,8 @@ registerAppTool(
       });
       const canvasPath = relOf(target);
       if (result.conflict) {
-        await appendLog({ kind: "conflict", canvasPath, actor, tool: "apply_six_zone_template" });
-        return {
-          content: [textBlock(`检测到外部修改，母版已另存到 ${relOf(path.resolve(result.conflictPath))}。`)],
-          structuredContent: {
-            canvasPath,
-            conflict: true,
-            conflictPath: relOf(path.resolve(result.conflictPath)),
-            aiHighlightIds: [],
-          },
-        };
+        // 外部 MCP 通道过期：整批拒绝，主画布与冲突副本都不落盘。
+        return staleMtimeFail("apply_six_zone_template");
       }
 
       const summary = makeSummary(result.canvas);
@@ -1683,7 +1675,7 @@ registerAppTool(
   "app_save_canvas",
   {
     title: "存整张画布",
-    description: "宿主界面专用：必须带宿主凭证，缺凭证一律拒绝。按时间戳守卫写盘：外部改过就生成带毫秒时间戳的 .conflict-*.canvas 冲突副本，绝不覆盖原文件。写盘同时向同目录 .log.md 追加一条成长记录，通道与工具名如实落账。整张保存的返回体带 alerts（侦探告警 + 软预算告警，超出只告警不阻断）。手绘标注（annotations）是唯一规范笔画存储，只存 .canvas.meta.json；uiStateOnly: true 时只把 viewport / selection 写进 .canvas.meta.json，不改 .canvas 正文、不写成长日志。",
+    description: "宿主界面专用：必须带宿主凭证，缺凭证一律拒绝。按时间戳守卫写盘：外部改过时默认整批拒绝（saved: false、conflict: true、conflictPath: 空串），绝不覆盖主画布，也不写任何冲突副本；只有调用方显式传 saveConflictCopy: true（界面点「另存我的副本」）才把当前内容另存为带毫秒时间戳的 .conflict-*.canvas 副本，主画布一字不动，当前画布路径也不切到副本。写盘同时向同目录 .log.md 追加一条成长记录，通道与工具名如实落账。整张保存的返回体带 alerts（侦探告警 + 软预算告警，超出只告警不阻断）。手绘标注（annotations）是唯一规范笔画存储，只存 .canvas.meta.json；uiStateOnly: true 时只把 viewport / selection 写进 .canvas.meta.json，不改 .canvas 正文、不写成长日志。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，省略则用默认画布"),
       canvas: z.record(z.any()).optional().describe("完整画布对象，含 nodes 与 edges；uiStateOnly 时可不传"),
@@ -1691,6 +1683,7 @@ registerAppTool(
       expectedMtimeMs: z.number().optional().describe("打开画布时拿到的修改时间戳"),
       viewport: z.record(z.any()).optional().describe("视图状态 { zoom, x, y, w, h }，随整张保存写入 meta.viewport"),
       selection: z.array(z.string()).optional().describe("当前选中节点 ID 数组，随整张保存写入 meta.selection"),
+      saveConflictCopy: z.boolean().optional().describe("仅冲突时生效：true 表示显式把当前内容另存为 .conflict-*.canvas 副本；仍不覆盖主画布，当前画布路径不切到副本"),
       uiStateOnly: z.boolean().optional().describe("只持久化 viewport / selection 到 .canvas.meta.json（需宿主凭证），不改 .canvas 正文与成长日志"),
       appToken: z.string().optional().describe(APP_TOKEN_DESC),
     },
@@ -1788,6 +1781,7 @@ registerAppTool(
         expectedMtimeMs: args.expectedMtimeMs,
         target,
         canvas: incoming,
+        onConflict: args.saveConflictCopy === true ? "saveCopy" : "reject",
         growth: {
           action: `${actorLabelOf(actor)}·app_save_canvas 存整张画布`,
           changedNodes: changedIds.length,
@@ -1798,15 +1792,18 @@ registerAppTool(
       const canvasPath = relOf(target);
 
       if (result.conflict) {
-        const conflictPath = relOf(path.resolve(result.conflictPath));
-        await appendLog({ kind: "conflict", canvasPath, actor, tool: "app_save_canvas", conflictPath });
+        const copyPath = result.conflictPath ? relOf(path.resolve(result.conflictPath)) : "";
+        await appendLog({ kind: "conflict", canvasPath, actor, tool: "app_save_canvas", conflictPath: copyPath, saveCopy: Boolean(copyPath) });
+        const message = copyPath
+          ? `检测到外部修改：主画布未被覆盖，当前内容已另存为副本 ${copyPath}（当前画布仍指向主画布 ${canvasPath}）`
+          : "检测到外部修改：主画布未被覆盖，默认不生成冲突副本。请选择「保留磁盘新版」或「另存我的副本」。";
         return {
-          content: [textBlock(`检测到外部修改，已另存到 ${conflictPath}`)],
+          content: [textBlock(message)],
           structuredContent: {
             saved: false,
             conflict: true,
             canvasPath,
-            conflictPath,
+            conflictPath: copyPath,
             latestMtimeMs: result.latestMtimeMs,
           },
         };
@@ -2488,6 +2485,8 @@ async function collectTopicFiles(dirAbs, depth = 2) {
     const stat = await statSafe(full);
     const mtimeMs = stat ? stat.mtimeMs : 0;
     if (/\.canvas$/i.test(entry.name)) {
+      // 冲突副本只在磁盘留档，玄关清单默认排除，免得用户以为同一张卡重复或丢了。
+      if (isConflictCopyPath(entry.name)) continue;
       canvases.push({ path: relOf(full), title: entry.name.replace(/\.canvas$/i, ""), mtimeMs });
     } else if (/\.card\.md$/i.test(entry.name)) {
       const info = await readCardInfo(full);
@@ -4550,7 +4549,7 @@ server.registerTool(
     description: [
       "一次提交一组语义操作：服务端一次校验、一次写盘、返回 diff 与最新 mtime。任何一条不合法就整批拒绝，绝不写半批。",
       "软预算（只告警、不阻断）：① 单轮建议最多新增 24 张卡，其中结论卡（addConclusion 或旧调用名 role: spine）建议最多 12 张；② 任意单卡正文建议最多 800 字，蓝图（display: \"frameless-media\" 且正文带 <svg>）豁免这条、改受 20000 字符安全上限约束（超限仍整批硬拒）；③ 超出软预算照常落盘，只在返回结果 structuredContent.alerts 与文本末尾追加 { code: \"budget_cards\" | \"budget_conclusions\" | \"budget_chars\", severity: \"warn\", message } 软告警。",
-      "硬保护（服务端强制，不靠提示词）：① 已锁定（locked: true）的节点与问题卡（role: problem）受保护，机器人不得改写、移动或删除；② 写盘前校验 expectedMtimeMs，冲突直接拒，另存不覆盖；③ 路径防穿越、损坏 JSON 与权限 confirm 拦截仍硬拒。",
+      "硬保护（服务端强制，不靠提示词）：① 已锁定（locked: true）的节点与问题卡（role: problem）受保护，机器人不得改写、移动或删除；② 写盘前校验 expectedMtimeMs，过期时整批拒绝并返回错误，不写主画布也不生成任何冲突副本；③ 路径防穿越、损坏 JSON 与权限 confirm 拦截仍硬拒。",
       "规范语义角色固定 5 个：problem（问题卡）/ material（材料、证据、事实）/ claim（判断、假设、草稿、主干）/ decision（已确认取舍，带 cost 与 frontierStatus）/ action（下一步与验收动作）；文件夹代表不占角色，记 container: \"folder\"。旧角色名（anchor / fact / evidence / frameless-title / frameless-media / card / draft / spine / stack）只在读入迁移层出现，写盘一律落规范名；无框形态收进 display（frameless-title / frameless-media）。",
       "支持操作：addCard（可用 anchorId + direction 自动算相对槽位，也可给 x/y）、addConclusion、addGroup、connect（带 semantic 与 strength，自动同步官方 label）、fold / unfold（只改 foldedGroupId 与 archiveTier，绝不删除节点 id）、lock / unlock、setPermission、decideFrontier（拍板后自动解锁前置已满足的受阻卡）、rejectBranch、proposeEdit、updateCard、moveNode（移动节点到新坐标）、layoutSpine（横向主干布局，可带问题卡与挂载材料）、layoutMindmap（思维导图分支布局）、resolveProposal、stack / unstack / addToStack / removeFromStack。",
       "程序化布局：layoutSpine 与 layoutMindmap 由服务端算好 8px 栅格坐标并保证零重叠，layoutSpine 还会在主干与材料最底边之下返回 understandingZoneY（个人理解自由区分隔线），只留空白区、不替人自动生成理解区成品卡。",
@@ -4582,7 +4581,7 @@ server.registerTool(
       if (typeof expected === "number" && Number.isFinite(expected)) {
         if (!stat) throw new Error(`画布还不存在，无法用 expectedMtimeMs 校验：${relOf(target)}`);
         if (Math.abs(currentMtime - expected) > 2) {
-          throw new Error(`画布已被外部改动（磁盘 mtime ${currentMtime}，你提交的 expectedMtimeMs ${expected}），整批拒绝，一个字都没写。请重新调 canvas_state 取最新时间戳。`);
+          throw new Error(`文件已被外部改动，请先重新调用 canvas_state 取最新 mtimeMs 后重试（画布已被外部改动：磁盘 mtime ${currentMtime}，你提交的 expectedMtimeMs ${expected}；整批拒绝，一个字都没写，主画布与 .conflict-*.canvas 副本均未生成）。`);
         }
       }
       const data = await readCanvas(target);
@@ -4658,18 +4657,8 @@ server.registerTool(
       const canvasPath = relOf(target);
 
       if (result.conflict) {
-        await appendLog({ kind: "conflict", canvasPath, actor, tool: "apply_layout_ops", conflictPath: relOf(path.resolve(result.conflictPath)) });
-        return {
-          content: [textBlock(`写盘瞬间发现画布被外部改动，已另存到 ${relOf(path.resolve(result.conflictPath))}，原文件未动。请重新读状态再提交。`)],
-          structuredContent: {
-            saved: false,
-            conflict: true,
-            canvasPath,
-            conflictPath: relOf(path.resolve(result.conflictPath)),
-            latestMtimeMs: result.latestMtimeMs,
-            diff,
-          },
-        };
+        // 写盘瞬间发现外部改动：与前置校验一致，整批拒绝且不落任何文件。
+        return staleMtimeFail("apply_layout_ops");
       }
 
       const summary = makeSummary(result.canvas);
