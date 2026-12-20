@@ -4,6 +4,26 @@ export const PERMISSION_LABEL = Object.freeze({
   confirm: "需确认",
 });
 
+/** 外部写入提醒条：干净态自动同步，有未保存改动时只提醒、绝不静默覆盖。 */
+export const EXTERNAL_SYNC_COPY = Object.freeze({
+  zh: Object.freeze({
+    lead: "磁盘有新变化（外部写入）",
+    syncDisk: "同步磁盘新版",
+    keepMine: "保留我的编辑（先不覆盖）",
+    autoSynced: "检测到外部写入，已自动同步最新画布",
+    syncFailed: (message) => `同步磁盘新版失败：${message}`,
+    keptMine: "已保留你的编辑（先不覆盖磁盘）；磁盘新版仍在，之后保存前会先提示冲突",
+  }),
+  en: Object.freeze({
+    lead: "Disk changed (external write)",
+    syncDisk: "Sync disk version",
+    keepMine: "Keep my edits (do not overwrite yet)",
+    autoSynced: "External write detected: synced the latest canvas automatically",
+    syncFailed: (message) => `Sync disk version failed: ${message}`,
+    keptMine: "Kept your edits (disk not overwritten yet); disk changes remain and saving will ask before overwriting",
+  }),
+});
+
 /** 界面冲突三选一：保留磁盘新版 / 另存我的副本 / 取消；主画布路径始终不切走。 */
 export const CONFLICT_COPY = Object.freeze({
   zh: Object.freeze({

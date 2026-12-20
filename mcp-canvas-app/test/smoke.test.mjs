@@ -32,6 +32,14 @@ import {
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
 import { isConflictCopyPath } from "../src/core/conflict-policy.js";
 import {
+  buildCanvasUrl,
+  hasExternalChange,
+  isExternalMtimeNewer,
+  missingCanvasNotice,
+  parseInitialCanvasPath,
+  planExternalSync,
+} from "../src/core/canvas-url.js";
+import {
   INLINE_EDITOR_MAX_HEIGHT,
   INLINE_EDITOR_MIN_HEIGHT,
   INLINE_EMPTY_NOTICE,
@@ -12653,6 +12661,179 @@ async function main() {
       assert.ok(readmeEn58.includes(needle), `README_EN.md 冲突策略段缺：${needle}`);
     }
     ok("T02 冲突策略统一：外部 MCP 四工具过期 mtime 均 isError 整批拒绝且零文件生成；界面默认冲突不落盘，显式 saveConflictCopy 两次生成不同毫秒副本且主画布/路径不变；玄关、画布清单、标本库过滤冲突副本；界面三选一与 README 中英文一致");
+
+    console.log("59) T03 外部写入同步与当前画布保留（Issue #35）...");
+    {
+      // 59.1 纯函数：启动恢复顺序、URL 写入与清参、外部变化判定与脏态保护
+      const canvasUrlWithPath = `?page=canvas&canvas=${encodeURIComponent("教学/01-当前画布.canvas")}`;
+      assert.equal(parseInitialCanvasPath(canvasUrlWithPath, "会话/旧画布.canvas"), "教学/01-当前画布.canvas", "启动时应优先读 URL 的 canvas 参数");
+      assert.equal(parseInitialCanvasPath("", "兜底/记住的画布.canvas"), "兜底/记住的画布.canvas", "URL 没有 canvas 参数时应回退 sessionStorage 兜底");
+      assert.equal(parseInitialCanvasPath("?page=canvas", "   "), "", "URL 与会话都没有有效画布时应返回空串交给默认画布");
+      assert.equal(parseInitialCanvasPath("?canvas=%E0%A4%A", "兜底/有效.canvas"), "兜底/有效.canvas", "URL 参数编码损坏时不应阻断会话兜底");
+      const builtCanvasUrl = buildCanvasUrl("?page=home&demo=1", "教学/01-当前画布.canvas");
+      assert.equal(builtCanvasUrl.startsWith("?page=canvas"), true, "写回地址时 page 应固定为 canvas");
+      assert.ok(builtCanvasUrl.includes(`canvas=${encodeURIComponent("教学/01-当前画布.canvas")}`), "写回地址时 canvas 参数应使用 encodeURIComponent 编码");
+      assert.ok(builtCanvasUrl.includes("demo=1"), "写回地址时应保留无关查询参数");
+      assert.equal(buildCanvasUrl("?page=canvas&canvas=old.canvas", ""), "?page=canvas", "清掉无效画布时只删 canvas 参数并保留 page=canvas");
+      assert.equal(parseInitialCanvasPath(buildCanvasUrl("", "A B/画布.canvas"), ""), "A B/画布.canvas", "写入后的地址应能被启动解析原样读回");
+
+      assert.equal(isExternalMtimeNewer(1000, 1002, 2), false, "2ms 容差内不应判为外部写入");
+      assert.equal(isExternalMtimeNewer(1000, 1003, 2), true, "超过 2ms 差值应判为外部写入");
+      const t03DiskVersion = { ok: true, exists: true, canvasPath: "A.canvas", mtimeMs: 5000, size: 321 };
+      assert.equal(hasExternalChange(t03DiskVersion, 1000), true, "磁盘 mtime 更新时 hasExternalChange 应为 true");
+      assert.equal(hasExternalChange(t03DiskVersion, 4999), false, "1ms 差值在容差内不应判为外部变化");
+      assert.equal(hasExternalChange({ ...t03DiskVersion, exists: false, mtimeMs: 0 }, 1000), false, "不存在的画布不应判为外部写入");
+      assert.equal(planExternalSync({ saveState: "synced", version: t03DiskVersion, currentMtimeMs: 1000 }), "auto", "干净态应自动同步磁盘新版");
+      assert.equal(planExternalSync({ saveState: "dirty", version: t03DiskVersion, currentMtimeMs: 1000 }), "prompt", "有未保存改动时应只提示、绝不静默覆盖");
+      assert.equal(planExternalSync({ saveState: "conflict", version: t03DiskVersion, currentMtimeMs: 1000 }), "skip", "冲突态应跳过轮询");
+      assert.equal(planExternalSync({ saveState: "saving", version: t03DiskVersion, currentMtimeMs: 1000 }), "skip", "保存中应跳过轮询");
+      assert.equal(planExternalSync({ saveState: "synced", version: t03DiskVersion, currentMtimeMs: 5000 }), "none", "mtime 相同不应触发同步");
+      assert.equal(planExternalSync({ saveState: "dirty", version: t03DiskVersion, currentMtimeMs: 1000, mutedMtimeMs: 5000 }), "none", "选择先不覆盖后同一磁盘版本不应反复提醒");
+      assert.equal(planExternalSync({ saveState: "dirty", version: { ...t03DiskVersion, mtimeMs: 6000 }, currentMtimeMs: 1000, mutedMtimeMs: 5000 }), "prompt", "磁盘再次更新后应重新提醒");
+      assert.equal(missingCanvasNotice("丢失/画布.canvas"), "找不到画布 丢失/画布.canvas，已回到默认画布", "找不到画布的提示文案不对");
+      ok("T03 纯函数：URL canvas 参数优先于会话兜底、写入与清参正确、2ms 容差与干净自动同步 / dirty 只提示 / 冲突保存中跳过均通过");
+
+      // 59.2 独立服务端点：鉴权、越界、准确 mtimeMs，以及外部 /mcp 写入后立即变化
+      const { pathToFileURL } = await import("node:url");
+      const { startStandaloneServer } = await import(pathToFileURL(STANDALONE).href);
+      const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+      const t03Root = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-mvp-t03-"));
+      const t03Rel = "T03外部同步/01-当前画布.canvas";
+      const t03Abs = path.join(t03Root, "T03外部同步", "01-当前画布.canvas");
+      let t03Inst = null;
+      let t03McpClient = null;
+      let t03McpTransport = null;
+      try {
+        t03Inst = await startStandaloneServer({ root: t03Root, port: 0, host: "127.0.0.1", quiet: true, stderr: "ignore" });
+        const t03Base = t03Inst.url.replace(/\/$/, "");
+        const t03Token = t03Inst.appToken;
+        assert.ok(t03Token && t03Token.length >= 32, "T03 独立服务未注入界面凭证");
+        const t03HomeHtml = await (await fetch(`${t03Base}/`, { signal: AbortSignal.timeout(20000) })).text();
+        assert.ok(t03HomeHtml.includes('"/api/canvas-version"'), "独立模式页面标记缺 canvasVersionEndpoint");
+
+        const t03SeedRes = await fetch(`${t03Base}/api/tool`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-xh-app-token": t03Token },
+          body: JSON.stringify({
+            name: "apply_layout_ops",
+            arguments: {
+              canvasPath: t03Rel,
+              actor: "human",
+              ops: [{ op: "addCard", id: "t03-anchor", role: "anchor", text: "### T03 当前画布\n\n- 初始写盘" }],
+            },
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
+        assert.equal(t03SeedRes.status, 200, "T03 初始画布写入 HTTP 状态不对");
+        const t03SeedData = await t03SeedRes.json();
+        assert.equal(t03SeedData.isError, false, `T03 初始画布写入失败：${t03SeedData.text}`);
+
+        const t03VersionFetch = (canvasPath, headers = {}) => fetch(
+          `${t03Base}/api/canvas-version?canvasPath=${encodeURIComponent(canvasPath)}`,
+          { headers, signal: AbortSignal.timeout(10000) },
+        );
+
+        const t03NoAuthRes = await t03VersionFetch(t03Rel);
+        assert.equal(t03NoAuthRes.status, 401, "无凭证访问 /api/canvas-version 不是 401");
+        const t03NoAuthText = await t03NoAuthRes.text();
+        assert.equal(t03NoAuthText.includes(t03Token), false, "401 响应泄露了界面凭证");
+        assert.equal(t03NoAuthText.includes(t03Inst.mcpToken), false, "401 响应泄露了 MCP 令牌");
+
+        const t03CrossRes = await t03VersionFetch(t03Rel, { "x-xh-app-token": t03Token, origin: "https://evil.example" });
+        assert.equal(t03CrossRes.status, 403, "跨源访问 /api/canvas-version 不是 403");
+        const t03CrossText = await t03CrossRes.text();
+        assert.equal(t03CrossText.includes(t03Token), false, "跨源 403 泄露了界面凭证");
+
+        const t03EscapeRes = await t03VersionFetch("../outside.canvas", { "x-xh-app-token": t03Token });
+        assert.equal(t03EscapeRes.status, 403, "越界 ../ 访问 /api/canvas-version 不是 403");
+        const t03EscapeText = await t03EscapeRes.text();
+        assert.equal(t03EscapeText.includes(t03Token), false, "越界 403 泄露了界面凭证");
+
+        const t03StatBefore = await fs.stat(t03Abs);
+        const t03OkRes = await t03VersionFetch(t03Rel, { "x-xh-app-token": t03Token });
+        assert.equal(t03OkRes.status, 200, "带合法凭证访问 /api/canvas-version 不是 200");
+        const t03OkText = await t03OkRes.text();
+        assert.equal(t03OkText.includes(t03Token), false, "200 响应泄露了界面凭证");
+        const t03VerBefore = JSON.parse(t03OkText);
+        assert.deepEqual(Object.keys(t03VerBefore).sort(), ["canvasPath", "exists", "mtimeMs", "ok", "size"], "版本端点只能返回约定的五个字段");
+        assert.equal(t03VerBefore.ok, true, "版本端点 ok 应为 true");
+        assert.equal(t03VerBefore.exists, true, "已存在画布 exists 应为 true");
+        assert.equal(t03VerBefore.canvasPath, t03Rel, "版本端点 canvasPath 应为工作区相对路径");
+        assert.equal(t03VerBefore.mtimeMs, t03StatBefore.mtimeMs, "版本端点 mtimeMs 与磁盘 stat 不一致");
+        assert.equal(t03VerBefore.size, t03StatBefore.size, "版本端点 size 与磁盘 stat 不一致");
+
+        const t03MissingRes = await t03VersionFetch("T03外部同步/不存在.canvas", { "x-xh-app-token": t03Token });
+        assert.equal(t03MissingRes.status, 200, "不存在的画布也应 200 返回 exists:false");
+        const t03Missing = await t03MissingRes.json();
+        assert.equal(t03Missing.exists, false, "不存在画布 exists 应为 false");
+        assert.equal(t03Missing.mtimeMs, 0, "不存在画布 mtimeMs 应为 0");
+
+        // 外部 /mcp（Bearer）走 apply_layout_ops 真实写盘：mtimeMs 立即变化。
+        t03McpClient = new Client({ name: "t03-external-writer", version: "1.0.0" }, { capabilities: {} });
+        t03McpTransport = new StreamableHTTPClientTransport(new URL(t03Inst.mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${t03Inst.mcpToken}` } },
+        });
+        await t03McpClient.connect(t03McpTransport);
+        await new Promise((resolve) => { setTimeout(resolve, 30); });
+        const t03Write = await t03McpClient.callTool({
+          name: "apply_layout_ops",
+          arguments: {
+            canvasPath: t03Rel,
+            actor: "human",
+            ops: [{ op: "addCard", id: "t03-mcp-new", role: "material", text: "### 外部写入\n\n- 触发页面感知" }],
+          },
+        });
+        assert.equal(t03Write.isError, undefined, `T03 外部 /mcp 写入失败：${JSON.stringify(t03Write)}`);
+        assert.equal(t03Write.structuredContent.saved, true, "T03 外部 /mcp 写入没有落盘");
+        const t03DiskAfter = JSON.parse(await fs.readFile(t03Abs, "utf8"));
+        assert.ok(t03DiskAfter.nodes.some((node) => node.id === "t03-mcp-new"), "外部 /mcp 写入的新卡不在磁盘上");
+        const t03StatAfter = await fs.stat(t03Abs);
+        const t03VerAfter = await (await t03VersionFetch(t03Rel, { "x-xh-app-token": t03Token })).json();
+        assert.equal(t03VerAfter.exists, true, "外部写入后画布应仍存在");
+        assert.equal(t03VerAfter.mtimeMs, t03StatAfter.mtimeMs, "外部写入后版本端点 mtimeMs 未对齐磁盘 stat");
+        assert.ok(t03VerAfter.mtimeMs > t03VerBefore.mtimeMs, "外部 /mcp 写入后 /api/canvas-version 的 mtimeMs 没有立即变化");
+        assert.equal(hasExternalChange(t03VerAfter, t03VerBefore.mtimeMs), true, "真实外部写入前后的版本应被 hasExternalChange 识别");
+        ok("T03 /api/canvas-version：无凭证 401、跨源 403、../ 越界 403、合法头 200 返回准确 mtimeMs/size；外部 /mcp Bearer 经 apply_layout_ops 写盘后 mtimeMs 立即变化");
+      } finally {
+        if (t03McpClient) await t03McpClient.close().catch(() => {});
+        if (t03McpTransport) await Promise.resolve(t03McpTransport.close?.()).catch(() => {});
+        if (t03Inst) await t03Inst.close().catch(() => {});
+        await fs.rm(t03Root, { recursive: true, force: true }).catch(() => {});
+      }
+
+      // 59.3 前端接线静态核验：URL / 会话持久化、加载占位、轮询同步、脏态不覆盖提醒条与样式红线
+      const appSrc59 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+      const bridgeSrc59 = await fs.readFile(path.join(HERE, "..", "src", "mcp", "bridge.js"), "utf8");
+      const standaloneSrc59 = await fs.readFile(STANDALONE, "utf8");
+      const labelsSrc59 = await fs.readFile(path.join(HERE, "..", "src", "ui", "labels.js"), "utf8");
+      const chromeSrc59 = await fs.readFile(path.join(HERE, "..", "src", "ui", "Chrome.jsx"), "utf8");
+      const canvasUrlSrc59 = await fs.readFile(path.join(HERE, "..", "src", "core", "canvas-url.js"), "utf8");
+      const cssSrc59 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      assert.ok(standaloneSrc59.includes('const CANVAS_VERSION_PATH = "/api/canvas-version"'), "standalone-server 缺 /api/canvas-version 常量");
+      assert.ok(standaloneSrc59.includes("inspectCanvasVersion") && standaloneSrc59.includes("canvasVersionEndpoint"), "standalone-server 缺版本检查实现或前端标记");
+      assert.ok(bridgeSrc59.includes("checkCanvasVersion") && bridgeSrc59.includes("canvasVersionEndpoint"), "bridge 缺 checkCanvasVersion 或端点接线");
+      assert.ok(bridgeSrc59.includes("if (!bridge.httpMode || !bridge.endpoints || !bridge.endpoints.canvasVersionEndpoint) return null;"), "bridge 非独立模式或无端点时必须返回 null");
+      assert.ok(appSrc59.includes("parseInitialCanvasPath") && appSrc59.includes("persistCanvasLocation") && appSrc59.includes("history.replaceState") && appSrc59.includes("sessionStorage"), "App 缺 URL / sessionStorage 当前画布持久化");
+      assert.ok(appSrc59.includes("missingCanvasNotice") && appSrc59.includes("找不到画布") && appSrc59.includes("已回到默认画布"), "App 缺找不到画布时的明确回退提示");
+      assert.ok(appSrc59.includes("正在载入画布…") && appSrc59.includes("canvas-loading") && appSrc59.includes('mode === "boot" ? "loading" : saveState'), "App 缺加载占位或启动态标题保护");
+      assert.ok(appSrc59.includes("EXTERNAL_POLL_MS") && appSrc59.includes("setInterval") && canvasUrlSrc59.includes("EXTERNAL_POLL_MS = 2500"), "App 缺每 2.5 秒外部写入轮询");
+      assert.ok(appSrc59.includes("document.hidden") && appSrc59.includes("planExternalSync"), "App 轮询缺页面不可见跳过或纯函数判定");
+      assert.ok(appSrc59.includes('if (saveStateRef.current !== "synced")'), "App 自动重载前必须再次确认编辑干净");
+      assert.ok(appSrc59.includes("applyLoad(fresh, { keepHistory: true })"), "App 外部同步重载应保留历史栈");
+      assert.ok(appSrc59.includes("keepExternalMine") && appSrc59.includes("syncExternalLatest") && appSrc59.includes("external-sync-bar"), "App 缺外部写入提醒条及两个处理动作");
+      assert.ok(appSrc59.includes('if (saveStateRef.current === "external") return;'), "App 外部提醒态下必须暂停自动保存");
+      for (const label of ["磁盘有新变化（外部写入）", "同步磁盘新版", "保留我的编辑（先不覆盖）"]) {
+        assert.ok(labelsSrc59.includes(label), `labels.js 缺外部同步文案：${label}`);
+        assert.ok(appSrc59.includes(label), `App.jsx 缺外部同步文案：${label}`);
+      }
+      assert.ok(labelsSrc59.includes("检测到外部写入，已自动同步最新画布"), "labels.js 缺干净态自动同步提示文案");
+      assert.ok(appSrc59.includes("检测到外部写入，已自动同步最新画布"), "App.jsx 缺干净态自动同步提示文案");
+      assert.ok(canvasUrlSrc59.includes("找不到画布 ${path}，已回到默认画布"), "canvas-url.js 缺找不到画布的明确回退提示");
+      assert.ok(chromeSrc59.includes('external: "有外部更新"') && chromeSrc59.includes('loading: "载入中"'), "Chrome 保存状态缺外部更新或载入中");
+      assert.ok(cssSrc59.includes(".canvas-loading") && cssSrc59.includes(".external-sync-bar") && cssSrc59.includes('.shell-save-dot[data-state="external"]'), "styles.css 缺加载占位 / 外部同步条 / 外部状态点样式");
+      assert.equal(/#[fF]{3}\b|#[fF]{6}\b/.test(cssSrc59), false, "styles.css 出现纯白字面量");
+      ok("T03 前端接线：URL 与 sessionStorage 持久化、加载占位不闪未命名、找不到画布明确回退、2.5 秒轮询、干净自动同步 / dirty 提醒条与暂停自动保存、样式红线全部核验");
+    }
 
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {
