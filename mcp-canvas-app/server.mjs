@@ -72,6 +72,8 @@ import {
   snap8,
   planSpineLayout,
   planMindmapLayout,
+  estimateCardHeight,
+  settleCardLayout,
 } from "./src/core/layout.js";
 import { validateLayoutOps, LAYOUT_OP_NAMES } from "./src/core/ops-schema.js";
 import {
@@ -141,7 +143,7 @@ const BLUEPRINT_CHAR_LIMIT = 20000;
 
 /** 机器人不得通过节点补丁改写的字段：锁卡、来源、权限与决策标记都归人。 */
 const ROBOT_PROTECTED_META_KEYS = Object.freeze([
-  "locked", "origin", "permissionMode", "recommended",
+  "locked", "origin", "permissionMode", "recommended", "muted",
   "frontierStatus", "archiveTier", "foldedGroupId", "verifiedAt", "humanEdited",
 ]);
 
@@ -990,6 +992,7 @@ function nodeMetaPatchOf(raw, { actor = "ai" } = {}) {
     out.origin = { kind: String(raw.origin.kind || "ai"), ref: String(raw.origin.ref || "") };
   }
   if (typeof raw.locked === "boolean" && !blocked("locked")) out.locked = raw.locked;
+  if (typeof raw.muted === "boolean" && !blocked("muted")) out.muted = raw.muted;
   if (typeof raw.verifiedAt === "string" && !blocked("verifiedAt")) out.verifiedAt = raw.verifiedAt;
   if (typeof raw.stale === "boolean") out.stale = raw.stale;
   return out;
@@ -3924,6 +3927,8 @@ function emptyDiff() {
     removedFromStack: [],
     layouts: [],
     selfRevised: [],
+    pushed: [],
+    grownGroups: [],
   };
 }
 
@@ -3947,6 +3952,13 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
     const originKind = entry.origin && typeof entry.origin === "object" ? entry.origin.kind : "";
     return (originKind === "robot" || originKind === "ai") && entry.locked !== true && entry.humanEdited !== true;
   };
+  // T10-3：写入 / 更新 / 展开卡片后的统一收尾——撞开下方节点并撑大父分组餐垫。
+  const settle = (nodeId) => {
+    const settled = settleCardLayout(canvas, meta, nodeId);
+    for (const item of settled.pushed) diff.pushed.push(item);
+    for (const item of settled.grownGroups) diff.grownGroups.push(item);
+    return settled;
+  };
 
   ops.forEach((rawOp, index) => {
     const op = rawOp && typeof rawOp === "object" ? rawOp : {};
@@ -3962,7 +3974,9 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
           throw new Error(`${at}（${kind}）给的 id 与现有节点重复：${op.id}`);
         }
         const width = Number(op.width) > 0 ? Number(op.width) : 360;
-        const height = Number(op.height) > 0 ? Number(op.height) : 200;
+        // T10-3：按宽度与中英文字符折行估算安全卡高；宁可比给定值高，也不让正文被裁掉。
+        const estimatedHeight = estimateCardHeight(text, width);
+        const height = Number(op.height) > 0 ? Math.max(Number(op.height), estimatedHeight) : estimatedHeight;
         const nearId = typeof op.near === "string" ? op.near.trim() : "";
         if (nearId && !getNode(canvas, nearId)) {
           throw new Error(`ops[${index}].near：找不到节点 ${nearId}`);
@@ -4022,9 +4036,11 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
         if (typeof op.recommended === "boolean") entry.recommended = op.recommended;
         if (typeof op.cost === "string" && op.cost.trim()) entry.cost = op.cost.replace(/\s+/g, " ").trim().slice(0, 120);
         if (typeof op.locked === "boolean") entry.locked = op.locked;
+        if (typeof op.muted === "boolean") entry.muted = op.muted;
         meta.nodesMeta[node.id] = entry;
         createdIds.add(node.id);
         diff.addedNodes.push(node.id);
+        settle(node.id);
         return;
       }
 
@@ -4147,6 +4163,7 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
         }
         if (actor === "human") entry.humanEdited = true;
         if (typeof op.locked === "boolean") entry.locked = op.locked;
+        if (typeof op.muted === "boolean") entry.muted = op.muted;
         if (isPlaceholder) {
           const fields = normalizePlaceholderFields({ shoot: op.shoot, circle: op.circle, cut: op.cut });
           if (!fields) {
@@ -4227,15 +4244,26 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
         const ids = (Array.isArray(op.nodeIds) ? op.nodeIds : []).filter((id) => typeof id === "string" && id);
         if (!ids.length) throw new Error(`${at}（unfold）缺少 nodeIds`);
         const touchedGroups = new Set();
+        const unfoldedByGroup = new Map();
         for (const id of ids) {
           const node = getNode(canvas, id);
           if (!node) throw new Error(`${at}（unfold）找不到节点：${id}`);
           assertUnlocked(meta, id);
           const entry = { ...(meta.nodesMeta[id] || {}) };
-          if (entry.foldedGroupId) touchedGroups.add(entry.foldedGroupId);
+          if (entry.foldedGroupId) {
+            touchedGroups.add(entry.foldedGroupId);
+            if (!unfoldedByGroup.has(entry.foldedGroupId)) unfoldedByGroup.set(entry.foldedGroupId, []);
+            unfoldedByGroup.get(entry.foldedGroupId).push(id);
+          }
           delete entry.foldedGroupId;
           entry.archiveTier = "open";
           meta.nodesMeta[id] = entry;
+          // T10-3：展开时按当前宽度重新估算安全卡高，并把相压邻居推开。
+          if (node.type === "text") {
+            const safeHeight = estimateCardHeight(String(node.text ?? ""), node.width);
+            if (safeHeight > Number(node.height || 0)) node.height = safeHeight;
+          }
+          settle(id);
           diff.unfolded.push(id);
         }
         for (const gid of touchedGroups) {
@@ -4245,7 +4273,23 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
             (n) => n.id !== gid && (meta.nodesMeta[n.id] || {}).foldedGroupId === gid,
           );
           if (stillFolded) continue;
-          group.height = contentHeightOf(canvas, group);
+          // T10-3：展开后先按组内卡（含刚展开的成员）重算高度与宽度，不能让 56 高的折叠条把组困住。
+          const memberIds = new Set(nodesInGroup(canvas, group).map((n) => n.id));
+          for (const mid of unfoldedByGroup.get(gid) || []) memberIds.add(mid);
+          let bottom = -Infinity;
+          let right = -Infinity;
+          for (const mid of memberIds) {
+            const member = getNode(canvas, mid);
+            if (!member) continue;
+            bottom = Math.max(bottom, member.y + member.height);
+            right = Math.max(right, member.x + member.width);
+          }
+          if (Number.isFinite(bottom)) {
+            group.height = Math.max(200, snap8(bottom - group.y + 20));
+            group.width = Math.max(Number(group.width) || 0, snap8(right - group.x + 20));
+          } else {
+            group.height = contentHeightOf(canvas, group);
+          }
           meta.nodesMeta[gid] = { ...(meta.nodesMeta[gid] || {}), archiveTier: "open" };
         }
         return;
@@ -4386,10 +4430,20 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
           }
           diff.selfRevised.push(id);
         }
-        if (node.type === "text") node.text = text;
-        else if (node.type === "group") node.label = text;
+        if (node.type === "text") {
+          node.text = text;
+          // T10-3：更新正文后重算安全卡高，撑高后把相压的邻居推开并联动撑大父分组。
+          const safeHeight = estimateCardHeight(text, node.width);
+          if (safeHeight > Number(node.height || 0)) node.height = safeHeight;
+          settle(id);
+        } else if (node.type === "group") node.label = text;
         else throw new Error(`${at}（updateCard）这张节点不是文本卡，改不了正文：${node.type}`);
-        if (actor === "human") meta.nodesMeta[id] = { ...(meta.nodesMeta[id] || {}), humanEdited: true };
+        if (actor === "human") {
+          const nextEntry = { ...(meta.nodesMeta[id] || {}), humanEdited: true };
+          // T10-3：非焦点降权（muted）只允许人自己切；机器人随正文一起送来的 muted 忽略。
+          if (typeof op.muted === "boolean") nextEntry.muted = op.muted;
+          meta.nodesMeta[id] = nextEntry;
+        }
         diff.updatedNodes.push(id);
         return;
       }
@@ -4523,6 +4577,10 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
           node.y = snap8(Number(proposal.toY));
         } else if (node.type === "text") {
           node.text = proposal.afterText;
+          // T10-3：印入改写后同样重算安全卡高并推开相压邻居。
+          const safeHeight = estimateCardHeight(String(node.text ?? ""), node.width);
+          if (safeHeight > Number(node.height || 0)) node.height = safeHeight;
+          settle(node.id);
         } else if (node.type === "group") {
           node.label = proposal.afterText;
         } else {

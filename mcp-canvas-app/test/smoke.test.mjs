@@ -33,10 +33,18 @@ import {
 } from "../src/ui/canvas-model.js";
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
 import {
+  countWrappedLines,
+  estimateCardHeight,
   findOpenViewportSlot,
+  settleCardLayout,
   viewportShowsAnyNode,
   viewportWorldRect,
 } from "../src/core/layout.js";
+import {
+  collectFoldedGroupView,
+  groupBarSize,
+  planGroupFold,
+} from "../src/core/group-fold.js";
 import { isConflictCopyPath } from "../src/core/conflict-policy.js";
 import {
   buildCanvasUrl,
@@ -14325,6 +14333,320 @@ async function main() {
       assert.equal(/#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/.test(self65), false, "smoke.test.mjs 第 65 节出现纯白字面量");
 
       ok("T10-2 前端与视觉：占位卡渲染拍什么 / 圈哪 / 省掉哪句废话三行，拖图 / 粘贴原地替换保留 id、位置与连线并按新图比例更新尺寸，Flexoki 昼夜双模虚线取景框清晰且零纯白零禁用词");
+    }
+
+    console.log("66) T10-3 自动卡高防叠压、分组一键折叠与非焦点降权（Issue #56）");
+    {
+      const srcDir66 = path.join(HERE, "..", "src");
+      const repoRoot66 = path.join(HERE, "..", "..");
+      const layoutSrc66 = await fs.readFile(path.join(srcDir66, "core", "layout.js"), "utf8");
+      const foldSrc66 = await fs.readFile(path.join(srcDir66, "core", "group-fold.js"), "utf8");
+      const storeSrc66 = await fs.readFile(path.join(srcDir66, "core", "canvas-store.js"), "utf8");
+      const schemaSrc66 = await fs.readFile(path.join(srcDir66, "core", "ops-schema.js"), "utf8");
+      const modelSrc66 = await fs.readFile(path.join(srcDir66, "ui", "canvas-model.js"), "utf8");
+      const appSrc66 = await fs.readFile(path.join(srcDir66, "ui", "App.jsx"), "utf8");
+      const frameSrc66 = await fs.readFile(path.join(srcDir66, "ui", "FrameNode.jsx"), "utf8");
+      const cardSrc66 = await fs.readFile(path.join(srcDir66, "ui", "CardNode.jsx"), "utf8");
+      const mediaSrc66 = await fs.readFile(path.join(srcDir66, "ui", "MediaNode.jsx"), "utf8");
+      const blueSrc66 = await fs.readFile(path.join(srcDir66, "ui", "BlueprintNode.jsx"), "utf8");
+      const css66 = await fs.readFile(path.join(srcDir66, "styles.css"), "utf8");
+      const serverSrc66 = await fs.readFile(SERVER, "utf8");
+      const readmeZh66 = await fs.readFile(path.join(repoRoot66, "README.md"), "utf8");
+      const readmeEn66 = await fs.readFile(path.join(repoRoot66, "README_EN.md"), "utf8");
+
+      // 66.1 自动测高：中英长文按宽度折行估算安全卡高，8px 向上取整且不矮于最小高度
+      const zhLong66 = "这是一张用来验证自动卡高的中文长文卡片，正文按宽度逐字折行也不能被裁掉。".repeat(22);
+      const enLong66 = "Automatic card height must wrap long English paragraphs safely without clipping any line of text. ".repeat(12);
+      const zhNarrow66 = estimateCardHeight(zhLong66, 280);
+      const zhWide66 = estimateCardHeight(zhLong66, 640);
+      const enH66 = estimateCardHeight(enLong66, 320);
+      assert.ok(layoutSrc66.includes("export function estimateCardHeight") && layoutSrc66.includes("export function settleCardLayout"), "layout.js 没导出自动卡高与防叠压函数");
+      assert.ok(layoutSrc66.includes("export function countWrappedLines"), "layout.js 没导出折行计数函数");
+      assert.ok(countWrappedLines(zhLong66, 280) > countWrappedLines(zhLong66, 640), "中文折行计数没随宽度收窄而变多");
+      assert.ok(countWrappedLines(enLong66, 320) > countWrappedLines(enLong66, 720), "英文折行计数没随宽度收窄而变多");
+      assert.ok(zhNarrow66 > zhWide66, "中文长文卡高没随可用宽度变窄而升高");
+      assert.ok(zhNarrow66 >= 600 && zhWide66 >= 300, `中文长文估算偏矮：窄 ${zhNarrow66} 宽 ${zhWide66}`);
+      assert.equal(zhNarrow66 % 8, 0, "自动卡高没有按 8px 栅格向上取整");
+      assert.ok(enH66 > 300 && enH66 > estimateCardHeight("Short English line.", 320), "英文长文没有按折行撑高");
+      assert.equal(estimateCardHeight("一行短字", 360), 120, "短卡不该低于最小安全高度 120");
+      const sameText66 = "同一段长文按宽度折行显示。".repeat(18);
+      assert.ok(estimateCardHeight(sameText66, 280) > estimateCardHeight(sameText66, 520), "窄卡与宽卡算出同样高度");
+
+      // 66.2 端到端：长文写入自动撑高、同点连续放置零重叠、父分组餐垫联动撑大
+      const rel66 = "66-T103.canvas";
+      const abs66 = path.join(root, rel66);
+      const metaAbs66 = `${abs66}.meta.json`;
+      const ops66 = [
+        { op: "addGroup", id: "g66", x: 0, y: 0, width: 480, height: 360, label: "自动撑大的餐垫" },
+        { op: "addCard", id: "c66-zh", x: 40, y: 40, width: 400, height: 120, text: `### 中文长文防溢出\n\n${zhLong66}` },
+        { op: "addCard", id: "c66-en", x: 40, y: 40, width: 400, height: 120, text: `### Long English\n\n${enLong66}` },
+        { op: "addCard", id: "c66-tail", x: 40, y: 40, width: 400, height: 120, text: "### 第三张\n\n连续放在同一处也不能叠" },
+      ];
+      const res66 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: rel66, ops: ops66 },
+      });
+      assert.equal(res66.isError, undefined, `T10-3 布局写入失败：${JSON.stringify(res66)}`);
+      const disk66 = JSON.parse(await fs.readFile(abs66, "utf8"));
+      const diskMeta66 = JSON.parse(await fs.readFile(metaAbs66, "utf8"));
+      const find66 = (id66) => disk66.nodes.find((item66) => item66.id === id66);
+      const zh66 = find66("c66-zh");
+      const en66 = find66("c66-en");
+      const tail66 = find66("c66-tail");
+      const group66 = find66("g66");
+      assert.ok(zh66 && en66 && tail66 && group66, "T10-3 落盘节点缺项");
+      assert.ok(zh66.height >= estimateCardHeight(zh66.text, zh66.width) && zh66.height > 120, "中文长文写入后卡高没按折行自动撑开");
+      assert.ok(en66.height >= estimateCardHeight(en66.text, en66.width) && en66.height > 120, "英文长文写入后卡高没按折行自动撑开");
+      assert.ok(zh66.height >= 600, `中文长文实际卡高偏矮：${zh66.height}`);
+      const cards66 = disk66.nodes.filter((item66) => item66.type !== "group");
+      const noOverlap66 = (label66, list66) => {
+        for (let i66 = 0; i66 < list66.length; i66 += 1) {
+          for (let j66 = i66 + 1; j66 < list66.length; j66 += 1) {
+            const a66 = list66[i66];
+            const b66 = list66[j66];
+            const hit66 = a66.x < b66.x + b66.width && b66.x < a66.x + a66.width
+              && a66.y < b66.y + b66.height && b66.y < a66.y + a66.height;
+            assert.equal(hit66, false, `${label66}出现 AABB 叠压：${a66.id} 与 ${b66.id}`);
+          }
+        }
+      };
+      noOverlap66("写入后", cards66);
+      assert.ok(res66.structuredContent.diff.pushed.length >= 2, "连续同点放置没有推开下方节点的记录");
+      assert.ok(tail66.y === 40 && en66.y > tail66.y && zh66.y > en66.y, "同点连续放置没有按顺序逐层往下推开");
+      const maxBottom66 = Math.max(...cards66.map((item66) => item66.y + item66.height));
+      const maxRight66 = Math.max(...cards66.map((item66) => item66.x + item66.width));
+      assert.ok(group66.height >= maxBottom66 + 20 - 0.01, `父分组餐垫高度没撑大：group=${group66.height} bottom=${maxBottom66}`);
+      assert.ok(group66.width >= maxRight66 + 20 - 0.01, `父分组餐垫宽度没撑大：group=${group66.width} right=${maxRight66}`);
+      assert.ok(res66.structuredContent.diff.grownGroups.some((item66) => item66.id === "g66"), "diff.grownGroups 缺 g66");
+      for (const node66 of disk66.nodes) {
+        assert.ok(Object.keys(node66).every((key66) => NODE_KEYS.includes(key66)), `自动卡高把非官方键写进了 .canvas：${Object.keys(node66).join(",")}`);
+      }
+      assert.equal("muted" in zh66 || "folded" in group66 || "foldedGeometry" in group66, false, ".canvas 混入折叠或降权私有键");
+      // 更新正文：更长文本再次撑高并推开邻居
+      const zhMid66 = "### 更新后更长\n\n" + "更新正文后还要再长一截，把下方卡片推得更远。".repeat(30);
+      const updRes66 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: rel66, ops: [{ op: "updateCard", nodeId: "c66-tail", text: zhMid66 }] },
+      });
+      assert.equal(updRes66.isError, undefined, `T10-3 updateCard 失败：${JSON.stringify(updRes66)}`);
+      const disk66b = JSON.parse(await fs.readFile(abs66, "utf8"));
+      const tail66b = disk66b.nodes.find((item66) => item66.id === "c66-tail");
+      const cards66b = disk66b.nodes.filter((item66) => item66.type !== "group");
+      assert.ok(tail66b.height >= estimateCardHeight(zhMid66, tail66b.width), "updateCard 后卡高没按新正文重新撑开");
+      noOverlap66("更新后", cards66b);
+      // 展开卡片：折进归档组再展开，卡高仍按折行兜底，零重叠，父分组高度恢复
+      const foldRes66 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: rel66,
+          ops: [
+            { op: "fold", nodeIds: ["c66-zh", "c66-en", "c66-tail"], into: "g66" },
+            { op: "unfold", nodeIds: ["c66-zh", "c66-en", "c66-tail"] },
+          ],
+        },
+      });
+      assert.equal(foldRes66.isError, undefined, `T10-3 fold/unfold 失败：${JSON.stringify(foldRes66)}`);
+      const disk66c = JSON.parse(await fs.readFile(abs66, "utf8"));
+      const cards66c = disk66c.nodes.filter((item66) => item66.type !== "group");
+      const group66c = disk66c.nodes.find((item66) => item66.id === "g66");
+      noOverlap66("折后展开", cards66c);
+      const maxBottom66c = Math.max(...cards66c.map((item66) => item66.y + item66.height));
+      assert.ok(group66c.height >= maxBottom66c + 20 - 1, "展开后父分组餐垫没恢复包住全部卡片");
+      for (const card66 of cards66c) {
+        assert.ok(card66.height >= estimateCardHeight(card66.text || "", card66.width), `展开后 ${card66.id} 卡高不足`);
+      }
+      assert.ok(foldRes66.structuredContent.diff.unfolded.length === 3, "unfold 没有记录三张展开卡");
+      ok("自动卡高防叠压端到端：中英长文写入 / 更新 / 展开时按宽度与字符折行自动撑高，同点连续放置按 AABB 逐层推开下方节点零重叠，父分组餐垫联动撑大，.canvas 只落官方键");
+
+      // 66.3 一键折叠整组：折叠收成带计数的标题条，折叠前几何只存 .canvas.meta.json，展开原位无损恢复
+      const foldCanvas66 = {
+        nodes: [
+          { id: "fg66", type: "group", x: 0, y: 0, width: 640, height: 720, label: "可折叠餐垫" },
+          { id: "fa66", type: "text", x: 40, y: 40, width: 320, height: 160, text: "甲卡" },
+          { id: "fb66", type: "text", x: 40, y: 240, width: 320, height: 160, text: "乙卡" },
+          { id: "fc66", type: "text", x: 40, y: 460, width: 320, height: 160, text: "丙卡" },
+          { id: "fout66", type: "text", x: 960, y: 40, width: 320, height: 160, text: "组外卡" },
+        ],
+        edges: [{ id: "fe66", fromNode: "fa66", fromSide: "right", toNode: "fout66", toSide: "left", label: "出组" }],
+      };
+      const metaEmpty66 = createEmptyMeta();
+      const flow66 = toFlowNodes(foldCanvas66, metaEmpty66);
+      const frame66 = flow66.find((item66) => item66.id === "fg66");
+      assert.ok(frame66 && frame66.type === "frame", "分组没有映射成 frame 视图节点");
+      const bar66 = groupBarSize("可折叠餐垫", 3);
+      assert.equal(bar66.height, 56, "折叠标题条高度不是 56");
+      assert.ok(bar66.width >= 240 && bar66.width <= 360, `折叠标题条宽度越界：${bar66.width}`);
+      const plan66 = planGroupFold(flow66, metaEmpty66, "fg66");
+      assert.equal(plan66.ok, true, "planGroupFold 折叠失败");
+      assert.equal(plan66.collapsed, true, "planGroupFold 没进入折叠态");
+      assert.equal(plan66.count, 3, `折叠计数不对：${plan66.count}`);
+      assert.deepEqual([...plan66.memberIds].sort(), ["fa66", "fb66", "fc66"], "折叠成员识别不对");
+      assert.deepEqual(plan66.nextGroupGeometry, { x: 0, y: 0, width: bar66.width, height: 56 }, "折叠后分组矩形没收成紧凑标题条");
+      assert.equal(plan66.nextMeta.nodesMeta.fg66.folded, true, "折叠标记没写侧车");
+      assert.deepEqual(plan66.nextMeta.nodesMeta.fg66.foldedGeometry, { x: 0, y: 0, width: 640, height: 720 }, "折叠前几何快照不对");
+      assert.equal(plan66.nextMeta.nodesMeta.fg66.foldedCount, 3, "侧车折叠计数不对");
+      assert.equal(frame66.width, 640, "planGroupFold 不该原地改传入节点");
+      const collapsedNodes66 = flow66.map((item66) => (
+        item66.id === "fg66"
+          ? {
+            ...item66,
+            position: { x: plan66.nextGroupGeometry.x, y: plan66.nextGroupGeometry.y },
+            width: plan66.nextGroupGeometry.width,
+            height: plan66.nextGroupGeometry.height,
+            style: { ...item66.style, width: plan66.nextGroupGeometry.width, height: plan66.nextGroupGeometry.height },
+          }
+          : item66
+      ));
+      const viewCollapsed66 = collectFoldedGroupView(collapsedNodes66, plan66.nextMeta);
+      assert.deepEqual([...viewCollapsed66.hiddenIds].sort(), ["fa66", "fb66", "fc66"], "折叠态视图没藏好组内成员");
+      assert.equal(viewCollapsed66.hiddenIds.has("fout66"), false, "组外节点被误藏");
+      assert.equal(viewCollapsed66.foldedIds.has("fg66"), true, "折叠分组未标记");
+      assert.equal(viewCollapsed66.countById.get("fg66"), 3, "折叠角标计数不对");
+      // 侧车校对保住折叠态；.canvas 只留官方键
+      const collapsedCanvas66 = {
+        nodes: foldCanvas66.nodes.map((item66) => (
+          item66.id === "fg66" ? { ...item66, width: plan66.nextGroupGeometry.width, height: 56 } : { ...item66 }
+        )),
+        edges: foldCanvas66.edges.map((item66) => ({ ...item66 })),
+      };
+      const rec66 = reconcileMeta(collapsedCanvas66, plan66.nextMeta);
+      assert.equal(rec66.nodesMeta.fg66.folded, true, "reconcileMeta 丢了 folded");
+      assert.deepEqual(rec66.nodesMeta.fg66.foldedGeometry, { x: 0, y: 0, width: 640, height: 720 }, "reconcileMeta 丢了折叠前几何");
+      assert.equal(rec66.nodesMeta.fg66.foldedCount, 3, "reconcileMeta 丢了折叠计数");
+      const cleaned66 = cleanStandardCanvas(collapsedCanvas66);
+      assert.deepEqual(cleaned66, collapsedCanvas66, ".canvas 不是干净的 JSON Canvas 1.0");
+      for (const key66 of ["folded", "foldedGeometry", "foldedCount", "muted"]) {
+        assert.equal(JSON.stringify(cleaned66).includes(`"${key66}"`), false, `.canvas 混入私有键 ${key66}`);
+      }
+      // 重载视图：toFlowNodes 按侧车藏成员并带上折叠标记与计数；连线视图层收起但不删除
+      const reload66 = toFlowNodes(cleaned66, rec66);
+      assert.equal(reload66.find((item66) => item66.id === "fg66").data.folded, true, "重载后分组没保持折叠态");
+      assert.equal(reload66.find((item66) => item66.id === "fg66").data.foldedCount, 3, "重载后折叠计数丢失");
+      for (const id66 of ["fa66", "fb66", "fc66"]) {
+        assert.equal(reload66.find((item66) => item66.id === id66).hidden, true, `重载后成员 ${id66} 没隐身`);
+      }
+      assert.equal(Boolean(reload66.find((item66) => item66.id === "fout66").hidden), false, "重载后组外卡被误藏");
+      const reloadEdges66 = toFlowEdges(cleaned66, rec66);
+      assert.equal(reloadEdges66.find((item66) => item66.id === "fe66").hidden, true, "折叠态连线视图没收起");
+      assert.equal(cleaned66.edges.length, 1, "折叠把原生连线删了");
+      // 展开：从侧车快照原样恢复位置与尺寸，清掉折叠标记，成员原位无损
+      const expand66 = planGroupFold(collapsedNodes66, plan66.nextMeta, "fg66");
+      assert.equal(expand66.ok, true, "planGroupFold 展开失败");
+      assert.equal(expand66.collapsed, false, "planGroupFold 没回到展开态");
+      assert.deepEqual(expand66.nextGroupGeometry, { x: 0, y: 0, width: 640, height: 720 }, "展开后分组位置或尺寸没有原样恢复");
+      assert.equal("folded" in expand66.nextMeta.nodesMeta.fg66, false, "展开后 folded 没清掉");
+      assert.equal("foldedGeometry" in expand66.nextMeta.nodesMeta.fg66, false, "展开后 foldedGeometry 没清掉");
+      assert.equal(collectFoldedGroupView(collapsedNodes66, expand66.nextMeta).hiddenIds.size, 0, "展开后还有成员隐身");
+      for (const id66 of ["fa66", "fb66", "fc66"]) {
+        const before66 = flow66.find((item66) => item66.id === id66);
+        const after66 = collapsedNodes66.find((item66) => item66.id === id66);
+        assert.deepEqual(after66.position, before66.position, `折叠展开过程移动了成员 ${id66}`);
+        assert.equal(after66.width, before66.width, `折叠展开过程改了成员 ${id66} 宽度`);
+        assert.equal(after66.height, before66.height, `折叠展开过程改了成员 ${id66} 高度`);
+      }
+      const expandedFrame66 = {
+        ...frame66,
+        position: { x: expand66.nextGroupGeometry.x, y: expand66.nextGroupGeometry.y },
+        width: expand66.nextGroupGeometry.width,
+        height: expand66.nextGroupGeometry.height,
+        style: { ...frame66.style, width: expand66.nextGroupGeometry.width, height: expand66.nextGroupGeometry.height },
+      };
+      assert.deepEqual(
+        { x: expandedFrame66.position.x, y: expandedFrame66.position.y, width: expandedFrame66.width, height: expandedFrame66.height },
+        { x: 0, y: 0, width: 640, height: 720 },
+        "展开后分组几何与折叠前不一致",
+      );
+      // 前端源码契约：FrameNode 角标、App 切换、canvas-store 白名单
+      assert.ok(frameSrc66.includes("frame-fold") && frameSrc66.includes("foldedCount") && frameSrc66.includes("aria-expanded") && frameSrc66.includes("toggleGroupFold"), "FrameNode 缺折叠角标与计数结构");
+      assert.ok(appSrc66.includes("function toggleGroupFold(") && appSrc66.includes("planGroupFold(nodesRef.current, metaRef.current, groupId)") && appSrc66.includes("toggleGroupFold,"), "App 没接一键折叠切换");
+      assert.ok(appSrc66.includes("foldedGroupView") && appSrc66.includes("collectFoldedGroupView(nodes, meta)"), "App 没接折叠视图层隐藏");
+      assert.ok(storeSrc66.includes("entry.folded = true") && storeSrc66.includes("entry.foldedGeometry = foldGeo") && storeSrc66.includes("entry.foldedCount"), "canvas-store 侧车校对没保住折叠几何");
+      assert.ok(foldSrc66.includes("foldedGeometry") && modelSrc66.includes("folded: foldView.foldedIds.has(node.id)"), "group-fold 或视图模型缺折叠字段");
+      ok("一键折叠整组：折叠后分组收成 56 高带计数的紧凑标题条、成员只在视图层隐身，折叠前几何只写 .canvas.meta.json，重载保持折叠态，展开原样恢复位置与尺寸且成员零位移零改尺寸");
+
+      // 66.4 非焦点降权 muted：端到端落侧车、视图透传、昼夜双模样式可辨
+      const muteRes66 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: rel66,
+          ops: [{ op: "addCard", id: "mute66", x: 1400, y: 40, width: 320, text: "### 降权卡\n\n静息半透明，悬停或选中恢复清晰", muted: true }],
+        },
+      });
+      assert.equal(muteRes66.isError, undefined, `T10-3 addCard muted 失败：${JSON.stringify(muteRes66)}`);
+      const disk66d = JSON.parse(await fs.readFile(abs66, "utf8"));
+      const meta66d = JSON.parse(await fs.readFile(metaAbs66, "utf8"));
+      const muteNode66 = disk66d.nodes.find((item66) => item66.id === "mute66");
+      assert.ok(muteNode66, "muted 节点没落盘");
+      assert.equal("muted" in muteNode66, false, ".canvas 节点混入 muted 私有键");
+      assert.equal(meta66d.nodesMeta.mute66.muted, true, "muted 状态没写进 .canvas.meta.json");
+      const rec66d = reconcileMeta(disk66d, meta66d);
+      assert.equal(rec66d.nodesMeta.mute66.muted, true, "reconcileMeta 丢了 muted");
+      assert.equal(reconcileMeta(disk66d, { ...meta66d, nodesMeta: { ...meta66d.nodesMeta, mute66: { muted: false } } }).nodesMeta.mute66.muted, undefined, "muted=false 没被清掉");
+      const flow66d = toFlowNodes(disk66d, rec66d);
+      assert.equal(flow66d.find((item66) => item66.id === "mute66").data.muted, true, "muted 没透传进前端视图");
+      assert.equal("muted" in toCanvas(flow66d, []).nodes.find((item66) => item66.id === "mute66"), false, "视图回写把 muted 写进了 .canvas");
+      // 样式：昼夜双模都有 0.6 变量与悬停 / 选中恢复 1
+      const lightStart66 = css66.indexOf(':root[data-theme="light"]');
+      const darkStart66 = css66.indexOf(':root[data-theme="dark"]');
+      const light66 = css66.slice(lightStart66, darkStart66);
+      const dark66 = css66.slice(darkStart66, css66.indexOf("* { box-sizing", darkStart66));
+      assert.ok(light66.includes("--muted-opacity: 0.6") && dark66.includes("--muted-opacity: 0.6"), "昼夜双模缺 muted 0.6 静息变量");
+      assert.ok(light66.includes("--muted-hover-opacity: 1") && dark66.includes("--muted-hover-opacity: 1"), "昼夜双模缺 muted 恢复 1 变量");
+      assert.ok(/\.react-flow__node\.node-muted\s*\{[^}]*opacity:\s*var\(--muted-opacity\)/.test(css66), "muted 静息透明度没走变量");
+      assert.ok(/\.react-flow__node\.node-muted\.selected\s*\{[^}]*opacity:\s*var\(--muted-hover-opacity\)/.test(css66), "muted 选中态没恢复满清晰");
+      assert.ok(/@media \(hover: hover\) and \(pointer: fine\)\s*\{\s*\.react-flow__node\.node-muted:hover\s*\{[^}]*opacity:\s*var\(--muted-hover-opacity\)/.test(css66), "muted 悬停恢复没包进 hover 能力媒体查询");
+      assert.ok(css66.includes(".frame-fold") && css66.includes('.frame-node[data-folded="true"]') && css66.includes(".frame-fold-count"), "styles.css 缺折叠角标或折叠态样式");
+      assert.ok(cardSrc66.includes('data-muted={data.muted ? "true" : undefined}') && mediaSrc66.includes("data-muted=") && blueSrc66.includes("data-muted="), "节点组件缺 data-muted 标记");
+      assert.ok(appSrc66.includes("function toggleMuted(") && appSrc66.includes("node-muted") && appSrc66.includes("toggleMuted,"), "App 缺 muted 切换或降权类名");
+      assert.ok(schemaSrc66.includes("muted: z.boolean().optional()") && serverSrc66.includes("typeof op.muted === \"boolean\""), "ops-schema 或 server 没接 muted 字段");
+      assert.ok(modelSrc66.includes("muted: entry.muted === true"), "canvas-model 没把 muted 读进视图");
+      ok("非焦点降权 muted：静息柔和半透明 0.6、悬停 / 选中恢复 1，昼夜双模变量齐全；状态只存 .canvas.meta.json，.canvas 零私有键");
+
+      // 66.5 诚实文档：README 中英文说明 Obsidian 原生打开的视觉退化边界
+      assert.ok(readmeZh66.includes("Obsidian 原生打开的视觉退化边界"), "README.md 缺 Obsidian 原生视觉退化边界章节");
+      for (const needle66 of ["foldedGeometry", "muted", "连线三级", "餐垫降噪", "完整不丢", "不显示带计数的标题角标"]) {
+        assert.ok(readmeZh66.includes(needle66), `README.md 退化边界说明缺要点：${needle66}`);
+      }
+      assert.ok(readmeEn66.includes("Visual degradation when opened natively in Obsidian"), "README_EN.md 缺 Obsidian native visual degradation section");
+      for (const needle66 of ["foldedGeometry", "muted", "Three-tier edges", "Group mat noise reduction", "never deleted or hidden"]) {
+        assert.ok(readmeEn66.includes(needle66), `README_EN.md degradation section missing: ${needle66}`);
+      }
+      ok("诚实文档：README.md 与 README_EN.md 均写明折叠态、muted 降权、连线三级与分组餐垫降噪只存 .meta.json，Obsidian 原生打开节点与连线完整不丢但视觉退化边界如实标注");
+
+      // 66.6 零纯白 / 零禁用词（源码与测试自身）
+      const pureWhiteHex66 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb66 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned66 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name66, text66] of [
+        ["layout.js", layoutSrc66],
+        ["group-fold.js", foldSrc66],
+        ["canvas-store.js", storeSrc66],
+        ["ops-schema.js", schemaSrc66],
+        ["canvas-model.js", modelSrc66],
+        ["App.jsx", appSrc66],
+        ["FrameNode.jsx", frameSrc66],
+        ["CardNode.jsx", cardSrc66],
+        ["MediaNode.jsx", mediaSrc66],
+        ["BlueprintNode.jsx", blueSrc66],
+        ["styles.css", css66],
+        ["server.mjs", serverSrc66],
+      ]) {
+        assert.equal(pureWhiteHex66.test(text66), false, `${name66} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb66.test(text66), false, `${name66} 出现纯白 rgb 写法`);
+        for (const word66 of banned66) assert.equal(text66.includes(word66), false, `${name66} 命中禁用词`);
+      }
+      for (const [name66, text66] of [["README.md", readmeZh66], ["README_EN.md", readmeEn66]]) {
+        for (const word66 of banned66) assert.equal(text66.includes(word66), false, `${name66} 命中禁用词`);
+      }
+      const selfSrc66 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart66 = selfSrc66.indexOf('console.log("66) T10-3');
+      const selfEnd66 = selfSrc66.indexOf("console.log(`\\n全部", selfStart66);
+      assert.ok(selfStart66 > 0 && selfEnd66 > selfStart66, "smoke.test.mjs 第 66 节定位失败");
+      const self66 = selfSrc66.slice(selfStart66, selfEnd66);
+      for (const word66 of banned66) assert.equal(self66.includes(word66), false, "smoke.test.mjs 第 66 节命中禁用词");
+      assert.equal(pureWhiteHex66.test(self66), false, "smoke.test.mjs 第 66 节出现纯白字面量");
+      assert.equal(pureWhiteRgb66.test(self66), false, "smoke.test.mjs 第 66 节出现纯白 rgb 写法");
+      ok("T10-3 源码与断言自身零纯白字面量、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

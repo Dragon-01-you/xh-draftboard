@@ -188,6 +188,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
       <div
         className="media-node placeholder-node"
         data-placeholder="true"
+        data-muted={data.muted ? "true" : undefined}
         data-drop-hover={dropHover ? "true" : undefined}
         data-reserved-width={dims.width}
         data-reserved-height={dims.height}
@@ -224,7 +225,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
 
   if (isPdf) {
     return (
-      <div className="media-node pdf-node" onDoubleClick={openDrawer} title="双击在右侧栏预览 PDF">
+      <div className="media-node pdf-node" data-muted={data.muted ? "true" : undefined} onDoubleClick={openDrawer} title="双击在右侧栏预览 PDF">
         {handles}
         <div className="pdf-card">
           <div className="pdf-card-head">
@@ -247,6 +248,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
     return (
       <div
         className="media-node file-node"
+        data-muted={data.muted ? "true" : undefined}
         data-reserved-width={dims.width}
         data-reserved-height={dims.height}
         onDoubleClick={openDrawer}
@@ -271,7 +273,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
 
   if (isText || isOtherFile) {
     return (
-      <div className="media-node file-node" onDoubleClick={openDrawer} title="双击在右侧栏通读或查看">
+      <div className="media-node file-node" data-muted={data.muted ? "true" : undefined} onDoubleClick={openDrawer} title="双击在右侧栏通读或查看">
         {handles}
         <div className="file-card">
           <div className="file-card-head">
@@ -293,6 +295,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
     <div
       className="media-node"
       data-empty={src ? "false" : "true"}
+      data-muted={data.muted ? "true" : undefined}
       data-svg={isSvg ? "true" : undefined}
       data-broken={broken ? "true" : undefined}
       data-natural-ratio={dims.ratio}

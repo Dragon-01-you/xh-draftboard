@@ -22,6 +22,7 @@ export const BlueprintNode = memo(function BlueprintNode({ id, data }) {
   return (
     <div
       className="blueprint-node"
+      data-muted={data.muted ? "true" : undefined}
       title="双击在右侧栏展开原理蓝图（源码 + 预览）"
       onDoubleClick={(event) => {
         event.stopPropagation();

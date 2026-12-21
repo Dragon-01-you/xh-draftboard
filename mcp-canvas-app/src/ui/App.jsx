@@ -58,6 +58,7 @@ import {
   zoomTierOf,
 } from "./canvas-model.js";
 import { classifyFolderDropError } from "../core/folder-spatial.js";
+import { collectFoldedGroupView, planGroupFold } from "../core/group-fold.js";
 import { fitMediaBox, isImageFileName } from "../core/media-meta.js";
 import { INLINE_EMPTY_NOTICE } from "../core/inline-note.js";
 import { resolveEscLayer } from "../core/interaction-grammar.js";
@@ -1872,6 +1873,64 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     }));
     markDirty();
     notify(nextLocked ? "已锁定：AI 物理改不动这张卡" : "已解锁：AI 可以提案改它了");
+  }
+
+  /**
+   * T10-3：一键折叠 / 展开整组餐垫。
+   * 折叠时把分组矩形收入 .canvas.meta.json（foldedGeometry），界面只留带计数的紧凑标题条；
+   * 展开时从侧车快照原样恢复分组位置与尺寸，内部节点坐标与尺寸全程不动。
+   */
+  function toggleGroupFold(groupId) {
+    const plan = planGroupFold(nodesRef.current, metaRef.current, groupId);
+    if (!plan || !plan.ok) {
+      notify("找不到这个分组：可能已被删除或还在文件夹里");
+      return false;
+    }
+    pushHistory();
+    const geo = plan.nextGroupGeometry;
+    setNodes((prev) => prev.map((item) => (
+      item.id === groupId
+        ? {
+          ...item,
+          position: { x: geo.x, y: geo.y },
+          width: geo.width,
+          height: geo.height,
+          style: { ...item.style, width: geo.width, height: geo.height },
+          data: { ...item.data, folded: plan.collapsed, foldedCount: plan.count },
+        }
+        : item
+    )));
+    setMeta(plan.nextMeta);
+    markDirty();
+    notify(plan.collapsed
+      ? `已折叠整组：${plan.count} 项收成紧凑标题条，展开原样恢复位置与尺寸`
+      : `已展开整组：${plan.count} 项回到原位与原尺寸`);
+    return true;
+  }
+
+  /** T10-3：非焦点降权（muted）。静息半透明，悬停或选中时界面回到满清晰。 */
+  function toggleMuted(nodeId) {
+    const node = nodesRef.current.find((item) => item && item.id === nodeId);
+    if (!node) return false;
+    if (node.type === "frame") {
+      notify("分组餐垫不走降权：想退后就直接折叠整组");
+      return false;
+    }
+    const entry = (metaRef.current.nodesMeta || {})[nodeId] || {};
+    const nextMuted = entry.muted !== true;
+    pushHistory();
+    setNodes((prev) => prev.map((item) => (
+      item.id === nodeId ? { ...item, data: { ...item.data, muted: nextMuted } } : item
+    )));
+    setMeta((prev) => {
+      const nextEntry = { ...(prev.nodesMeta[nodeId] || {}) };
+      if (nextMuted) nextEntry.muted = true;
+      else delete nextEntry.muted;
+      return { ...prev, nodesMeta: { ...prev.nodesMeta, [nodeId]: nextEntry } };
+    });
+    markDirty();
+    notify(nextMuted ? "已降权：静息半透明，悬停或选中恢复清晰" : "已取消降权：恢复正常显示");
+    return true;
   }
 
   function updateEdgeLabel(edgeId, label) {
@@ -4397,6 +4456,8 @@ function clearInhale(stackId) {
       kind: node.type,
       frontier: node.data && node.data.frontierStatus === "frontier",
       locked: Boolean((entry && entry.locked === true) || (node.data && node.data.locked)),
+      muted: entry.muted === true,
+      folded: entry.folded === true,
       folderIcon: normalizeFolderIcon(entry.folderIcon || node.data?.folderIcon || ""),
       count: picked.length,
       canUnpackGroup: node.type === "stack" && entry.packedFromGroup === true && Boolean(entry.originGroup),
@@ -5072,6 +5133,8 @@ function clearInhale(stackId) {
     updateTitle,
     resizeNode,
     toggleLock,
+    toggleGroupFold,
+    toggleMuted,
     updateEdgeLabel,
     resolveProposal,
     readAsset,
@@ -5184,6 +5247,12 @@ function clearInhale(stackId) {
     [nodes, folderColorPreview],
   );
 
+  // T10-3：折叠整组的成员只在视图层隐身，分组位置与尺寸由 meta.foldedGeometry 快照兜底。
+  const foldedGroupView = useMemo(
+    () => collectFoldedGroupView(nodes, meta),
+    [nodes, meta],
+  );
+
   // 聚光灯与牌堆只改视图层：成员与原连线保留在底表，渲染态按叠收放实时映射。
   const viewNodes = useMemo(() => {
     const nodesMeta = meta.nodesMeta || {};
@@ -5205,6 +5274,9 @@ function clearInhale(stackId) {
       // 只有问题卡且加载了合法扩展时才挂 Harness 数据；卸载后 data 里不留任何残留。
       if (node.data && node.data.role === "problem" && harnessExt) {
         data.harnessExt = harnessExt;
+      }
+      if (foldedGroupView.hiddenIds.has(node.id)) {
+        return { ...node, hidden: true, data };
       }
       if (fileStackFolded.has(node.id)) {
         return { ...node, hidden: true, data };
@@ -5271,17 +5343,34 @@ function clearInhale(stackId) {
       if (node.type === "card" && cardTitleEdit && cardTitleEdit.id === node.id) {
         data.titleEditNonce = cardTitleEdit.nonce;
       }
-      const next = { ...node, data };
+      let foldedFrame = false;
+      if (node.type === "frame") {
+        const entry = nodesMeta[node.id] || {};
+        foldedFrame = entry.folded === true;
+        data = {
+          ...data,
+          folded: foldedFrame,
+          foldedCount: foldedGroupView.countById.get(node.id) || Math.max(0, Number(entry.foldedCount) || 0),
+        };
+      }
+      // 折叠态标题条不允许拖走：展开时必须按侧车快照原样回到折叠前的位置与尺寸。
+      const next = foldedFrame ? { ...node, data, draggable: false } : { ...node, data };
       if (!spotlight || spotlight.nodeIds.has(node.id)) return next;
       return { ...next, className: "spot-dim" };
     });
-    return applyStackMeta(mapped, meta);
-  }, [nodes, meta, spotlight, singleSelected, dropStackId, dropInvalid, inhale, renamingStackId, createdStackId, cardTitleEdit, harnessExt, previewedNodes, folderColorPreview, colorConfirm, theme]);
+    return applyStackMeta(mapped, meta).map((node) => {
+      const entry = nodesMeta[node.id] || {};
+      const muted = entry.muted === true || (node.data && node.data.muted === true);
+      if (!muted) return node;
+      const className = [node.className, "node-muted"].filter(Boolean).join(" ");
+      return { ...node, className, data: { ...(node.data || {}), muted: true } };
+    });
+  }, [nodes, meta, spotlight, singleSelected, dropStackId, dropInvalid, inhale, renamingStackId, createdStackId, cardTitleEdit, harnessExt, previewedNodes, folderColorPreview, colorConfirm, theme, foldedGroupView]);
 
   const flowNodes = useMemo(() => {
-    if (!stackMemberSet.size) return viewNodes;
-    return viewNodes.filter((node) => !stackMemberSet.has(node.id));
-  }, [viewNodes, stackMemberSet]);
+    if (!stackMemberSet.size && !foldedGroupView.hiddenIds.size) return viewNodes;
+    return viewNodes.filter((node) => !stackMemberSet.has(node.id) && !foldedGroupView.hiddenIds.has(node.id));
+  }, [viewNodes, stackMemberSet, foldedGroupView]);
 
   const viewEdges = useMemo(() => {
     const nonce = edgeEdit ? edgeEdit.nonce : 0;
@@ -5298,9 +5387,14 @@ function clearInhale(stackId) {
   }, [edges, meta, spotlight, edgeEdit]);
 
   const flowEdges = useMemo(() => {
-    if (!stackMemberSet.size) return viewEdges;
-    return viewEdges.filter((edge) => !stackMemberSet.has(edge.source) && !stackMemberSet.has(edge.target));
-  }, [viewEdges, stackMemberSet]);
+    if (!stackMemberSet.size && !foldedGroupView.hiddenIds.size) return viewEdges;
+    return viewEdges.filter((edge) => (
+      !stackMemberSet.has(edge.source)
+      && !stackMemberSet.has(edge.target)
+      && !foldedGroupView.hiddenIds.has(edge.source)
+      && !foldedGroupView.hiddenIds.has(edge.target)
+    ));
+  }, [viewEdges, stackMemberSet, foldedGroupView]);
 
   const frontierCount = useMemo(
     () => nodes.filter((node) => node.data && node.data.frontierStatus === "frontier").length,
@@ -6064,6 +6158,14 @@ function clearInhale(stackId) {
               <button
                 type="button"
                 className="ctx-item"
+                onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); toggleMuted(id); }}
+              >
+                {ctxMenu.muted ? "取消降权" : "非焦点降权"}
+                <small>静息半透明退到背景，悬停或选中回到满清晰；状态只存 .meta.json</small>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
                 disabled={ctxMenu.locked}
                 title={ctxMenu.locked ? "已锁定，先解锁再删除" : undefined}
                 onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); requestDeleteFolder(id); }}
@@ -6076,6 +6178,16 @@ function clearInhale(stackId) {
 
           {ctxMenu.mode === "card" && ctxMenu.kind !== "stack" ? (
             <>
+              {ctxMenu.kind === "frame" ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); toggleGroupFold(id); }}
+                >
+                  {ctxMenu.folded ? "展开整组" : "折叠整组"}
+                  <small>收成带计数的紧凑标题条；折叠前几何只存 .meta.json，展开原样恢复位置与尺寸</small>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="ctx-item"
@@ -6110,6 +6222,16 @@ function clearInhale(stackId) {
                 {ctxMenu.locked ? "解锁" : "锁定"}
                 <small>{ctxMenu.locked ? "解锁后 AI 才可以提案改它" : "锁定后 AI 物理改不了这张卡"}</small>
               </button>
+              {ctxMenu.kind !== "frame" ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); toggleMuted(id); }}
+                >
+                  {ctxMenu.muted ? "取消降权" : "非焦点降权"}
+                  <small>静息半透明退到背景，悬停或选中回到满清晰；状态只存 .meta.json</small>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="ctx-item"
