@@ -7,6 +7,7 @@
 import { isWheelColor } from "./color-wheel.js";
 import { normalizeFolderIcon } from "./folder-icons.js";
 import { normalizePlaceholderFields } from "./placeholder-fields.js";
+import { sanitizeFoldGeometry } from "./group-fold.js";
 
 /** 官方节点键（JSON Canvas 1.0）。 */
 export const STANDARD_NODE_KEYS = Object.freeze([
@@ -627,6 +628,18 @@ function nodeMetaEntry(node, raw, idSet) {
   const origin = normalizeOrigin(raw.origin);
   if (origin) entry.origin = origin;
   if (typeof raw.locked === "boolean") entry.locked = raw.locked;
+  // T10-3：非焦点降权只活在侧车；静息半透明由界面按 data-muted 渲染。
+  if (raw.muted === true) entry.muted = true;
+  // T10-3：分组一键折叠标记与折叠前几何快照只写侧车，.canvas 不出现任何私有键。
+  if (node.type === "group" && raw.folded === true) {
+    const foldGeo = sanitizeFoldGeometry(raw.foldedGeometry);
+    if (foldGeo) {
+      entry.folded = true;
+      entry.foldedGeometry = foldGeo;
+      const foldCount = Number(raw.foldedCount);
+      if (Number.isFinite(foldCount) && foldCount >= 0) entry.foldedCount = Math.trunc(foldCount);
+    }
+  }
   // 手拉定过高度的卡记一枚锁高标记：之后改字不再把高度强行缩回去，校对时也不能洗掉。
   if (typeof raw.heightLocked === "boolean") entry.heightLocked = raw.heightLocked;
   if (str(raw.verifiedAt)) entry.verifiedAt = str(raw.verifiedAt);

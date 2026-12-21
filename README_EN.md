@@ -67,7 +67,7 @@ Real screenshots from `test-vault/05-工程思维写作.canvas` and the mixed te
 ### Three steps
 
 ```bash
-# 1. Install dependencies and run all 179 smoke assertions
+# 1. Install dependencies and run all 199 smoke assertions
 cd mcp-canvas-app
 npm ci
 npm test
@@ -78,7 +78,7 @@ npm run standalone
 # 2B. Or run the local stdio MCP server for an AI host
 node server.mjs --root ../test-vault
 
-# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1263.2 KiB / gzip 356.5 KiB, zero external links)
+# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1301.4 KiB / gzip 367.8 KiB, zero external links)
 npm run build
 ```
 
@@ -121,6 +121,19 @@ flowchart LR
 - **UI channel (`app_save_canvas`)**: the main canvas is never overwritten; the default conflict probe writes nothing and does not silently switch the current canvas. The conflict prompt offers three choices: **Keep disk version** reloads the latest disk content and keeps the main canvas path; **Save my copy** explicitly saves the current page state to a millisecond-stamped `.conflict-*.canvas` while the current canvas still points to the main canvas (no auto-switch); **Cancel** dismisses the prompt and keeps the editor content and main canvas path unchanged.
 - **Entry and canvas lists**: `app_list_workspace_overview` and `app_list_canvases` (plus the front-end entry, library and file-switcher filters) exclude `*.conflict-*.canvas` and `*.conflict.canvas` copies by default.
 
+## Visual degradation when opened natively in Obsidian
+
+The `.canvas` file writes only official JSON Canvas 1.0 keys (node position, size, text, official `color`, edge endpoints and labels). The T10-3 additions — group fold state, non-focus `muted` dimming, three-tier edges, and noise-reduced group mat styling — live in the sibling `.canvas.meta.json` and are restored by this workbench UI. Opening the file natively in Obsidian (or any viewer that only reads `.canvas`) keeps all content intact, but the four workbench-only visual effects degrade as follows:
+
+| Capability | Stored in | What Obsidian shows natively |
+|---|---|---|
+| One-click group fold | Group rectangle in `.canvas` plus `folded` / `foldedGeometry` / `foldedCount` in `.canvas.meta.json` | The group appears as the compact rectangle without the counted title badge; member cards remain fully visible at their original coordinates and are never deleted or hidden |
+| Non-focus `muted` dimming | `nodesMeta[id].muted` in `.canvas.meta.json` | Cards render at normal opacity; the resting 0.6 translucency and hover / select restore do not appear |
+| Three-tier edges | All edges in `.canvas` plus `edgesMeta[id].tier` in `.canvas.meta.json` | Every edge and label is present, drawn as an ordinary native edge; the 2.5px spine, light curve, and thin dashed tier differences are not shown |
+| Group mat noise reduction | `.canvas.meta.json` and the UI stylesheet | Groups use Obsidian's own box styling; the low-contrast warm grey paper mat, faint border, and quiet title are not shown |
+
+Nodes, text, positions, and edges remain complete in the native view. Pre-fold geometry stays in the sidecar, so reopening this workbench expands the group back to its exact original position and size.
+
 ## Tech stack
 
 | Tech | Purpose |
@@ -130,8 +143,8 @@ flowchart LR
 | `standalone-server.mjs` | Local HTTP bridge reusing `server.mjs` single-writer safety |
 | React 18 + `@xyflow/react` | Infinite canvas, nodes, edges, semantic zoom, multi-select |
 | `SailingTocEngine` (zero external deps) | Native Euler-spring physics + SVG ship/route guide |
-| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1263.2 KiB / gzip 356.5 KiB) |
-| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 179 assertions running in temp directories |
+| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1301.4 KiB / gzip 367.8 KiB) |
+| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 199 assertions running in temp directories |
 
 ## Comparison
 
@@ -147,7 +160,7 @@ flowchart LR
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (179 assertions, isolated in temporary directories).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (199 assertions, isolated in temporary directories).
 
 ## Known limitations
 

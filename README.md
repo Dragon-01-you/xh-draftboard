@@ -84,7 +84,7 @@
 ### 三步上手
 
 ```bash
-# 1. 安装依赖，跑通全部 179 组冒烟断言
+# 1. 安装依赖，跑通全部 199 组冒烟断言
 cd mcp-canvas-app
 npm ci
 npm test
@@ -95,7 +95,7 @@ npm run standalone
 # 2B. 或作为本地 MCP 服务接入 AI 宿主（画布唯一写者）
 node server.mjs --root ../test-vault
 
-# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1263.2 KiB / gzip 356.5 KiB，零外链）
+# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1301.4 KiB / gzip 367.8 KiB，零外链）
 npm run build
 ```
 
@@ -177,9 +177,9 @@ flowchart LR
 | `standalone-server.mjs` | 本地 HTTP 桥接与资产直传，复用 `server.mjs` 单写者 |
 | React 18 + `@xyflow/react` | 无限画布、节点、连线、语义缩放与多选 |
 | `SailingTocEngine`（零第三方依赖） | 原生物理弹簧 + SVG 航线与帆船交互导览 |
-| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1263.2 KiB / gzip 356.5 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
+| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1301.4 KiB / gzip 367.8 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
 | JSON Canvas 1.0 | 画布文件格式，Obsidian 原生兼容 |
-| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，179 组断言全程在临时目录运行 |
+| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，199 组断言全程在临时目录运行 |
 
 ## 对比同类项目
 
@@ -201,6 +201,19 @@ flowchart LR
 - 11 个节点、1 张待拍板前沿卡、1 张范文长文卡（双击在右侧滑入读写栏读全文）；
 - 夜间模式下自动将铺底白矩形替换为语义纸色变量，零刺眼白块；
 - 另有 `test-vault/skills/` 下的 4 张默认知识卡片（模糊需求澄清 / 双向钢人论证 / 报错三层纠偏 / 撤助重做与收口）。
+
+## Obsidian 原生打开的视觉退化边界
+
+`.canvas` 文件只写 JSON Canvas 1.0 官方键（节点坐标、尺寸、正文、官方 `color`、连线端点与标签）。T10-3 新增的折叠态、非焦点降权、连线三级以及分组餐垫降噪样式全部保存在同目录的 `.canvas.meta.json`，由本工作台界面读取还原。用 Obsidian 原生打开（或任何只看 `.canvas` 的 JSON Canvas 1.0 查看器）时，内容完整不丢，但下面四类只属于本工作台的视觉效果会退化：
+
+| 能力 | 保存在哪 | Obsidian 原生打开时的表现 |
+|---|---|---|
+| 一键折叠整组 | `.canvas` 里的分组矩形 + `.canvas.meta.json` 的 `folded` / `foldedGeometry` / `foldedCount` | 分组显示为缩小的紧凑框，不显示带计数的标题角标；组内卡片仍按各自原坐标完整显示在画布上，不会被删除或隐藏 |
+| 非焦点降权 `muted` | `.canvas.meta.json` 的 `nodesMeta[id].muted` | 卡片以正常不透明度显示，不出现静息 0.6 半透明与悬停 / 选中恢复 |
+| 连线三级 | `.canvas` 里的全部连线 + `.canvas.meta.json` 的 `edgesMeta[id].tier` | 所有连线与标签都在，统一按原生普通连线绘制，主干 2.5px、轻弧、细虚线的分级差异不显示 |
+| 分组餐垫降噪 | `.canvas.meta.json` 与界面样式表 | 分组框沿用 Obsidian 自己的样式，本工作台的低对比暖灰纸底、极淡边框与安静标题不显示 |
+
+原生打开看到的节点、正文、位置与连线始终完整；折叠前的位置与尺寸快照留在侧车，重新用本工作台打开即可无损展开恢复。
 
 ## 常见问题
 
@@ -248,13 +261,13 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 - [x] 统一拖拽文件夹、分组一键收成文件夹、指针拖出、自由画笔图层与穿透 `Ctrl+F` 搜索
 - [x] 全站 Flexoki 亮 / 暗双模配色（`theme-config.js`）+ 4 文件 `SailingToc` 交互导览 + 中英双语界面
 - [x] 原理蓝图远景清晰标题 + 暗夜白底语义化替换 + `Shift` 多选与锁定防误删
-- [x] CI：Node 20 / 22 矩阵 + 179 组冒烟断言
+- [x] CI：Node 20 / 22 矩阵 + 199 组冒烟断言
 - [ ] V2：跨文件子白板导航与更丰富的主题字体自定义面板
 - [ ] 一键安装的分发方式（npm / 预编译发布包）
 
 ## 参与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（179 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（199 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
 
 ## 已知限制
 

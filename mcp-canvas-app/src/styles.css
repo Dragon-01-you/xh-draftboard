@@ -65,6 +65,9 @@
   --mat-border: rgba(16, 15, 15, 0.07);
   --mat-rule: rgba(16, 15, 15, 0.28);
   --mat-title: var(--ink-2);
+  /* T10-3 非焦点降权：昼夜双模共用同一静息透明度，悬停 / 选中回到 1。 */
+  --muted-opacity: 0.6;
+  --muted-hover-opacity: 1;
   --shadow-card:
     inset 0 1px 0 var(--edge-glow),
     0 1px 0 rgba(16, 15, 15, 0.04),
@@ -114,6 +117,9 @@
   --mat-border: rgba(206, 205, 195, 0.08);
   --mat-rule: rgba(206, 205, 195, 0.28);
   --mat-title: var(--ink-2);
+  /* T10-3 非焦点降权：暗底同样 0.6 静息，字仍可辨，悬停 / 选中回到 1。 */
+  --muted-opacity: 0.6;
+  --muted-hover-opacity: 1;
   --shadow-card:
     inset 0 1px 0 var(--edge-glow),
     0 1px 0 rgba(0, 0, 0, 0.4),
@@ -540,6 +546,18 @@ html[data-theme="dark"] {
   border-color: var(--rule);
 }
 .card-node[data-frontier="rejected"] { opacity: 0.62; }
+/* T10-3 非焦点降权 muted：整张节点静息柔和半透明，悬停或选中恢复满清晰。 */
+.react-flow__node.node-muted {
+  opacity: var(--muted-opacity);
+  transition: opacity var(--dur-blend) var(--ease-viscous);
+}
+.react-flow__node.node-muted.selected {
+  opacity: var(--muted-hover-opacity);
+}
+@media (hover: hover) and (pointer: fine) {
+  .react-flow__node.node-muted:hover { opacity: var(--muted-hover-opacity); }
+}
+.card-node[data-muted="true"] { border-color: var(--hairline); }
 /* 上游变脏只留一个极轻的信号圈，橙色让位给唯一焦点与选中描边。 */
 .card-node[data-stale="true"] { border-color: rgba(188, 82, 21, 0.32); }
 
@@ -1113,7 +1131,7 @@ html[data-theme="dark"] {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: calc(100% - 108px);
+  max-width: calc(100% - 176px);
   padding: 0;
   background: transparent;
   border: none;
@@ -4656,7 +4674,7 @@ html[data-theme="dark"] {
 .frame-pack {
   position: absolute;
   top: 10px;
-  right: 12px;
+  right: 92px;
   padding: 2px 8px;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -4671,6 +4689,53 @@ html[data-theme="dark"] {
 }
 @media (hover: hover) and (pointer: fine) {
   .frame-pack:hover { opacity: 1; color: var(--orange); border-color: var(--accent-line); background: var(--paper); }
+}
+
+/* —— T10-3 分组一键折叠：右上角带计数角标，折叠后整组收成 56 高紧凑标题条 —— */
+.frame-fold {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.82;
+  transition: color var(--dur-blend) var(--ease-viscous), background var(--dur-blend) var(--ease-viscous), border-color var(--dur-blend) var(--ease-viscous), opacity var(--dur-blend) var(--ease-viscous);
+}
+@media (hover: hover) and (pointer: fine) {
+  .frame-fold:hover { opacity: 1; color: var(--orange); border-color: var(--accent-line); }
+}
+.frame-fold-mark { font-size: 11px; line-height: 1; }
+.frame-fold-count { white-space: nowrap; }
+.frame-node[data-folded="true"] {
+  border-color: var(--accent-line);
+  background: var(--paper-muted);
+  cursor: default;
+  box-shadow: var(--shadow-card-soft);
+}
+.frame-node[data-folded="true"] .frame-label {
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: calc(100% - 108px);
+  color: var(--ink);
+}
+.frame-node[data-folded="true"] .frame-fold {
+  top: 50%;
+  transform: translateY(-50%);
+  border-color: var(--accent-line);
+  color: var(--orange);
+  opacity: 1;
 }
 
 /* —— 自由画笔叠加层：选择 / 平移时穿透，画笔与橡皮时接管指针 —— */

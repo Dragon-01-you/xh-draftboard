@@ -335,6 +335,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         className={`card-node is-${role}${display ? ` is-${display}` : ""}`}
         data-frontier={data.frontierStatus || undefined}
         data-stale={data.stale ? "true" : undefined}
+        data-muted={data.muted ? "true" : undefined}
         data-height-locked={data.heightLocked ? "true" : undefined}
         data-tint={tint === "none" ? undefined : tint}
         data-inline-editing={editor === "body" ? "true" : undefined}

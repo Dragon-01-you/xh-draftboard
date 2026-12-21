@@ -7,6 +7,7 @@ import { cleanStandardCanvas, createEmptyMeta, isStackEntry, migrateRole } from 
 import { isBlueprintNode } from "../core/blueprint.js";
 import { computeFolderCollapsedSize } from "../core/folder-spatial.js";
 import { normalizePlaceholderFields } from "../core/placeholder-fields.js";
+import { collectFoldedGroupView } from "../core/group-fold.js";
 
 export const SIDES = ["top", "right", "bottom", "left"];
 
@@ -340,6 +341,8 @@ export function toFlowNodes(canvas, meta) {
     titleById.set(node.id, nodeTitleOf({ data: node }, nodesMeta[node.id]));
     nodeById.set(node.id, node);
   }
+  // T10-3：折叠分组的成员只在视图层隐身，计数角标从侧车快照现算。
+  const foldView = collectFoldedGroupView(canvas.nodes || [], meta);
 
   // 文件夹收纳共识：收起态成员收进代表卡，代表自己不被收；摊开态反过来，代表退场、成员回到台面。
   const stacks = [];
@@ -415,6 +418,7 @@ export function toFlowNodes(canvas, meta) {
           collapsed: stack ? stack.collapsed : true,
           fanLayout: stack ? stack.fanLayout : "grid",
           locked: entry.locked === true,
+          muted: entry.muted === true,
           color,
           folderIcon: String(entry.folderIcon || ""),
         },
@@ -428,7 +432,12 @@ export function toFlowNodes(canvas, meta) {
         draggable: true,
         selectable: true,
         zIndex: 0,
-        data: { label: String(node.label || "分组"), color },
+        data: {
+          label: String(node.label || "分组"),
+          color,
+          folded: foldView.foldedIds.has(node.id),
+          foldedCount: foldView.countById.get(node.id) || 0,
+        },
       };
     }
     if (node.type === "file") {
@@ -444,6 +453,7 @@ export function toFlowNodes(canvas, meta) {
           role: roleOf(entry),
           display: displayOf(entry),
           locked: entry.locked === true,
+          muted: entry.muted === true,
           proposal,
           color,
           placeholder: Boolean(placeholderFields),
@@ -463,6 +473,7 @@ export function toFlowNodes(canvas, meta) {
           role: roleOf(entry),
           display: displayOf(entry),
           locked: entry.locked === true,
+          muted: entry.muted === true,
           proposal,
           color,
         },
@@ -477,6 +488,7 @@ export function toFlowNodes(canvas, meta) {
         role: roleOf(entry),
         display: displayOf(entry),
         locked: entry.locked === true,
+        muted: entry.muted === true,
         heightLocked: entry.heightLocked === true,
         stale: entry.stale === true,
         frontierStatus: entry.frontierStatus || null,
@@ -495,9 +507,11 @@ export function toFlowNodes(canvas, meta) {
   });
 
   // 分组画框永远垫在卡片下面：先渲染分组，后渲染卡片。
-  return applyStackMeta(mapped, meta).sort(
+  const ordered = applyStackMeta(mapped, meta).sort(
     (a, b) => (a.type === "frame" ? 0 : 1) - (b.type === "frame" ? 0 : 1),
   );
+  if (!foldView.hiddenIds.size) return ordered;
+  return ordered.map((node) => (foldView.hiddenIds.has(node.id) ? { ...node, hidden: true } : node));
 }
 
 /**
@@ -633,7 +647,15 @@ export function toFlowEdges(canvas, meta) {
       },
     };
   });
-  return remapStackEdges(mapped, meta);
+  const remapped = remapStackEdges(mapped, meta);
+  // T10-3：折叠整组时，指向组内隐身成员的连线一并从视图层收起；原生连线一条不删。
+  const foldHidden = collectFoldedGroupView(canvas.nodes || [], meta).hiddenIds;
+  if (!foldHidden.size) return remapped;
+  return remapped.map((edge) => (
+    foldHidden.has(edge.source) || foldHidden.has(edge.target)
+      ? { ...edge, hidden: true }
+      : edge
+  ));
 }
 
 /**

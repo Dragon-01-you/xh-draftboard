@@ -109,6 +109,7 @@ const cardFields = {
   recommended: z.boolean().optional(),
   cost: z.string().optional(),
   locked: z.boolean().optional(),
+  muted: z.boolean().optional(),
 };
 
 const addCardSchema = z.object(cardFields).strict();
@@ -156,6 +157,7 @@ const addMediaSchema = z.object({
   archiveTier: z.enum(ARCHIVE_TIERS).optional(),
   originRef: z.string().optional(),
   locked: z.boolean().optional(),
+  muted: z.boolean().optional(),
 }).strict();
 
 const connectSchema = z.object({
@@ -226,6 +228,7 @@ const updateCardSchema = z.object({
   nodeId: idString,
   text: trimmedNonEmpty(),
   allow: z.boolean().optional(),
+  muted: z.boolean().optional(),
   originRef: z.string().optional(),
 }).strict();
 

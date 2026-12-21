@@ -1077,3 +1077,210 @@ export function planMindmapLayout(canvasObj, spec = {}) {
     understandingZoneY,
   };
 }
+
+/* ============================================================
+   T10-3 自动卡高与防叠压：纯坐标计算，不碰 DOM 与磁盘。
+   ============================================================ */
+
+const CARD_BODY_FONT = 13.5;
+const CARD_BODY_LINE = 23.6;
+const CARD_PAD_X = 28;
+const CARD_TEXT_GUTTER = 12;
+const CARD_CHROME_HEIGHT = 64;
+export const CARD_HEIGHT_MIN = 120;
+export const CARD_HEIGHT_MAX = 3200;
+export const CARD_COLLISION_GAP = 16;
+export const GROUP_MAT_PAD = 20;
+
+/** 单个字符的大致排版宽度：中文按整字宽，英文数字按窄半角，空白更窄。 */
+function glyphAdvance(ch, fontSize) {
+  if (/\s/.test(ch)) return fontSize * 0.34;
+  const code = ch.codePointAt(0);
+  if (code >= 0x2e80) return fontSize;
+  if (/[ilI1.,:;'|!]/.test(ch)) return fontSize * 0.34;
+  if (/[A-ZMW@#%&]/.test(ch)) return fontSize * 0.7;
+  return fontSize * 0.56;
+}
+
+/** 按可用宽度模拟折行，返回一条逻辑行会占几行。 */
+export function countWrappedLines(line, usableWidth, fontSize = CARD_BODY_FONT) {
+  const text = String(line ?? "").replace(/`/g, "").replace(/\*\*/g, "");
+  const limit = Math.max(40, Number(usableWidth) || 200);
+  if (!text) return 1;
+  let rows = 1;
+  let cursor = 0;
+  for (const ch of text) {
+    const advance = glyphAdvance(ch, fontSize);
+    if (cursor > 0 && cursor + advance > limit) {
+      rows += 1;
+      cursor = advance;
+    } else {
+      cursor += advance;
+    }
+  }
+  return rows;
+}
+
+/**
+ * 按卡片宽度与中英混排文本估算安全卡高（8px 向上取整）。
+ * 标题行、列表行、空行分别计高，宁可多留一行也不让正文被裁掉。
+ */
+export function estimateCardHeight(text, width) {
+  const rawWidth = Number(width) > 0 ? Number(width) : 360;
+  const usable = Math.max(80, rawWidth - CARD_PAD_X - CARD_TEXT_GUTTER);
+  const lines = String(text ?? "").split(/\r?\n/);
+  let content = 0;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      content += 10;
+      continue;
+    }
+    const heading = /^(#{1,6})\s+/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const fontSize = level <= 1 ? 20 : level === 2 ? 18 : 16.5;
+      const rows = countWrappedLines(line.replace(/^#{1,6}\s+/, ""), usable, fontSize);
+      content += rows * fontSize * 1.45 + 6;
+    } else if (/^([-*+]|\d+\.)\s+/.test(line)) {
+      const rows = countWrappedLines(line.replace(/^([-*+]|\d+\.)\s+/, ""), usable - 10, CARD_BODY_FONT);
+      content += rows * CARD_BODY_LINE + 4;
+    } else {
+      const rows = countWrappedLines(line, usable, CARD_BODY_FONT);
+      content += rows * CARD_BODY_LINE + 3;
+    }
+  }
+  const needed = CARD_CHROME_HEIGHT + content;
+  const snapped = ceil8(needed);
+  return Math.min(CARD_HEIGHT_MAX, Math.max(CARD_HEIGHT_MIN, snapped));
+}
+
+function rectOfNode(node) {
+  if (!node) return null;
+  const pos = node.position && typeof node.position === "object" ? node.position : null;
+  const x = Number(pos ? pos.x : node.x);
+  const y = Number(pos ? pos.y : node.y);
+  const width = Number(node.width ?? node.style?.width ?? node.measured?.width);
+  const height = Number(node.height ?? node.style?.height ?? node.measured?.height);
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  return { x, y, width, height };
+}
+
+function nodeInsideGroupRect(node, rect) {
+  const box = rectOfNode(node);
+  if (!box || !rect) return false;
+  // 顶角或中心任一落在组内就算组员：长卡刚写进组时底部可能先溢出，也要认回来并撑大餐垫。
+  const inside = (px, py) => px >= rect.x && px <= rect.x + rect.width && py >= rect.y && py <= rect.y + rect.height;
+  return inside(box.x, box.y) || inside(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+/** 找出中心点落在某个矩形里的普通卡片（分组框本身不算成员）。 */
+export function membersInsideRect(nodes, rect, excludeId) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!rect) return [];
+  return list.filter((node) => node
+    && node.id !== excludeId
+    && node.type !== "group"
+    && node.type !== "frame"
+    && nodeInsideGroupRect(node, rect));
+}
+
+function parentsOfNode(nodes, node) {
+  if (!node) return [];
+  return nodes.filter((item) => item
+    && item.type === "group"
+    && item.id !== node.id
+    && nodeInsideGroupRect(node, rectOfNode(item)));
+}
+
+function aabbOverlap(a, b) {
+  return a.x < b.x + b.width
+    && b.x < a.x + a.width
+    && a.y < b.y + b.height
+    && b.y < a.y + a.height;
+}
+
+/**
+ * 放置或撑高一张卡之后，做两件收尾：
+ * 1. 按 AABB 碰撞把与它相压的下方节点逐层往下推开（锁卡不挪）；
+ * 2. 联动撑大所有父分组餐垫，让被推开的卡片仍完整落在餐垫里。
+ * 只改内存里的节点坐标与尺寸，返回被推开的节点和被撑大的分组清单。
+ */
+export function settleCardLayout(canvasObj, meta, anchorId, options = {}) {
+  const nodes = canvasObj && Array.isArray(canvasObj.nodes) ? canvasObj.nodes : [];
+  const anchor = nodes.find((node) => node && node.id === anchorId);
+  const result = { pushed: [], grownGroups: [] };
+  if (!anchor || anchor.type === "group") return result;
+  const gap = Number.isFinite(Number(options.gap)) && Number(options.gap) >= 0
+    ? Number(options.gap)
+    : CARD_COLLISION_GAP;
+  const nodesMeta = meta && meta.nodesMeta ? meta.nodesMeta : {};
+  const parentsByNode = new Map();
+  const rememberParents = (node) => {
+    if (!parentsByNode.has(node.id)) parentsByNode.set(node.id, parentsOfNode(nodes, node));
+  };
+  rememberParents(anchor);
+
+  const queue = [anchor];
+  let guard = 0;
+  while (queue.length && guard < 500) {
+    guard += 1;
+    const current = queue.shift();
+    const cur = rectOfNode(current);
+    if (!cur) continue;
+    // 纵向多留一道间距：推开后的邻居与当前卡之间保持呼吸缝。
+    const padded = { x: cur.x, y: cur.y, width: cur.width, height: cur.height + gap };
+    for (const other of nodes) {
+      if (!other || other.id === current.id || other.type === "group") continue;
+      const entry = nodesMeta[other.id] || {};
+      if (entry.locked === true) continue;
+      const rect = rectOfNode(other);
+      if (!rect) continue;
+      if (!aabbOverlap(padded, rect)) continue;
+      const nextY = ceil8(cur.y + cur.height + gap);
+      if (nextY <= other.y) continue;
+      const fromY = other.y;
+      rememberParents(other);
+      other.y = nextY;
+      result.pushed.push({ id: other.id, fromY, toY: nextY });
+      queue.push(other);
+    }
+  }
+
+  const grown = new Map();
+  const growForNode = (node, group) => {
+    const rect = rectOfNode(node);
+    const groupRect = rectOfNode(group);
+    if (!rect || !groupRect) return;
+    const needWidth = ceil8(rect.x + rect.width + GROUP_MAT_PAD - groupRect.x);
+    const needHeight = ceil8(rect.y + rect.height + GROUP_MAT_PAD - groupRect.y);
+    let changed = false;
+    if (needWidth > groupRect.width) {
+      group.width = needWidth;
+      changed = true;
+    }
+    if (needHeight > groupRect.height) {
+      group.height = needHeight;
+      changed = true;
+    }
+    if (!changed) return;
+    grown.set(group.id, { id: group.id, width: Number(group.width), height: Number(group.height) });
+    // 分组处于折叠态时，同步撑大侧车里的折叠前快照，展开后不会缩回去把卡片切掉。
+    const groupEntry = nodesMeta[group.id];
+    const snapshot = groupEntry && groupEntry.folded === true ? groupEntry.foldedGeometry : null;
+    if (snapshot && typeof snapshot === "object") {
+      snapshot.width = Math.max(Number(snapshot.width) || 0, Number(group.width) || 0);
+      snapshot.height = Math.max(Number(snapshot.height) || 0, Number(group.height) || 0);
+    }
+  };
+
+  const changedIds = [anchor.id, ...result.pushed.map((item) => item.id)];
+  for (const id of changedIds) {
+    const node = nodes.find((item) => item && item.id === id);
+    if (!node) continue;
+    const parents = parentsByNode.get(id) || parentsOfNode(nodes, node);
+    for (const group of parents) growForNode(node, group);
+  }
+  result.grownGroups = [...grown.values()];
+  return result;
+}
