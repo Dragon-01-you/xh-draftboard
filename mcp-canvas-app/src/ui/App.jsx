@@ -9,7 +9,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { analyzeCanvas } from "../core/detective.js";
-import { buildAnchorSeed, findOpenViewportSlot, snap8 } from "../core/layout.js";
+import { buildAnchorSeed, findOpenViewportSlot, snap8, viewportShowsAnyNode } from "../core/layout.js";
 import {
   DEFAULT_FOLDER_TITLE,
   buildKnowledgeCardMarkdown,
@@ -34,6 +34,7 @@ import {
   planUnstack,
   pruneStackMeta,
   reconcileMeta,
+  sanitizeViewport,
   stackTitleOf,
 } from "../core/canvas-store.js";
 import { FOLDER_ICONS, folderIconById, normalizeFolderIcon } from "../core/folder-icons.js";
@@ -174,12 +175,10 @@ function readSavedViewport(canvasPath) {
   if (!isViewportPersistable(canvasPath)) return null;
   try {
     const raw = JSON.parse(localStorage.getItem(VIEWPORT_KEY_PREFIX + canvasPath) || "null");
-    if (!raw) return null;
-    const x = Number(raw.x);
-    const y = Number(raw.y);
-    const zoom = Number(raw.zoom);
-    if (![x, y, zoom].every(Number.isFinite) || zoom <= 0) return null;
-    return { x, y, zoom: Math.min(2, Math.max(0.12, zoom)) };
+    // 过期的 localStorage 视口可能把全部节点甩到屏外或缩放离谱：先过合法性兜底，非法即回退全览。
+    const safe = sanitizeViewport(raw);
+    if (!safe) return null;
+    return { x: safe.x, y: safe.y, zoom: safe.zoom };
   } catch (err) {
     return null;
   }
@@ -554,6 +553,11 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   const zoomRef = useRef(100);
   const viewportRef = useRef({ x: 0, y: 0, zoom: 1 });
   const viewportSaveTimer = useRef(null);
+  // 首帧相机落位：读入画布后等节点挂载与测量完成才取景 / 还原视口；后台重载时定时器可能先醒而测量未到，
+  // 保留待办并在页面可见 / 尺寸就绪时补一次，绝不把“没取景也没测好”的空视口留在旧标签页里。
+  const pendingCameraRef = useRef(null);
+  const cameraTimerRef = useRef(null);
+  const cameraAttemptRef = useRef(0);
   const bootLoadedRef = useRef(false);
   const undoRef = useRef([]);
   const redoRef = useRef([]);
@@ -668,6 +672,40 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     }
     requestFit(160);
   }, [narrow]);
+
+  // 旧标签页 / 后台重载后的唤醒：浏览器会挂起隐藏页的 ResizeObserver 与延时任务，
+  // 回到可见或拿到画布尺寸时把还没落定的首帧相机补一次，避免节点停在等测量状态或屏外。
+  useEffect(() => {
+    const wakePendingCamera = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (!pendingCameraRef.current) return;
+      const run = () => {
+        if (!pendingCameraRef.current) return;
+        cameraAttemptRef.current = 0;
+        trySettlePendingCamera();
+      };
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        // 双帧：先等浏览器的 ResizeObserver 回调与 React 尺寸回填落一轮。
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(run);
+        });
+      } else {
+        run();
+      }
+    };
+    document.addEventListener("visibilitychange", wakePendingCamera);
+    window.addEventListener("pageshow", wakePendingCamera);
+    window.addEventListener("focus", wakePendingCamera);
+    window.addEventListener("resize", wakePendingCamera);
+    return () => {
+      document.removeEventListener("visibilitychange", wakePendingCamera);
+      window.removeEventListener("pageshow", wakePendingCamera);
+      window.removeEventListener("focus", wakePendingCamera);
+      window.removeEventListener("resize", wakePendingCamera);
+    };
+    // 只在挂载时绑定一次，内部只读 ref 与稳定函数
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function clearToastExitTimer() {
     clearTimeout(toastExitTimer.current);
@@ -987,6 +1025,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   }
 
   function applyLocal(canvasObj, metaObj, canvasPath) {
+    cancelPendingCamera();
     // 本地夹具与独立预览也走同一套读入迁移：旧角色、旧权限名、extensions 在这里收口。
     const cleanMeta = reconcileMeta(canvasObj, metaObj);
     metaRef.current = cleanMeta;
@@ -1014,38 +1053,133 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     requestHome();
   }
 
+  function cancelPendingCamera() {
+    pendingCameraRef.current = null;
+    cameraAttemptRef.current = 0;
+    if (cameraTimerRef.current) {
+      clearTimeout(cameraTimerRef.current);
+      cameraTimerRef.current = null;
+    }
+  }
+
+  function scheduleCameraSettle(delay = 90) {
+    if (cameraTimerRef.current) {
+      clearTimeout(cameraTimerRef.current);
+      cameraTimerRef.current = null;
+    }
+    const pending = pendingCameraRef.current;
+    if (!pending) return;
+    cameraTimerRef.current = setTimeout(() => {
+      cameraTimerRef.current = null;
+      if (pendingCameraRef.current !== pending) return;
+      trySettlePendingCamera();
+    }, delay);
+  }
+
+  function retryCameraLater(pending) {
+    if (pendingCameraRef.current !== pending) return;
+    // 最多连续重试约 20 次（≈3.2 秒）：覆盖标签页刚从后台回到前台、节点测量尚在路上的窗口。
+    if (cameraAttemptRef.current >= 20) return;
+    cameraAttemptRef.current += 1;
+    scheduleCameraSettle(160);
+  }
+
+  /** 全览取景入口：登记待办后由 trySettlePendingCamera 统一执行 fitView 并回读缩放。 */
   function requestFit(delay = 90) {
-    // 窄栏给更小的留白：宁可整张图缩小，也不让两侧节点被裁在屏幕外。
-    const padding = window.innerWidth <= NARROW_MAX ? 0.18 : 0.3;
     // 等节点挂载后一次性取景（布局调度，不是动画硬等）；取景本身是瞬时态。
-    setTimeout(() => {
-      fitRef.current?.fitView({ padding, duration: motionDuration(0), maxZoom: 1 });
+    pendingCameraRef.current = { kind: "fit" };
+    cameraAttemptRef.current = 0;
+    scheduleCameraSettle(delay);
+  }
+
+  /**
+   * 首帧相机落位：等容器有尺寸、页面可见且节点测量可用后再 fitView / setViewport。
+   * 后台标签页里 ResizeObserver 回调会被浏览器挂起，fitView 找不到已测节点时会 resolve(false)，
+   * 这里把待办留到页面可见时（visibilitychange / pageshow / focus / resize）再补一次。
+   */
+  function trySettlePendingCamera() {
+    const pending = pendingCameraRef.current;
+    if (!pending) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const inst = fitRef.current;
+    const wrap = flowWrapRef.current;
+    const viewW = wrap && Number.isFinite(wrap.clientWidth) ? wrap.clientWidth : 0;
+    const viewH = wrap && Number.isFinite(wrap.clientHeight) ? wrap.clientHeight : 0;
+    if (!inst || viewW <= 0 || viewH <= 0) {
+      retryCameraLater(pending);
+      return;
+    }
+    if (pending.kind === "restore") {
+      const safe = sanitizeViewport(pending.viewport);
+      const visibleNodes = nodesRef.current.filter((node) => node && !node.hidden);
+      // 记忆里的视口已把全部节点甩出屏外（或本身不合法）：不把空画布留给人，退回全览。
+      if (!safe || (visibleNodes.length > 0 && !viewportShowsAnyNode(safe, visibleNodes, { w: viewW, h: viewH }))) {
+        pendingCameraRef.current = { kind: "fit" };
+        trySettlePendingCamera();
+        return;
+      }
+      if (pendingCameraRef.current !== pending) return;
+      pendingCameraRef.current = null;
+      cameraAttemptRef.current = 0;
+      inst.setViewport(safe, { duration: motionDuration(0) });
       syncZoomFromFlow();
       syncZoomAfterPaint();
-    }, delay);
+      return;
+    }
+    // 窄栏给更小的留白：宁可整张图缩小，也不让两侧节点被裁在屏幕外。
+    const padding = window.innerWidth <= NARROW_MAX ? 0.18 : 0.3;
+    let result;
+    try {
+      result = inst.fitView({ padding, duration: motionDuration(0), maxZoom: 1 });
+    } catch (err) {
+      retryCameraLater(pending);
+      return;
+    }
+    if (result && typeof result.then === "function") {
+      result.then((settled) => {
+        if (pendingCameraRef.current !== pending) return;
+        if (!settled) {
+          retryCameraLater(pending);
+          return;
+        }
+        pendingCameraRef.current = null;
+        cameraAttemptRef.current = 0;
+        syncZoomFromFlow();
+        syncZoomAfterPaint();
+      }, () => {
+        retryCameraLater(pending);
+      });
+      return;
+    }
+    pendingCameraRef.current = null;
+    cameraAttemptRef.current = 0;
+    syncZoomFromFlow();
+    syncZoomAfterPaint();
   }
 
   /** 还原记忆里的视口并立刻同步 --scale 与三档类名。 */
   function restoreViewport(viewport, delay = 90) {
-    if (!viewport) return;
-    viewportRef.current = { x: viewport.x, y: viewport.y, zoom: viewport.zoom };
-    // 等画布挂载后还原视口（布局调度，不是动画硬等）。
-    setTimeout(() => {
-      const inst = fitRef.current;
-      if (!inst) return;
-      inst.setViewport(viewport, { duration: motionDuration(0) });
-      syncZoomFromFlow();
-      syncZoomAfterPaint();
-    }, delay);
+    const safe = sanitizeViewport(viewport);
+    if (!safe) {
+      requestFit(delay);
+      return;
+    }
+    pendingCameraRef.current = { kind: "restore", viewport: safe };
+    cameraAttemptRef.current = 0;
+    viewportRef.current = { x: safe.x, y: safe.y, zoom: safe.zoom };
+    // 等画布挂载后还原视口（布局调度，不是动画硬等）；是否真能看到节点在落位前再校验。
+    scheduleCameraSettle(delay);
   }
 
   /** 全览：过渡由取景 Promise 收口，落定后再回读真实缩放，顶栏百分比与标题档位不失真。 */
   function fitAll() {
+    cancelPendingCamera();
     const result = fitRef.current?.fitView({ padding: narrow ? 0.18 : 0.3, duration: motionDuration(260) });
     settleCamera(result);
   }
 
   function resetZoom() {
+    cancelPendingCamera();
     const result = fitRef.current?.zoomTo(1, { duration: motionDuration(220) });
     settleCamera(result);
   }
@@ -1054,6 +1188,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   function zoomBy(factor) {
     const inst = fitRef.current;
     if (!inst || typeof inst.zoomTo !== "function") return;
+    cancelPendingCamera();
     const current = typeof inst.getZoom === "function" ? Number(inst.getZoom()) || 1 : 1;
     const minZoom = narrow ? 0.12 : 0.2;
     const next = Math.min(2, Math.max(minZoom, Math.round(current * factor * 100) / 100));
@@ -1067,6 +1202,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
    * 桌面端恒为 100%，窄栏让问题卡宽度吃掉大半屏，最小也保 78%。
    */
   function requestHome(delay = 200) {
+    cancelPendingCamera();
     // 等问题卡挂载后落位（布局调度，不是动画硬等）；相机一步到位。
     setTimeout(() => {
       const inst = fitRef.current;
@@ -1105,6 +1241,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   }
 
   function applyLoad(result, options = {}) {
+    cancelPendingCamera();
     const rawCanvas = (result && result.canvas) || { nodes: [], edges: [] };
     let nextMeta = result && result.meta && typeof result.meta === "object"
       ? result.meta
@@ -1170,7 +1307,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     setSheetId("");
     // 重开同一张真实画布优先还原上次视口并同步 --scale；没有本地记忆时回读 .meta.json 里持久化的视口，再兜底取景。
     const savedViewport = !seeded && options.restoreViewport !== false
-      ? (readSavedViewport(nextDoc.canvasPath) || normalizeViewport(nextMeta.viewport))
+      ? sanitizeViewport(readSavedViewport(nextDoc.canvasPath) || nextMeta.viewport)
       : null;
     if (savedViewport) restoreViewport(savedViewport, 90);
     else requestFit();
@@ -1305,6 +1442,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
 
   function selectNode(nodeId) {
     setNodes((prev) => prev.map((node) => ({ ...node, selected: node.id === nodeId })));
+    cancelPendingCamera();
     settleCamera(fitRef.current?.fitView({ nodes: [{ id: nodeId }], duration: motionDuration(260), padding: 1.6, maxZoom: 1.15 }));
   }
 
@@ -1312,6 +1450,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     const list = (ids || []).filter(Boolean).map((id) => ({ id }));
     setNodes((prev) => prev.map((node) => ({ ...node, selected: list.some((item) => item.id === node.id) })));
     if (list.length) {
+      cancelPendingCamera();
       settleCamera(fitRef.current?.fitView({ nodes: list, duration: motionDuration(260), padding: 1.2, maxZoom: 1.1 }));
     }
   }
@@ -3261,6 +3400,7 @@ function clearInhale(stackId) {
     markDirty();
     // 等新卡挂载后一次性取景（布局调度，不是动画硬等）；过渡落定由取景 Promise 回读。
     setTimeout(() => {
+      cancelPendingCamera();
       settleCamera(fitRef.current?.fitView({ nodes: [{ id: sourceId }, { id }], duration: motionDuration(260), padding: 1.4, maxZoom: 1 }));
     }, 80);
     notify(`回答已落成右侧草稿卡（${modelLabel}${modeRef.current === "live" ? "，已写盘" : "，独立预览不写盘"}）`);
@@ -5100,7 +5240,8 @@ function clearInhale(stackId) {
           minZoom={narrow ? 0.12 : 0.2}
           maxZoom={2}
           fitView={false}
-          onlyRenderVisibleElements
+          // 显式关闭按视口裁剪（#39）：旧标签页视口过期或首帧未测完时，裁剪会把节点整批剔出 DOM，留下空画布。
+          onlyRenderVisibleElements={false}
           proOptions={{ hideAttribution: true }}
           defaultEdgeOptions={{ type: "pill" }}
           deleteKeyCode={["Backspace", "Delete"]}

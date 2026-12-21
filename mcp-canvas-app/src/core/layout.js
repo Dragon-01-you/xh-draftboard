@@ -304,6 +304,32 @@ export function viewportWorldRect(rawViewport) {
 }
 
 /**
+ * 视口里是否至少露出一个未隐藏节点：过期 / 损坏的视口可能把全部节点甩在屏幕外，
+ * 重载还原前用世界矩形做一次交集判定，一个节点都看不到就回退全览。
+ * viewport 可带 w / h，也可用 viewSize 补当前画布容器尺寸。
+ */
+export function viewportShowsAnyNode(rawViewport, nodes, viewSize) {
+  const raw = rawViewport && typeof rawViewport === "object" ? rawViewport : {};
+  const w = Number(raw.w) > 0 ? Number(raw.w) : Number(viewSize && viewSize.w) || 0;
+  const h = Number(raw.h) > 0 ? Number(raw.h) : Number(viewSize && viewSize.h) || 0;
+  const rect = viewportWorldRect({ ...raw, w, h });
+  if (!rect) return false;
+  const list = Array.isArray(nodes) ? nodes : [];
+  for (const node of list) {
+    if (!node || node.hidden) continue;
+    const box = nodeBoxOf(node);
+    if (!box) continue;
+    if (
+      box.x < rect.right
+      && box.x + box.width > rect.left
+      && box.y < rect.bottom
+      && box.y + box.height > rect.top
+    ) return true;
+  }
+  return false;
+}
+
+/**
  * 把新卡中心放到当前视口中心：落 8px 栅格，并夹紧在可见区域内。
  * 没有可用视口时回退到世界中心 (0, 0)。
  */
