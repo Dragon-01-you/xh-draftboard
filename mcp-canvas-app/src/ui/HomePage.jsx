@@ -212,13 +212,15 @@ export function HomePage({
           </button>
           <button
             type="button"
-            className="text-btn theme-toggle-btn"
+            className="theme-toggle-btn"
             data-theme={theme}
             title={themeToggleText}
             aria-label={themeToggleText}
             onClick={onToggleTheme}
           >
-            <ThemeGlyph theme={theme} />
+            <span className="theme-toggle-knob" aria-hidden="true">
+              <ThemeGlyph theme={theme} />
+            </span>
             <span>{themeToggleText}</span>
           </button>
         </div>
@@ -283,9 +285,21 @@ export function HomePage({
 
             <p className="home-sub">{copy.sub1}</p>
             <p className="home-sub is-quiet">{copy.sub2}</p>
-            <button type="button" className="guide-link" onClick={() => setShowGuide((open) => !open)}>
-              {copy.guide}
-            </button>
+            <div className="home-entry-row">
+              <button type="button" className="guide-link" onClick={() => setShowGuide((open) => !open)}>
+                {copy.guide}
+              </button>
+              <a
+                className="home-social-link"
+                href="https://github.com/Dragon-01-you/xh-draftboard"
+                target="_blank"
+                rel="noreferrer"
+                title={lang === "en" ? "Open the GitHub repository" : "打开 GitHub 仓库"}
+              >
+                <span>{lang === "en" ? "GitHub · source" : "GitHub · 源码与更新"}</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
           </div>
         </section>
 

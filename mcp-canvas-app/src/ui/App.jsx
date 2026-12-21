@@ -5526,6 +5526,7 @@ function clearInhale(stackId) {
 
       <div
         className={`flow-wrap${expandedStackId ? " has-expanded-stack" : ""}`}
+        data-tool={penToolActive ? "pen" : tool}
         ref={flowWrapRef}
         onDoubleClick={onFlowDoubleClick}
       >
@@ -5713,8 +5714,12 @@ function clearInhale(stackId) {
       ) : null}
 
       {searchOpen ? (
-        <div className="panel canvas-search-bar" role="search" aria-label="画布内检索">
+        <div className="canvas-search-bar" role="search" aria-label="画布内检索">
           <div className="canvas-search-row">
+            <svg className="canvas-search-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <circle cx="8.8" cy="8.8" r="4.9" />
+              <path d="m12.5 12.5 3.7 3.7" />
+            </svg>
             <input
               ref={searchInputRef}
               className="canvas-search-input"
@@ -5820,6 +5825,7 @@ function clearInhale(stackId) {
           setNewMenuOpen(false);
           openSearch();
         }}
+        searchOpen={searchOpen}
         moreOpen={moreMenuOpen}
         onToggleMore={() => {
           setMoreMenuOpen((open) => !open);
