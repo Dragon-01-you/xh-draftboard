@@ -181,8 +181,17 @@ export function TopRight({
     const onPointerDown = (event) => {
       if (rootRef.current && !rootRef.current.contains(event.target)) closeMore();
     };
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeMore();
+    };
     window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moreOpen]);
 
@@ -298,6 +307,8 @@ export function TopRight({
                 <span data-on={theme === "dark" ? "true" : "false"}>夜</span>
               </span>
             </button>
+          </div>
+          <div className="shell-menu-row">
             <button
               type="button"
               role="menuitem"

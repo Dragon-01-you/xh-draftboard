@@ -8632,7 +8632,7 @@ async function main() {
 
       assert.ok(card49.includes("import { MarkdownView } from \"./MarkdownView.jsx\""), "CardNode 没接回 Markdown 渲染");
       assert.ok(card49.includes("<MarkdownView text={bodyText} />"), "退出编辑面后没切回 Markdown 渲染视图");
-      assert.ok(card49.includes("const bodyText = inlineDraftOf(rawText, Boolean(ownTitle))"), "Markdown 正文没按标题 / 老卡规则取稿");
+      assert.ok(card49.includes("const bodyText = inlineDraftOf(displayText, Boolean(ownTitle))"), "Markdown 正文没按标题 / 老卡规则取稿（含 PR #76 只读去重）");
       assert.ok(card49.includes('data-inline-exit={bodyExited ? "true" : undefined}') && card49.includes("onAnimationEnd={() => setBodyExited(false)}"), "退出编辑面缺收束动效标记或清理");
       assert.ok(card49.includes("setBodyExited(true)"), "退出后没触发退场动效");
 
@@ -16296,6 +16296,141 @@ async function main() {
     assert.equal(pureWhiteHex21.test(self21), false, "T21 断言自身出现纯白字面量");
     assert.equal(pureWhiteRgb21.test(self21), false, "T21 断言自身出现纯白 rgb 写法");
     ok("T21 静态红线：12 个改动 / 新增文件与构建产物、T21 断言自身均零纯白、零禁用词");
+
+    console.log("75) PR #76：真机浏览器视觉抛光与真实缺陷修复回归");
+    {
+      const appDir75 = path.join(HERE, "..");
+      const uiDir75 = path.join(appDir75, "src", "ui");
+      const [css75, app75, chrome75, card75, modelSrc75, wheel75, engine75, foldSrc75] = await Promise.all([
+        fs.readFile(path.join(appDir75, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(uiDir75, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir75, "Chrome.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir75, "CardNode.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir75, "canvas-model.js"), "utf8"),
+        fs.readFile(path.join(uiDir75, "ColorWheel.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir75, "guide", "SailingTocEngine.js"), "utf8"),
+        fs.readFile(path.join(appDir75, "src", "core", "group-fold.js"), "utf8"),
+      ]);
+
+      // 75.1 展开态分组也计算 countById，折叠态保持隐藏与计数。
+      const groupNodes75 = [
+        { id: "g75", type: "group", position: { x: 0, y: 0 }, width: 400, height: 300, style: { width: 400, height: 300 }, data: { label: "展开组" } },
+        { id: "g75a", type: "card", position: { x: 20, y: 20 }, width: 100, height: 80, style: { width: 100, height: 80 } },
+        { id: "g75b", type: "card", position: { x: 140, y: 20 }, width: 100, height: 80, style: { width: 100, height: 80 } },
+        { id: "g75out", type: "card", position: { x: 520, y: 20 }, width: 100, height: 80, style: { width: 100, height: 80 } },
+      ];
+      const openView75 = collectFoldedGroupView(groupNodes75, { nodesMeta: { g75: {} } });
+      assert.equal(openView75.countById.get("g75"), 2, "展开态分组计数应为 2，不能落成 0");
+      assert.equal(openView75.foldedIds.has("g75"), false, "展开态分组不应进 foldedIds");
+      assert.equal(openView75.hiddenIds.size, 0, "展开态分组不应隐藏成员");
+      const foldedView75 = collectFoldedGroupView(groupNodes75, {
+        nodesMeta: { g75: { folded: true, foldedGeometry: { x: 0, y: 0, width: 400, height: 300 }, foldedCount: 2 } },
+      });
+      assert.equal(foldedView75.countById.get("g75"), 2, "折叠态分组计数应保持 2");
+      assert.equal(foldedView75.hiddenIds.has("g75a") && foldedView75.hiddenIds.has("g75b"), true, "折叠态仍应隐藏组内成员");
+      assert.ok(foldSrc75.includes("const rect = foldNodeRect(group);") && foldSrc75.includes("countById.set(group.id, groupFoldMembers(list, rect, group.id).length);"), "group-fold 展开态计数逻辑缺失");
+
+      const demoAbs75 = path.join(HERE, "..", "..", "test-vault", "07-十字双轴示范.canvas");
+      const demoRaw75 = await fs.readFile(demoAbs75, "utf8");
+      const demo75 = JSON.parse(demoRaw75);
+      const demoMeta75 = JSON.parse(await fs.readFile(`${demoAbs75}.meta.json`, "utf8"));
+      const flow75 = toFlowNodes(demo75, demoMeta75);
+      assert.equal(flow75.find((item) => item.id === "g-trace").data.foldedCount, 2, "07 示范画布展开态向上溯源组计数应为 2");
+      assert.equal(flow75.find((item) => item.id === "g-deduce").data.foldedCount, 3, "07 示范画布展开态向下推演组计数应为 3");
+      ok("PR76 展开态分组计数：未折叠分组按当前矩形现算成员数，07 示范画布 g-trace=2 / g-deduce=3，不再显示「▾0 项」");
+
+      // 75.2 无框主标题样式、只读去重与暖橙圆点收敛。
+      const modelMod75 = await import(new URL("../src/ui/canvas-model.js", import.meta.url).href);
+      assert.equal(modelMod75.stripRepeatedTitleLine("# 十字双轴\n横着看推进", "十字双轴"), "横着看推进", "只读去重未剥离重复标题首行");
+      assert.equal(modelMod75.stripRepeatedTitleLine("# 另一行\n正文", "十字双轴"), "# 另一行\n正文", "标题不同时不应误删首行");
+      assert.equal(modelMod75.stripRepeatedTitleLine("十字双轴\n副标题", "十字双轴"), "副标题", "无井号但全等的首行也应跳过");
+      assert.ok(card75.includes("stripRepeatedTitleLine(rawText, ownTitle)") && card75.includes("firstSummaryLineOf(displayText, !ownTitle)") && card75.includes("bodyLinesOf(displayText, !ownTitle)"), "CardNode 只读渲染未接入去重文本");
+      assert.ok(card75.includes("inlineDraftOf(rawText, Boolean(ownTitle))"), "原地编辑草稿仍应保留原文，避免丢数据");
+      assert.ok(modelSrc75.includes("export function stripRepeatedTitleLine"), "canvas-model 缺只读去重辅助函数");
+      const framelessRule75 = (css75.match(/\.card-node\.is-frameless-title\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(framelessRule75.includes("background: transparent;") && framelessRule75.includes("border: none;") && framelessRule75.includes("box-shadow: none;") && framelessRule75.includes("padding: 4px 0 2px;"), "无框标题卡样式缺透明底 / 零框 / 零阴影 / 去内边距");
+      const framelessTitleRule75 = (css75.match(/\.card-node\.is-frameless-title \.card-title\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(framelessTitleRule75.includes("font-weight: 700;") && framelessTitleRule75.includes("line-height: 1.25;") && /font-size:\s*clamp\(24px/.test(framelessTitleRule75), "无框标题字号 / 字重 / 行高不合要求");
+      assert.ok(css75.includes(".card-node.is-frameless-title .card-dot,") && css75.includes(".card-node.is-frameless-title .card-tag,") && css75.includes(".card-node.is-frameless-title .card-problem-note { display: none; }"), "无框标题卡应隐藏圆点 / 字数微标 / 问题卡提示");
+      assert.ok(/\.card-dot\[data-role="claim"\]\s*\{\s*background:\s*var\(--rule\);\s*opacity:\s*0\.7;\s*\}/.test(css75), "claim 圆点应收敛为 var(--rule) / 0.7 不透明度");
+      assert.ok(css75.includes(".card-node.is-focus") && css75.includes("data.isFocus ? \" is-focus\" : \"\"") === false && card75.includes("data.isFocus ? \" is-focus\" : \"\""), "唯一焦点卡样式或类名接线缺失");
+      ok("PR76 无框主标题与唯一焦点：is-frameless-title 透明零框放大标题，只读视图跳过重复标题首行（原文与编辑草稿不动），claim/decision 圆点收成中性灰，isFocus 焦点卡有暖橙描边与极淡暖纸洗");
+
+      // 75.3 07 示范画布间距、组内落位与标签精简。
+      const byId75 = new Map(demo75.nodes.map((item) => [item.id, item]));
+      const spineIds75 = ["s1-topic", "s2-gate", "s3-focus", "s4-deduce", "s5-accept"];
+      for (let i = 0; i < spineIds75.length - 1; i += 1) {
+        const left = byId75.get(spineIds75[i]);
+        const right = byId75.get(spineIds75[i + 1]);
+        const gap = right.x - (left.x + left.width);
+        assert.ok(gap >= 104, `主干 ${spineIds75[i]} → ${spineIds75[i + 1]} 横距 ${gap} 小于 104`);
+      }
+      const gTrace75 = byId75.get("g-trace");
+      const gDeduce75 = byId75.get("g-deduce");
+      const spineTop75 = Math.min(...spineIds75.map((id) => byId75.get(id).y));
+      assert.ok(spineTop75 - (gTrace75.y + gTrace75.height) >= 84, "向上溯源组底边距主干顶边不足 84px");
+      const deduceIds75 = ["d1-guess", "d2-evidence", "d3-fix"];
+      for (let i = 0; i < deduceIds75.length - 1; i += 1) {
+        const left = byId75.get(deduceIds75[i]);
+        const right = byId75.get(deduceIds75[i + 1]);
+        const gap = right.x - (left.x + left.width);
+        assert.ok(gap >= 92, `推演卡 ${deduceIds75[i]} → ${deduceIds75[i + 1]} 横距 ${gap} 小于 92`);
+      }
+      const inside75 = (node, group) => node.x >= group.x && node.y >= group.y
+        && node.x + node.width <= group.x + group.width
+        && node.y + node.height <= group.y + group.height;
+      for (const id of ["u-goal", "u-cost"]) assert.equal(inside75(byId75.get(id), gTrace75), true, `${id} 未完全落入 g-trace 内`);
+      for (const id of deduceIds75) assert.equal(inside75(byId75.get(id), gDeduce75), true, `${id} 未完全落入 g-deduce 内`);
+      const cardNodes75 = demo75.nodes.filter((item) => item.type === "text");
+      for (let i = 0; i < cardNodes75.length; i += 1) {
+        for (let j = i + 1; j < cardNodes75.length; j += 1) {
+          const a = cardNodes75[i];
+          const b = cardNodes75[j];
+          const overlap = a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+          assert.equal(overlap, false, `示范画布文本节点 ${a.id} 与 ${b.id} 重叠`);
+        }
+      }
+      const edgeById75 = new Map(demo75.edges.map((item) => [item.id, item]));
+      for (const id of ["e-trace-goal", "e-trace-cost"]) {
+        const label = String(edgeById75.get(id).label || "");
+        assert.ok(label.length > 0 && label.length <= 7 && !label.includes("："), `溯源标签 ${id} 仍过长：${label}`);
+      }
+      assert.equal(byId75.get("title-main").y + byId75.get("title-main").height <= gTrace75.y, true, "主标题与溯源组压叠");
+      ok("PR76 07 示范画布间距：主干横距 ≥ 104、推演卡横距 ≥ 92、溯源组距主干 ≥ 84，组内卡片完全落位、文本节点零重叠，溯源标签精简为短词");
+
+      // 75.4 小地图默认收起 / 搜索聚焦 / 色轮头部 / 指南卡舒展。
+      assert.ok(app75.includes("const [mapOpen, setMapOpen] = useState(false);"), "小地图 mapOpen 初始默认值应为 false");
+      assert.ok(app75.includes('placeholder="搜标题、正文或文件"'), "画布内搜索 placeholder 未精简");
+      assert.ok(css75.includes(".canvas-search-bar .canvas-search-input:focus-visible") && css75.includes("outline: none;"), "画布搜索输入缺高特异性去焦点框规则");
+      assert.ok(wheel75.includes('<div className="color-wheel-header">') && wheel75.indexOf("color-wheel-header") < wheel75.indexOf("color-wheel-preset-label") && wheel75.indexOf("color-wheel-preset-label") < wheel75.indexOf("color-wheel-reset"), "ColorWheel 预设标注与恢复按钮未包进 header");
+      const wheelHeaderRule75 = (css75.match(/\.color-wheel-header\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(wheelHeaderRule75.includes("display: flex;") && wheelHeaderRule75.includes("justify-content: space-between;") && wheelHeaderRule75.includes("white-space: nowrap;") && wheelHeaderRule75.includes("min-width: 204px;"), "color-wheel-header 未采用水平 Flex 防重叠排版");
+      const presetRule75 = (css75.match(/\.color-wheel-preset-label\s*\{([^}]*)\}/) || [])[1] || "";
+      const resetRule75 = (css75.match(/\.color-wheel-reset\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.equal(presetRule75.includes("position: absolute"), false, "预设标注不应再绝对定位");
+      assert.equal(resetRule75.includes("position: absolute"), false, "恢复预设按钮不应再绝对定位");
+      const guideRule75 = (css75.match(/\.agent-guide-card\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(guideRule75.includes("overflow: visible;") && guideRule75.includes("height: auto;"), "Agent 指南卡应允许自然舒展，不再硬截断");
+      ok("PR76 首帧视觉：小地图默认收起、搜索占位精简且聚焦零尖角橙框、色轮头部 Flex 永不互压、玄关 Agent 指南卡去硬截断");
+
+      // 75.5 View Transition 全部 Promise 兜底、更多菜单 Escape 与单行、导览背板与 Toast 高度。
+      const vtSnippet75 = app75.slice(app75.indexOf("const vt = document.startViewTransition"), app75.indexOf("const notify =", app75.indexOf("const vt = document.startViewTransition")));
+      assert.ok(vtSnippet75.includes("vt.ready.catch(() => {})") && vtSnippet75.includes("vt.updateCallbackDone.catch(() => {})") && vtSnippet75.includes("vt.finished.catch(() => {})"), "App 主题切换未同时兜住 ready / updateCallbackDone / finished 拒绝");
+      const engineVt75 = engine75.slice(engine75.indexOf("const transition = document.startViewTransition"), engine75.indexOf("/* --------------------", engine75.indexOf("const transition = document.startViewTransition")));
+      assert.ok(engineVt75.includes("transition.ready.catch(() => {})") && engineVt75.includes("transition.updateCallbackDone.catch(() => {})") && engineVt75.includes("transition.finished.catch(() => {})"), "导览主题切换未同时兜住三条 View Transition Promise");
+      assert.ok(chrome75.includes('event.key !== "Escape"') && chrome75.includes('window.addEventListener("keydown", onKeyDown)'), "更多菜单缺 Escape 关闭监听");
+      const moreMenuRule75 = (css75.match(/\.shell-more-menu\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(moreMenuRule75.includes("width: 328px;"), "更多菜单宽度未放宽到 328px");
+      const themeLabelRule75 = (css75.match(/\.shell-menu-theme-label\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(themeLabelRule75.includes("white-space: nowrap;"), "切换白昼 / 夜间标签未禁止折行");
+      assert.ok(chrome75.includes("shell-menu-item shell-menu-primary") && chrome75.split("shell-menu-row").length >= 5, "收口按钮未与昼夜门控拆成独立行");
+      const stcControlsRule75 = (css75.match(/\.stc-controls\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(stcControlsRule75.includes("background: var(--paper);") && stcControlsRule75.includes("border: 1px solid var(--hairline);") && stcControlsRule75.includes("border-radius: 999px;"), "导览右上控制组缺纸色背板");
+      const toastRule75 = (css75.match(/\.toast\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(toastRule75.includes("bottom: 156px;"), "桌面端 Toast 未抬高到 bottom: 156px");
+      assert.ok(css75.includes(".toast { bottom: 168px;"), "移动端 Toast bottom: 168px 应保持不变");
+      ok("PR76 交互与层级：View Transition 三路 Promise 全部兜底，更多菜单支持 Escape 且「收口」独立成行，导览右上控制组有纸色背板，桌面 Toast 抬到 156px 避开上下文胶囊");
+    }
 
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {

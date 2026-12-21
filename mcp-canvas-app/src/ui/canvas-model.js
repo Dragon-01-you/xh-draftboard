@@ -160,6 +160,26 @@ function markdownLineOf(line) {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/**
+ * 只读视图去重：侧车已有独立标题，且正文首行去掉 # 与多余空白后与标题全等时，
+ * 跳过这行重复标题；只作用于展示文本，绝不回写 .canvas，也不改编辑草稿。
+ */
+export function stripRepeatedTitleLine(text, ownTitle) {
+  const raw = String(text ?? "");
+  const title = String(ownTitle ?? "").replace(/\s+/g, " ").trim();
+  if (!title) return raw;
+  const lines = raw.split(/\r?\n/);
+  const firstIndex = lines.findIndex((line) => line.trim());
+  if (firstIndex < 0) return raw;
+  const first = lines[firstIndex]
+    .trim()
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (first !== title) return raw;
+  return lines.slice(firstIndex + 1).join("\n").replace(/^\s*\r?\n/, "");
+}
+
 export function titleOf(text, maxChars = 26) {
   let clean = "";
   for (const rawLine of String(text || "").split(/\r?\n/)) {
@@ -503,6 +523,7 @@ export function toFlowNodes(canvas, meta) {
         display: displayOf(entry),
         locked: entry.locked === true,
         muted: entry.muted === true,
+        isFocus: entry.isFocus === true,
         heightLocked: entry.heightLocked === true,
         stale: entry.stale === true,
         frontierStatus: entry.frontierStatus || null,

@@ -382,12 +382,25 @@ function Shell({ bridge }) {
         setTheme(next);
       });
     });
-    if (vt && vt.finished && typeof vt.finished.finally === "function") {
-      vt.finished.catch(() => {}).finally(() => {
-        root.style.removeProperty("--vt-x");
-        root.style.removeProperty("--vt-y");
-        root.style.removeProperty("--vt-r");
-      });
+    if (vt) {
+      // ready / updateCallbackDone 超时或中止时各自独立 reject，必须逐一兜住，避免 Uncaught TimeoutError。
+      if (vt.ready && typeof vt.ready.catch === "function") vt.ready.catch(() => {});
+      if (vt.updateCallbackDone && typeof vt.updateCallbackDone.catch === "function") {
+        vt.updateCallbackDone.catch(() => {});
+      }
+      if (vt.finished && typeof vt.finished.finally === "function") {
+        vt.finished.catch(() => {}).finally(() => {
+          root.style.removeProperty("--vt-x");
+          root.style.removeProperty("--vt-y");
+          root.style.removeProperty("--vt-r");
+        });
+      } else if (vt.finished && typeof vt.finished.catch === "function") {
+        vt.finished.catch(() => {});
+      }
+    } else {
+      root.style.removeProperty("--vt-x");
+      root.style.removeProperty("--vt-y");
+      root.style.removeProperty("--vt-r");
     }
   }, []);
 
@@ -537,10 +550,8 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   const [histTick, setHistTick] = useState(0);
   const [edgeEdit, setEdgeEdit] = useState(null);
   const [bgPattern, setBgPattern] = useState(readBgPattern);
-  // 缩略导航图：宽屏默认展开，窄栏默认收起成右下角一枚小按钮。
-  const [mapOpen, setMapOpen] = useState(() => (
-    typeof window === "undefined" ? true : window.innerWidth > NARROW_MAX
-  ));
+  // 缩略导航图：默认收起，避免首帧压住右下角内容；用户随时可点右下角按钮展开。
+  const [mapOpen, setMapOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
@@ -689,8 +700,8 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
       setNarrow(next);
       if (next !== wasNarrow) {
         wasNarrow = next;
-        // 跨过 560px 就回到该宽度的默认态：宽屏展开缩略图，窄栏收成小按钮。
-        setMapOpen(!next);
+        // 跨过 560px 只保证窄栏收起，不再在宽屏自动弹出缩略图。
+        if (next) setMapOpen(false);
       }
     };
     window.addEventListener("resize", onResize);
@@ -5748,7 +5759,7 @@ function clearInhale(stackId) {
               ref={searchInputRef}
               className="canvas-search-input"
               value={searchQuery}
-              placeholder="找卡片标题、正文或文件名"
+              placeholder="搜标题、正文或文件"
               aria-label="画布内检索关键词"
               spellCheck={false}
               onChange={(event) => {
