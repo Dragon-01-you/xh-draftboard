@@ -144,7 +144,7 @@ export function planGroupFold(nodes, meta, groupId) {
 
 /**
  * 视图层折叠态：按侧车里的折叠前快照找出藏在标题条里的成员节点，
- * 同时给每个折叠分组一把计数，供标题条显示「N 项」。
+ * 同时给每个分组（不论折叠还是展开）一把计数，供标题条 / 展开角标显示「N 项」。
  */
 export function collectFoldedGroupView(nodes, meta) {
   const list = Array.isArray(nodes) ? nodes : [];
@@ -155,13 +155,20 @@ export function collectFoldedGroupView(nodes, meta) {
   for (const group of list) {
     if (!group || (group.type !== "group" && group.type !== "frame")) continue;
     const entry = nodesMeta[group.id];
-    if (!entry || entry.folded !== true) continue;
-    const snapshot = sanitizeFoldGeometry(entry.foldedGeometry);
-    if (!snapshot) continue;
-    const members = groupFoldMembers(list, snapshot, group.id);
-    for (const member of members) hiddenIds.add(member.id);
-    foldedIds.add(group.id);
-    countById.set(group.id, members.length > 0 ? members.length : Math.max(0, Number(entry.foldedCount) || 0));
+    if (entry && entry.folded === true) {
+      const snapshot = sanitizeFoldGeometry(entry.foldedGeometry);
+      if (snapshot) {
+        const members = groupFoldMembers(list, snapshot, group.id);
+        for (const member of members) hiddenIds.add(member.id);
+        foldedIds.add(group.id);
+        countById.set(group.id, members.length > 0 ? members.length : Math.max(0, Number(entry.foldedCount) || 0));
+        continue;
+      }
+    }
+    // 未折叠（或折叠快照失效）时按当前分组矩形现算成员数，避免展开角标落成「▾0 项」。
+    const rect = foldNodeRect(group);
+    if (!rect) continue;
+    countById.set(group.id, groupFoldMembers(list, rect, group.id).length);
   }
   return { hiddenIds, foldedIds, countById };
 }

@@ -593,20 +593,22 @@ export function ColorWheel({
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <span className="color-wheel-preset-label" aria-hidden="true">{WHEEL_PRESET_LABEL}</span>
-      <button
-        type="button"
-        className="color-wheel-reset"
-        data-action="reset-preset"
-        title={WHEEL_RESET_HINT}
-        aria-label={WHEEL_RESET_HINT}
-        onClick={(event) => {
-          event.stopPropagation();
-          commitColor("", centerNode.baseX, centerNode.baseY);
-        }}
-      >
-        {WHEEL_RESET_LABEL}
-      </button>
+      <div className="color-wheel-header">
+        <span className="color-wheel-preset-label" aria-hidden="true">{WHEEL_PRESET_LABEL}</span>
+        <button
+          type="button"
+          className="color-wheel-reset"
+          data-action="reset-preset"
+          title={WHEEL_RESET_HINT}
+          aria-label={WHEEL_RESET_HINT}
+          onClick={(event) => {
+            event.stopPropagation();
+            commitColor("", centerNode.baseX, centerNode.baseY);
+          }}
+        >
+          {WHEEL_RESET_LABEL}
+        </button>
+      </div>
       <span className="color-wheel-tip" data-show={showTip ? "true" : "false"} aria-hidden={!showTip}>
         {tipLabel}
       </span>

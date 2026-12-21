@@ -7,6 +7,7 @@ import {
   cardFlagOf,
   firstSummaryLineOf,
   isLongFormText,
+  stripRepeatedTitleLine,
   tintKeyOf,
   titleOf,
 } from "./canvas-model.js";
@@ -96,11 +97,13 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
 
   const ownTitle = String(data.title || "").replace(/\s+/g, " ").trim();
   const rawText = String(data.text || "");
+  // 只读渲染视图跳过与独立标题完全相同的首行，避免标题在摘要 / 正文里重复；原文与编辑草稿不动。
+  const displayText = stripRepeatedTitleLine(rawText, ownTitle);
   // 无框视觉形态单独记在 display：角色收敛到 5 个后，frameless-title 等样式仍靠它保留。
   const display = String(data.display || "");
   const longForm = isLongFormText(rawText);
-  // 退出编辑后按 Markdown 渲染的正文：有独立标题就是全文，老卡跳过被当作标题的首行。
-  const bodyText = inlineDraftOf(rawText, Boolean(ownTitle));
+  // 退出编辑后按 Markdown 渲染的正文：有独立标题就是去重后的全文，老卡跳过被当作标题的首行。
+  const bodyText = inlineDraftOf(displayText, Boolean(ownTitle));
 
   useEffect(() => {
     if (!editor) return;
@@ -303,8 +306,8 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
   // 近景读整行标题，远景读 26 字兜底标题：两档都绝不落成空白方块。
   const title = ownTitle || titleOf(data.text, 0) || "空白卡";
   const farTitle = ownTitle || titleOf(data.text) || "空白卡";
-  const summary = firstSummaryLineOf(data.text, !ownTitle);
-  const body = bodyLinesOf(data.text, !ownTitle);
+  const summary = firstSummaryLineOf(displayText, !ownTitle);
+  const body = bodyLinesOf(displayText, !ownTitle);
   const frontier = data.frontierStatus === "frontier";
   const blocked = data.frontierStatus === "blocked";
   const flag = cardFlagOf(role, data.frontierStatus);
@@ -333,7 +336,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
       />
       <div
         ref={cardRef}
-        className={`card-node is-${role}${display ? ` is-${display}` : ""}`}
+        className={`card-node is-${role}${display ? ` is-${display}` : ""}${data.isFocus ? " is-focus" : ""}`}
         data-frontier={data.frontierStatus || undefined}
         data-stale={data.stale ? "true" : undefined}
         data-muted={data.muted ? "true" : undefined}

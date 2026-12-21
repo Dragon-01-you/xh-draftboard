@@ -1951,12 +1951,25 @@ export class SailingTocEngine {
       const applied = toggleTheme({ source: "guide" });
       this._syncThemeLabel(applied);
     });
-    if (transition && transition.finished && typeof transition.finished.finally === "function") {
-      transition.finished.catch(() => {}).finally(() => {
-        root.style.removeProperty("--vt-x");
-        root.style.removeProperty("--vt-y");
-        root.style.removeProperty("--vt-r");
-      });
+    if (transition) {
+      // ready / updateCallbackDone 会独立 reject；全部兜住，避免未捕获的 View Transition TimeoutError。
+      if (transition.ready && typeof transition.ready.catch === "function") transition.ready.catch(() => {});
+      if (transition.updateCallbackDone && typeof transition.updateCallbackDone.catch === "function") {
+        transition.updateCallbackDone.catch(() => {});
+      }
+      if (transition.finished && typeof transition.finished.finally === "function") {
+        transition.finished.catch(() => {}).finally(() => {
+          root.style.removeProperty("--vt-x");
+          root.style.removeProperty("--vt-y");
+          root.style.removeProperty("--vt-r");
+        });
+      } else if (transition.finished && typeof transition.finished.catch === "function") {
+        transition.finished.catch(() => {});
+      }
+    } else {
+      root.style.removeProperty("--vt-x");
+      root.style.removeProperty("--vt-y");
+      root.style.removeProperty("--vt-r");
     }
   }
 

@@ -715,7 +715,7 @@ html[data-theme="dark"] {
 }
 .card-title-input::placeholder { color: var(--ink-3); font-weight: 500; }
 
-/* 角色语义微圆点：5 个规范角色，问题卡暖橙，判断卡朱红，决策克制橙，行动青灰，材料中性灰。 */
+/* 角色语义微圆点：仅问题卡保留暖橙焦点，其余角色用中性灰 / 青灰，不再满屏飘橙点。 */
 .card-dot {
   flex: none;
   width: 6px;
@@ -724,8 +724,8 @@ html[data-theme="dark"] {
   border-radius: 999px;
   background: var(--rule);
 }
-.card-dot[data-role="claim"] { background: var(--vermilion); }
-.card-dot[data-role="decision"] { background: var(--orange); opacity: 0.72; }
+.card-dot[data-role="claim"] { background: var(--rule); opacity: 0.7; }
+.card-dot[data-role="decision"] { background: var(--rule); opacity: 0.9; }
 .card-dot[data-role="action"] { background: var(--diff-add); opacity: 0.86; }
 .card-dot[data-role="problem"] { background: var(--orange); opacity: 0.95; }
 
@@ -744,6 +744,16 @@ html[data-theme="dark"] {
   background: var(--orange);
   opacity: 0.94;
   pointer-events: none;
+}
+/* 唯一当前站（isFocus）：暖橙细描边 + 极淡暖纸洗，从中性卡群里一眼跳出。 */
+.card-node.is-focus {
+  border-color: var(--orange);
+  background: linear-gradient(rgba(188, 82, 21, 0.07), rgba(188, 82, 21, 0.07)), var(--paper);
+  box-shadow: var(--shadow-card-soft), inset 0 2px 0 rgba(188, 82, 21, 0.36);
+}
+:root[data-theme="dark"] .card-node.is-focus {
+  background: linear-gradient(rgba(218, 112, 44, 0.16), rgba(218, 112, 44, 0.16)), var(--paper);
+  box-shadow: var(--shadow-card-soft), inset 0 2px 0 rgba(218, 112, 44, 0.42);
 }
 .card-problem-badge {
   flex: none;
@@ -765,6 +775,42 @@ html[data-theme="dark"] {
   letter-spacing: 0.02em;
   color: var(--ink-3);
 }
+
+/* 无框标题卡（frameless-title）：透明纸面、零边框零阴影，标题放大，副标题淡墨承接。 */
+.card-node.is-frameless-title {
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.card-node.is-frameless-title::before { content: none; }
+@media (hover: hover) and (pointer: fine) {
+  .react-flow__node:hover .card-node.is-frameless-title {
+    transform: none;
+    box-shadow: none;
+  }
+}
+.card-node.is-frameless-title .card-head { align-items: flex-start; }
+.card-node.is-frameless-title .card-title {
+  font-size: clamp(24px, 2.2vw, 28px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.card-node.is-frameless-title .card-summary,
+.card-node.is-frameless-title .card-body {
+  font-size: var(--text-body);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.card-node.is-frameless-title .card-body { flex: none; overflow: visible; }
+.card-node.is-frameless-title .card-dot,
+.card-node.is-frameless-title .card-tag,
+.card-node.is-frameless-title .card-problem-note { display: none; }
 
 .card-lock-mark {
   flex: none;
@@ -1620,7 +1666,7 @@ html[data-theme="dark"] {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 118px;
+  bottom: 156px;
   transform: translate(-50%, 0);
   z-index: 50;
   max-width: min(520px, calc(100vw - 32px));
@@ -2225,27 +2271,29 @@ html[data-theme="dark"] {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 3px;
   min-height: 0;
   min-width: 0;
-  padding: 17px 15px 13px;
+  height: auto;
+  padding: 10px 11px 9px;
   border: 1px solid var(--hairline);
   border-radius: 2px;
   background: var(--paper-muted);
   color: var(--ink);
   font-family: var(--font-ui);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .agent-guide-kicker {
   font-family: var(--font-mono);
   font-size: var(--text-micro);
+  line-height: 1.25;
   letter-spacing: 0.14em;
   color: var(--ink-2);
 }
 
 .agent-guide-title {
-  font-size: var(--text-heading);
+  font-size: var(--text-body);
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink);
@@ -2254,12 +2302,12 @@ html[data-theme="dark"] {
 .agent-guide-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin: 2px 0 0;
+  gap: 2px;
+  margin: 1px 0 0;
   padding: 0;
   list-style: none;
   font-size: var(--text-micro);
-  line-height: 1.6;
+  line-height: 1.4;
   color: var(--ink-2);
 }
 
@@ -2272,7 +2320,7 @@ html[data-theme="dark"] {
   content: "";
   position: absolute;
   left: 0;
-  top: 0.66em;
+  top: 0.6em;
   width: 3px;
   height: 3px;
   border-radius: 50%;
@@ -2281,11 +2329,12 @@ html[data-theme="dark"] {
 
 .agent-guide-note {
   margin-top: auto;
-  padding-top: 7px;
+  padding-top: 4px;
   border-top: 1px solid var(--hairline);
   font-size: var(--text-micro);
-  line-height: 1.5;
+  line-height: 1.35;
   color: var(--ink-3);
+  text-wrap: balance;
 }
 
 /* 顶部袋口索引纸：静置探出 12px 纸角与半个标签，悬停上抽 14px 完整露出卡号与卡名。 */
@@ -3501,7 +3550,7 @@ html[data-theme="dark"] {
   .home-sub { font-size: var(--text-ui); line-height: 1.9; }
   .folder-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(3, 190px);
+    grid-template-rows: repeat(3, minmax(190px, auto));
     margin: 0;
   }
   .home-right { min-height: 780px; }
@@ -3944,7 +3993,7 @@ html[data-theme="dark"] {
   .home-right { padding: 0 16px 22px; min-height: 820px; }
   .folder-grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: repeat(6, 150px);
+    grid-template-rows: repeat(6, minmax(150px, auto));
     gap: 28px 10px;
     padding-top: 26px;
     margin: 0;
@@ -5120,6 +5169,11 @@ html[data-theme="dark"] {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--paper);
+  box-shadow: 0 10px 28px -24px rgba(16, 15, 15, 0.45);
   pointer-events: auto;
 }
 
@@ -6173,6 +6227,14 @@ html[data-theme="dark"] {
   outline: none;
   outline-offset: 0;
 }
+/* 全局 :is(input...):focus-visible 的特异性高于单类选择器；这里用父级限定压住，确保胶囊内零尖角橙框。 */
+.canvas-search-bar .canvas-search-input:focus,
+.canvas-search-bar .canvas-search-input:focus-visible {
+  outline: none;
+  outline-offset: 0;
+  border: 0;
+  box-shadow: none;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -6377,7 +6439,7 @@ html[data-theme="dark"] {
 .shell-more-menu {
   top: calc(100% + 8px);
   right: 0;
-  width: 304px;
+  width: 328px;
   max-width: calc(100vw - 16px);
 }
 .shell-new-menu {
@@ -6478,6 +6540,7 @@ html[data-theme="dark"] {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
 }
 .shell-theme-state span {
   display: inline-grid;
@@ -8306,11 +8369,21 @@ html[data-theme="dark"] {
 .color-wheel-tip[data-show="true"] {
   opacity: 1;
 }
-/* T18：低饱和 Flexoki 预设标注 + 「恢复预设」护栏（与中心「无」同一条落色路径）。 */
-.color-wheel-preset-label {
+/* T18 / PR #76：低饱和 Flexoki 预设标注 + 「恢复预设」护栏同排成一条水平头，不再绝对定位互压。 */
+.color-wheel-header {
   position: absolute;
-  left: 0;
-  top: -24px;
+  left: 50%;
+  transform: translateX(-50%);
+  top: -32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: max-content;
+  min-width: 204px;
+  white-space: nowrap;
+}
+.color-wheel-preset-label {
   height: 20px;
   padding: 0 8px;
   border-radius: 10px;
@@ -8325,9 +8398,6 @@ html[data-theme="dark"] {
   opacity: 0.88;
 }
 .color-wheel-reset {
-  position: absolute;
-  right: 0;
-  top: -26px;
   height: 22px;
   padding: 0 9px;
   appearance: none;
