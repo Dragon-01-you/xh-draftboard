@@ -300,6 +300,7 @@ export function TopRight({
               type="button"
               role="menuitem"
               className="shell-menu-item"
+              data-theme={theme}
               title="切换昼夜"
               aria-label="切换昼夜"
               onClick={() => {

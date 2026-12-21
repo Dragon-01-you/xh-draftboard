@@ -10,7 +10,7 @@
  * Node 端可直接 import 本文件做单元测试。
  */
 
-import { applyThemeConfig, readThemeOverrides } from "../theme-config.js";
+import { readTheme, subscribeTheme, toggleTheme } from "../theme.js";
 
 /* ==========================================================================
    一、设计坐标与纯物理函数（Node 可直接导入）
@@ -500,6 +500,7 @@ export class SailingTocEngine {
     this._initToken = 0;
     this._mql = null;
     this._onMediaChange = null;
+    this._unsubscribeTheme = null;
     this._resizeObserver = null;
     this._intersectionObserver = null;
 
@@ -549,6 +550,11 @@ export class SailingTocEngine {
     this._onVisibility = this._onVisibility.bind(this);
 
     this._buildDom();
+    // 导览内外的昼夜开关共用 theme.js 单一状态源：外部切换一次，这里的按钮与文案经订阅立即同步。
+    this._unsubscribeTheme = subscribeTheme((next) => {
+      if (this.destroyed) return;
+      this._syncThemeLabel(next);
+    });
     this._bindEvents();
     this._setupObservers();
     this._renderModeContent();
@@ -1887,28 +1893,32 @@ export class SailingTocEngine {
     if (typeof this.options.onClose === "function") this.options.onClose();
   }
 
-  _syncThemeLabel() {
+  _syncThemeLabel(theme) {
     if (!this.themeBtn) return;
-    const theme = typeof document !== "undefined" && document.documentElement ? document.documentElement.dataset.theme : "light";
-    this.themeBtn.textContent = theme === "dark" ? "夜" : "昼";
+    const current = theme === "dark" || theme === "light" ? theme : readTheme();
+    this.themeBtn.dataset.theme = current;
+    this.themeBtn.setAttribute("aria-pressed", current === "dark" ? "true" : "false");
+    this.themeBtn.setAttribute("aria-label", "切换昼夜");
+    this.themeBtn.title = "切换昼夜";
+    this.themeBtn.textContent = "";
+    const day = document.createElement("span");
+    day.className = "stc-theme-opt";
+    day.dataset.on = current === "light" ? "true" : "false";
+    day.textContent = "日";
+    const sep = document.createTextNode(" / ");
+    const night = document.createElement("span");
+    night.className = "stc-theme-opt";
+    night.dataset.on = current === "dark" ? "true" : "false";
+    night.textContent = "夜";
+    this.themeBtn.appendChild(day);
+    this.themeBtn.appendChild(sep);
+    this.themeBtn.appendChild(night);
   }
 
   _toggleTheme() {
     if (typeof document === "undefined" || !document.documentElement) return;
-    const root = document.documentElement;
-    const next = root.dataset.theme === "dark" ? "light" : "dark";
-    root.dataset.theme = next;
-    try {
-      localStorage.setItem("cmv-theme", next);
-    } catch {
-      /* 存储不可用时仍完成本次切换 */
-    }
-    try {
-      applyThemeConfig(next, readThemeOverrides());
-    } catch {
-      /* 配置模块异常时退回样式表默认值 */
-    }
-    this._syncThemeLabel();
+    const next = toggleTheme({ source: "guide" });
+    this._syncThemeLabel(next);
   }
 
   /* -------------------- 销毁：全部停掉并清干净 -------------------- */
@@ -1949,6 +1959,14 @@ export class SailingTocEngine {
     this._onMediaChange = null;
     this._mql = null;
 
+    if (typeof this._unsubscribeTheme === "function") {
+      try {
+        this._unsubscribeTheme();
+      } catch {
+        /* 订阅已释放时忽略 */
+      }
+    }
+    this._unsubscribeTheme = null;
     if (this._suppressTimer !== null) {
       clearTimeout(this._suppressTimer);
       this._suppressTimer = null;

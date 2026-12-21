@@ -5520,7 +5520,7 @@ async function main() {
       }
       const engineSrc42 = guideSources42["SailingTocEngine.js"];
       const engineImports42 = [...engineSrc42.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
-      assert.deepEqual(engineImports42, ["../theme-config.js"], "SailingTocEngine 出现 React 或第三方依赖");
+      assert.deepEqual(engineImports42, ["../theme.js"], "SailingTocEngine 应只导入主题单一状态源，不得出现 React 或第三方依赖");
       assert.equal(/from\s+["']react["']|require\(\s*["']react["']\s*\)/.test(engineSrc42), false, "SailingTocEngine 混入了 React");
       const runtimeImports42 = [...guideSources42["motion-runtime.ts"].matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
       assert.deepEqual(runtimeImports42, ["./SailingTocEngine.js"], "motion-runtime 只能导入本目录引擎");
@@ -12998,6 +12998,228 @@ async function main() {
       }
       assert.equal(new Set(t04ZoomPlaced60.map((box60) => `${box60.x},${box60.y}`)).size, 6, "缩放视口下连续新建的 6 张卡落点未分散");
       ok("T04 基础编辑交互回归：selectionKeyCode 显式关闭且 Shift / Control / Meta 均累加多选、多选计数条保持 2 张以上口径；选中态标题区层级高于缩放线与正文覆盖层，单击 / 双击 / F2 直达标题编辑且放行修饰键；findOpenViewportSlot 在视口与缩放视口下连续新建 6 张卡全部落在安全区（避开底部 dock 104px 与顶边 72px）、8px 吸附、两两 AABB 零重叠且间距 >= 16px");
+    }
+
+    console.log("61) T06 昼夜模式单一状态源（Issue #38，覆盖 M-18 / N-010 / F-001）");
+    {
+      const appDir61 = path.join(HERE, "..");
+      const srcDir61 = path.join(appDir61, "src");
+      const uiDir61 = path.join(srcDir61, "ui");
+      const readSrc61 = (rel) => fs.readFile(path.join(appDir61, rel), "utf8");
+      const themeJs61 = await readSrc61("src/ui/theme.js");
+      const appSrc61 = await readSrc61("src/ui/App.jsx");
+      const engineSrc61 = await readSrc61("src/ui/guide/SailingTocEngine.js");
+      const tocSrc61 = await readSrc61("src/ui/guide/SailingToc.tsx");
+      const homeSrc61 = await readSrc61("src/ui/HomePage.jsx");
+      const librarySrc61 = await readSrc61("src/ui/LibraryPage.jsx");
+      const chromeSrc61 = await readSrc61("src/ui/Chrome.jsx");
+      const panelSrc61 = await readSrc61("src/ui/AppearancePanel.jsx");
+      const cssSrc61 = await readSrc61("src/styles.css");
+      const distSrc61 = await readSrc61("dist/app.html");
+
+      // 61.1 单一状态源导出与统一事件契约
+      for (const token61 of [
+        'export const THEME_STORAGE_KEY = "cmv-theme"',
+        'export const THEME_CHANGE_EVENT = "xh-theme-change"',
+        "export function readTheme(",
+        "export function nextTheme(",
+        "export function applyTheme(",
+        "export function toggleTheme(",
+        "export function subscribeTheme(",
+        "root.dataset.theme = next",
+        "localStorage.setItem(THEME_STORAGE_KEY, next)",
+        "applyThemeConfig(next)",
+        'window.addEventListener("storage", handler)',
+        "target.dispatchEvent(event)",
+        "listeners.add(listener)",
+        "listeners.delete(listener)",
+      ]) {
+        assert.ok(themeJs61.includes(token61), `theme.js 缺少单一状态源要素：${token61}`);
+      }
+      assert.ok(cssSrc61.includes('.stc-theme-opt[data-on="true"]'), "styles.css 缺导览昼夜按钮激活态样式");
+      assert.ok(distSrc61.includes("xh-theme-change"), "dist/app.html 未打进统一主题事件名");
+
+      // 61.2 所有入口接入同一套状态源，无私存脱节状态
+      assert.ok(appSrc61.includes('import { applyTheme, nextTheme, readTheme, subscribeTheme } from "./theme.js";'), "App.jsx 未导入主题单一状态源完整接口");
+      assert.ok(appSrc61.includes("return subscribeTheme((next) => setTheme(next));"), "App.jsx 未订阅全局主题变更");
+      assert.ok(appSrc61.includes("const next = nextTheme();"), "App.jsx 切换主题未从全局状态取下一档");
+      assert.equal(appSrc61.includes("applyTheme(theme)"), false, "App.jsx 仍按局部 state 回写主题");
+      assert.equal(appSrc61.includes('const next = theme === "dark" ? "light" : "dark"'), false, "App.jsx 仍用可能过期的局部 theme 计算下一档");
+      assert.equal(/useState\(["'](?:light|dark)["']\)/.test(appSrc61), false, "App.jsx 出现写死的局部主题 state");
+
+      assert.ok(engineSrc61.includes('from "../theme.js"'), "导览引擎未接入 theme.js 单一状态源");
+      assert.ok(engineSrc61.includes("subscribeTheme(") && engineSrc61.includes('toggleTheme({ source: "guide" })') && engineSrc61.includes("readTheme()"), "导览引擎未使用统一订阅与切换接口");
+      assert.ok(engineSrc61.includes("this._unsubscribeTheme") && engineSrc61.includes("this._unsubscribeTheme()"), "导览引擎销毁时未退订主题事件");
+      assert.equal(engineSrc61.includes('localStorage.setItem("cmv-theme"'), false, "导览引擎仍私自写 localStorage");
+      assert.equal(engineSrc61.includes("applyThemeConfig"), false, "导览引擎跳过 theme.js 自行套用主题变量");
+      assert.ok(engineSrc61.includes("this.themeBtn.dataset.theme = current"), "导览昼夜按钮未反映真实 theme");
+      assert.ok(engineSrc61.includes('day.textContent = "日"') && engineSrc61.includes('night.textContent = "夜"'), "导览昼夜按钮文案未与全站统一为日 / 夜");
+
+      for (const [name61, src61] of [["HomePage.jsx", homeSrc61], ["LibraryPage.jsx", librarySrc61]]) {
+        assert.ok(src61.includes("onToggleTheme") && src61.includes("onClick={onToggleTheme}"), `${name61} 未接入统一主题切换回调`);
+        assert.ok(src61.includes("data-theme={theme}") && src61.includes('theme === "light"') && src61.includes('theme === "dark"'), `${name61} 昼夜按钮未反映真实 theme`);
+        assert.equal(/useState\([^)]*[Tt]heme/.test(src61), false, `${name61} 私存了主题 state`);
+      }
+      assert.ok(chromeSrc61.includes("onToggleTheme()") && chromeSrc61.includes("data-theme={theme}"), "Chrome.jsx 昼夜菜单未接入统一回调与状态");
+      assert.ok(chromeSrc61.includes('data-on={theme === "light" ? "true" : "false"}') && chromeSrc61.includes('data-on={theme === "dark" ? "true" : "false"}'), "Chrome.jsx 昼夜状态显示未跟随真实 theme");
+      assert.equal(/useState\([^)]*[Tt]heme/.test(chromeSrc61), false, "Chrome.jsx 私存了主题 state");
+      assert.ok(panelSrc61.includes('const activeTheme = theme === "dark" ? "dark" : "light";') && panelSrc61.includes("当前生效："), "AppearancePanel 当前生效主题未从 props 派生");
+      assert.ok(tocSrc61.includes("new SailingTocEngine") && tocSrc61.includes("engine.destroy()"), "SailingToc 包装层缺挂载或销毁");
+
+      const srcFiles61 = [];
+      const walk61 = async (dir61) => {
+        for (const entry61 of await fs.readdir(dir61, { withFileTypes: true })) {
+          const full61 = path.join(dir61, entry61.name);
+          if (entry61.isDirectory()) await walk61(full61);
+          else if (/\.(js|jsx|mjs|ts|tsx)$/.test(entry61.name)) srcFiles61.push(full61);
+        }
+      };
+      await walk61(srcDir61);
+      for (const file61 of srcFiles61) {
+        const rel61 = path.relative(appDir61, file61).replace(/\\/g, "/");
+        if (rel61 === "src/ui/theme.js") continue;
+        const text61 = await fs.readFile(file61, "utf8");
+        assert.equal(/localStorage\.setItem\(\s*["']cmv-theme["']/.test(text61), false, `${rel61} 绕过 theme.js 直接写主题存储`);
+        assert.equal(/document\.documentElement\.dataset\.theme\s*=/.test(text61), false, `${rel61} 绕过 theme.js 直接改根节点主题`);
+      }
+
+      // 61.3 模拟往返切换与跨标签页 storage：单次调用立即生效、无需二次点击
+      const prevLocal61 = globalThis.localStorage;
+      const prevDoc61 = globalThis.document;
+      const prevWin61 = globalThis.window;
+      const prevCustomEvent61 = globalThis.CustomEvent;
+      const map61 = new Map();
+      const storageHandlers61 = [];
+      const dispatched61 = [];
+      const style61 = { values: {}, removed: [] };
+      const rootEl61 = {
+        dataset: { theme: "light" },
+        style: {
+          setProperty(key, value) { style61.values[key] = value; },
+          removeProperty(key) { delete style61.values[key]; style61.removed.push(key); },
+        },
+        setAttribute(name, value) { if (name === "data-theme") rootEl61.dataset.theme = String(value); },
+        getAttribute(name) { return name === "data-theme" ? rootEl61.dataset.theme : null; },
+      };
+      const fakeWindow61 = {
+        addEventListener(type, fn) { if (type === "storage" && typeof fn === "function") storageHandlers61.push(fn); },
+        removeEventListener(type, fn) {
+          if (type !== "storage") return;
+          const index61 = storageHandlers61.indexOf(fn);
+          if (index61 >= 0) storageHandlers61.splice(index61, 1);
+        },
+        dispatchEvent(event) { dispatched61.push(event); return true; },
+      };
+      globalThis.localStorage = {
+        getItem: (key) => (map61.has(key) ? map61.get(key) : null),
+        setItem: (key, value) => { map61.set(key, String(value)); },
+        removeItem: (key) => { map61.delete(key); },
+        clear: () => { map61.clear(); },
+      };
+      globalThis.document = { documentElement: rootEl61 };
+      globalThis.window = fakeWindow61;
+      globalThis.CustomEvent = class FakeCustomEvent61 {
+        constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; }
+      };
+      try {
+        const themeMod61 = await import(new URL("../src/ui/theme.js", import.meta.url).href);
+        assert.equal(themeMod61.THEME_STORAGE_KEY, "cmv-theme");
+        assert.equal(themeMod61.THEME_CHANGE_EVENT, "xh-theme-change");
+        assert.equal(themeMod61.readTheme(), "light", "无存储时应回落日间");
+
+        const seen61 = [];
+        const unsubscribe61 = themeMod61.subscribeTheme((theme, detail) => { seen61.push({ theme, source: detail && detail.source }); });
+        assert.equal(typeof unsubscribe61, "function", "subscribeTheme 未返回退订函数");
+
+        // light → dark：单次 applyTheme 立即同步根节点、存储、变量表与统一事件
+        assert.equal(themeMod61.applyTheme("dark", { source: "entry" }), "dark");
+        assert.equal(rootEl61.dataset.theme, "dark", "applyTheme 未更新根节点 data-theme");
+        assert.equal(map61.get("cmv-theme"), "dark", "applyTheme 未写入 localStorage");
+        assert.equal(themeMod61.readTheme(), "dark", "readTheme 与 applyTheme 不同步");
+        assert.equal(style61.values["--paper"], "#1C1B1A", "暗色变量未套用");
+        assert.equal(style61.values["--stage"], "#100F0F", "暗色画布变量未套用");
+        assert.deepEqual(seen61[seen61.length - 1], { theme: "dark", source: "entry" }, "订阅者未收到统一主题变更");
+        const evtDark61 = dispatched61[dispatched61.length - 1];
+        assert.ok(evtDark61 && evtDark61.type === "xh-theme-change" && evtDark61.detail.theme === "dark", "未派发统一的 xh-theme-change 事件");
+
+        // dark → light：单次 toggleTheme 立即回到日间，无需第二次点击
+        assert.equal(themeMod61.toggleTheme({ source: "guide" }), "light");
+        assert.equal(rootEl61.dataset.theme, "light", "单次 toggle 未切回日间根节点");
+        assert.equal(map61.get("cmv-theme"), "light", "单次 toggle 未切回日间存储");
+        assert.equal(themeMod61.readTheme(), "light", "单次 toggle 后 readTheme 仍停在夜间");
+        assert.equal(style61.values["--paper"], "#FFFCF0", "日间变量未恢复");
+        assert.equal(seen61[seen61.length - 1].source, "guide", "导览来源标记缺失");
+
+        // 内→外、外→内各一次：任一端切换，另一端订阅者立即同步
+        let outsideTheme61 = themeMod61.readTheme();
+        let guideTheme61 = themeMod61.readTheme();
+        const unsubOutside61 = themeMod61.subscribeTheme((theme) => { outsideTheme61 = theme; });
+        const unsubGuide61 = themeMod61.subscribeTheme((theme) => { guideTheme61 = theme; });
+        themeMod61.toggleTheme({ source: "guide" });
+        assert.equal(outsideTheme61, "dark", "导览内切到夜间后外部未同步");
+        assert.equal(guideTheme61, "dark");
+        themeMod61.toggleTheme({ source: "entry" });
+        assert.equal(outsideTheme61, "light", "外部切回日间后导览未同步");
+        assert.equal(guideTheme61, "light");
+        assert.equal(rootEl61.dataset.theme, "light");
+        unsubOutside61();
+        unsubGuide61();
+
+        // 旧根因复现：外部局部 state 停在日间时导览已切到夜间，基于真实主题取下一档一次即可回日间
+        themeMod61.applyTheme("light", { source: "entry" });
+        const staleLocal61 = "light";
+        themeMod61.toggleTheme({ source: "guide" });
+        assert.equal(rootEl61.dataset.theme, "dark");
+        const nextFromReal61 = themeMod61.nextTheme();
+        assert.equal(nextFromReal61, "light", "nextTheme 未读取真实主题");
+        assert.notEqual(staleLocal61 === "dark" ? "light" : "dark", nextFromReal61, "旧脱节复现条件未成立");
+        themeMod61.applyTheme(nextFromReal61, { source: "entry" });
+        assert.equal(rootEl61.dataset.theme, "light", "模拟旧脱节路径时仍需二次点击");
+
+        // 跨标签页 storage：其他标签页写入 cmv-theme 后，本页立即重放同一套同步
+        assert.ok(storageHandlers61.length >= 1, "theme.js 未监听跨标签页 storage 事件");
+        const onStorage61 = storageHandlers61[storageHandlers61.length - 1];
+        onStorage61({ key: "cmv-theme", newValue: "dark" });
+        assert.equal(rootEl61.dataset.theme, "dark", "storage 事件未同步根节点");
+        assert.equal(map61.get("cmv-theme"), "dark", "storage 事件后存储未同步");
+        assert.equal(style61.values["--paper"], "#1C1B1A", "storage 事件未重放主题变量");
+        onStorage61({ key: "cmv-theme-overrides", newValue: "{}" });
+        assert.equal(rootEl61.dataset.theme, "dark", "无关 storage 键不应触发主题切换");
+        onStorage61({ key: "cmv-theme", newValue: "light" });
+        assert.equal(rootEl61.dataset.theme, "light", "storage 切回日间未生效");
+        assert.equal(themeMod61.readTheme(), "light");
+
+        // 退订后不再收到事件
+        unsubscribe61();
+        const seenCount61 = seen61.length;
+        themeMod61.applyTheme("dark", { source: "entry" });
+        assert.equal(seen61.length, seenCount61, "退订后仍收到主题事件");
+        themeMod61.applyTheme("light", { source: "entry" });
+      } finally {
+        if (prevLocal61 === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocal61;
+        if (prevDoc61 === undefined) delete globalThis.document; else globalThis.document = prevDoc61;
+        if (prevWin61 === undefined) delete globalThis.window; else globalThis.window = prevWin61;
+        if (prevCustomEvent61 === undefined) delete globalThis.CustomEvent; else globalThis.CustomEvent = prevCustomEvent61;
+      }
+
+      // 61.4 静态红线：零纯白、零禁用词
+      const banned61 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhiteHex61 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb61 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name61, src61] of [
+        ["theme.js", themeJs61],
+        ["App.jsx", appSrc61],
+        ["SailingTocEngine.js", engineSrc61],
+        ["HomePage.jsx", homeSrc61],
+        ["LibraryPage.jsx", librarySrc61],
+        ["Chrome.jsx", chromeSrc61],
+        ["styles.css", cssSrc61],
+      ]) {
+        for (const word61 of banned61) assert.equal(src61.includes(word61), false, `${name61} 命中禁用词`);
+        assert.equal(pureWhiteHex61.test(src61), false, `${name61} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb61.test(src61), false, `${name61} 出现纯白 rgb 写法`);
+      }
+      ok("T06 昼夜单一状态源：theme.js 统一读写根节点 / 存储 / Flexoki 变量并广播 xh-theme-change、订阅可退订、跨标签页 storage 同步；玄关、标本库、画布与导览全部接入同一套状态，无局部脱节；light → dark → light 往返单次调用即刻生效，零纯白零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);
