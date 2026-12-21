@@ -34,6 +34,7 @@ import {
   newId,
   createTextNode,
   createGroupNode,
+  createFileNode,
   createEdge,
   nodesInGroup,
   buildKnowledgeCardMarkdown,
@@ -73,6 +74,13 @@ import {
   planMindmapLayout,
 } from "./src/core/layout.js";
 import { validateLayoutOps, LAYOUT_OP_NAMES } from "./src/core/ops-schema.js";
+import {
+  fitMediaBox,
+  imageSizeOfBuffer,
+  isImageFileName,
+  normalizePlaceholderFields,
+} from "./src/core/media-meta.js";
+import { MEDIA_PLACEHOLDER_BOX } from "./src/core/placeholder-fields.js";
 import { analyzeCanvas, formatGrowthLogEntry } from "./src/core/detective.js";
 import { isConflictCopyPath } from "./src/core/conflict-policy.js";
 import {
@@ -392,91 +400,90 @@ function mbLabel(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(0)} MiB`;
 }
 
-/** V08：从图片文件头读真实宽高（PNG / JPEG / GIF / WebP / SVG），读不出返回 null。 */
-function imageSizeOf(buf, ext) {
-  if (!buf || !buf.length) return null;
+/** V08：从图片文件头读真实宽高（PNG / JPEG / GIF / WebP / SVG），委托给零依赖纯模块。 */
+const imageSizeOf = imageSizeOfBuffer;
+
+/** T10-2：addMedia 只读图片文件头所需的字节上限；SVG 是文本，按整读（超限时读前段找 <svg> 标签）。 */
+const ADD_MEDIA_HEADER_BYTES = 256 * 1024;
+const ADD_MEDIA_SVG_BYTES = 1024 * 1024;
+
+async function readHeaderBytes(target, maxBytes) {
+  const handle = await fs.open(target, "r");
   try {
-    if (ext === ".png") {
-      if (buf.length < 24 || buf.readUInt32BE(0) !== 0x89504e47) return null;
-      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-    }
-    if (ext === ".gif") {
-      if (buf.length < 10 || !/^GIF8[79]a$/.test(buf.toString("ascii", 0, 6))) return null;
-      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
-    }
-    if (ext === ".jpg" || ext === ".jpeg") {
-      if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-      let i = 2;
-      while (i + 9 < buf.length) {
-        if (buf[i] !== 0xff) {
-          i += 1;
-          continue;
-        }
-        let marker = buf[i + 1];
-        while (marker === 0xff && i + 2 < buf.length) {
-          i += 1;
-          marker = buf[i + 1];
-        }
-        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
-          i += 2;
-          continue;
-        }
-        if (marker === 0xda || marker === 0xd9) break;
-        const len = buf.readUInt16BE(i + 2);
-        if (len < 2) break;
-        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-          const height = buf.readUInt16BE(i + 5);
-          const width = buf.readUInt16BE(i + 7);
-          return { width, height };
-        }
-        i += 2 + len;
-      }
-      return null;
-    }
-    if (ext === ".webp") {
-      if (buf.length < 30 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WEBP") return null;
-      const chunk = buf.toString("ascii", 12, 16);
-      if (chunk === "VP8 ") {
-        return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
-      }
-      if (chunk === "VP8L") {
-        const bits = buf.readUInt32LE(21);
-        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-      }
-      if (chunk === "VP8X") {
-        const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
-        const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-        return { width, height };
-      }
-    }
-    if (ext === ".svg") {
-      const text = buf.toString("utf8");
-      const tag = text.match(/<svg\b[^>]*>/i);
-      if (!tag) return null;
-      const attr = (name) => {
-        const hit = tag[0].match(new RegExp(`${name}\\s*=\\s*["']([^"']+)["']`, "i"));
-        if (!hit) return 0;
-        const num = Number.parseFloat(hit[1]);
-        return Number.isFinite(num) && num > 0 ? num : 0;
-      };
-      let width = attr("width");
-      let height = attr("height");
-      if ((!width || !height) && /\bviewBox\s*=/i.test(tag[0])) {
-        const vb = tag[0].match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
-        if (vb) {
-          const parts = vb[1].trim().split(/[\s,]+/).map(Number);
-          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-            width = parts[2];
-            height = parts[3];
-          }
-        }
-      }
-      if (width > 0 && height > 0) return { width, height };
-    }
-  } catch {
-    return null;
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
   }
-  return null;
+}
+
+/**
+ * 解析单条 addMedia 真图操作：
+ * 1. 路径按工作区根目录做 resolve 前缀拦截 + realpath 真实落点校验（拒绝 ../、绝对路径与符号链接/联结点越界）；
+ * 2. 只收受支持的图片扩展名，文件必须真实存在；
+ * 3. 从文件头读真实宽高，按原图比例算落框（调用方给的 width / height 只当外框上限，不裁切不变形）。
+ */
+async function resolveAddMediaEntry(op, index) {
+  const label = `ops[${index}].file`;
+  const raw = typeof op.file === "string" ? op.file.trim() : "";
+  if (!raw) throw new Error(`${label}：addMedia 真图模式必须给工作区相对图片路径 file（例如 assets/photo.png）`);
+  if (path.isAbsolute(raw) || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\")) {
+    throw new Error(`${label}：file 只收工作区相对路径，不收绝对路径 ${raw}`);
+  }
+  let target;
+  try {
+    target = resolveVaultFile(raw);
+    await resolveInsideVaultRealPath(target);
+  } catch (err) {
+    throw new Error(`${label}：${err && err.message ? err.message : err}`);
+  }
+  const stat = await statSafe(target);
+  if (!stat) throw new Error(`${label}：找不到图片文件 ${raw}`);
+  if (!stat.isFile()) throw new Error(`${label}：目标不是文件 ${raw}`);
+  const ext = path.extname(target).toLowerCase();
+  if (!isImageFileName(`photo${ext}`)) {
+    throw new Error(`${label}：addMedia 只收图片文件（.png / .jpg / .jpeg / .webp / .gif / .svg），收到 ${ext || "无扩展名"}`);
+  }
+  let buf;
+  try {
+    buf = ext === ".svg"
+      ? await readHeaderBytes(target, Math.min(stat.size, ADD_MEDIA_SVG_BYTES))
+      : await readHeaderBytes(target, Math.min(stat.size, ADD_MEDIA_HEADER_BYTES));
+  } catch {
+    throw new Error(`${label}：读取图片文件失败 ${raw}`);
+  }
+  const dims = imageSizeOfBuffer(buf, ext);
+  if (!dims || !(dims.width > 0) || !(dims.height > 0)) {
+    throw new Error(`${label}：读不出图片文件头里的真实宽高（文件损坏或格式不受支持）：${raw}`);
+  }
+  const box = fitMediaBox(dims.width, dims.height, {
+    maxWidth: Number(op.width) > 0 ? Number(op.width) : undefined,
+    maxHeight: Number(op.height) > 0 ? Number(op.height) : undefined,
+  });
+  if (box.fallback) {
+    throw new Error(`${label}：图片宽高非法，无法按原图比例落框：${raw}`);
+  }
+  return {
+    file: relOf(target),
+    naturalWidth: Math.round(dims.width * 100) / 100,
+    naturalHeight: Math.round(dims.height * 100) / 100,
+    width: box.width,
+    height: box.height,
+    box,
+    bytes: stat.size,
+  };
+}
+
+/** 预解析一批 op 里的真图 addMedia：任何一条不合法直接抛错，整批拒绝、不落盘。 */
+async function resolveAddMediaMap(ops) {
+  const map = new Map();
+  for (let index = 0; index < ops.length; index += 1) {
+    const op = ops[index];
+    if (!op || op.op !== "addMedia" || op.placeholder === true) continue;
+    map.set(index, await resolveAddMediaEntry(op, index));
+  }
+  return map;
 }
 
 function paethPredictor(a, b, c) {
@@ -2098,6 +2105,15 @@ registerAppTool(
       await fs.writeFile(target, buf);
 
       const filePath = relOf(target);
+      const structured = { filePath, kind, bytes: buf.length, mimeType: mimeOf(ext) };
+      // T10-2：图片顺手把真实宽高回给前端，占位卡原地替换时直接按原图比例更新节点尺寸。
+      if (kind === "image") {
+        const dims = imageSizeOf(buf, ext);
+        if (dims && dims.width > 0 && dims.height > 0) {
+          structured.width = Math.round(dims.width * 100) / 100;
+          structured.height = Math.round(dims.height * 100) / 100;
+        }
+      }
       await appendLog({
         kind: "import_asset",
         actor: "human",
@@ -2109,7 +2125,7 @@ registerAppTool(
       });
       return {
         content: [textBlock(`已导入 ${filePath}（${(buf.length / 1024).toFixed(1)} KiB）`)],
-        structuredContent: { filePath, kind, bytes: buf.length, mimeType: mimeOf(ext) },
+        structuredContent: structured,
       };
     } catch (err) {
       return fail(err.message || String(err));
@@ -4050,6 +4066,104 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
         return;
       }
 
+      case "addMedia": {
+        if (op.id && getNode(canvas, String(op.id))) {
+          throw new Error(`${at}（addMedia）给的 id 与现有节点重复：${op.id}`);
+        }
+        const nearId = typeof op.near === "string" ? op.near.trim() : "";
+        if (nearId && !getNode(canvas, nearId)) {
+          throw new Error(`ops[${index}].near：找不到节点 ${nearId}`);
+        }
+        const isPlaceholder = op.placeholder === true;
+        let file = "";
+        let mediaWidth = 0;
+        let mediaHeight = 0;
+        let width;
+        let height;
+        if (isPlaceholder) {
+          width = Number(op.width) > 0 ? Math.round(Number(op.width)) : MEDIA_PLACEHOLDER_BOX.width;
+          height = Number(op.height) > 0 ? Math.round(Number(op.height)) : MEDIA_PLACEHOLDER_BOX.height;
+        } else {
+          const mediaInfo = context && context.media instanceof Map ? context.media.get(index) : null;
+          if (!mediaInfo) {
+            throw new Error(`ops[${index}].file：addMedia 真图文件未解析，请通过 apply_layout_ops 提交`);
+          }
+          file = mediaInfo.file;
+          mediaWidth = mediaInfo.naturalWidth;
+          mediaHeight = mediaInfo.naturalHeight;
+          width = mediaInfo.width;
+          height = mediaInfo.height;
+        }
+        let x;
+        let y;
+        if (typeof op.x === "number" && typeof op.y === "number") {
+          x = snap8(op.x);
+          y = snap8(op.y);
+        } else if (nearId) {
+          const slot = placeNearSlot(canvas, {
+            nearId,
+            placement: op.placement,
+            width,
+            height,
+            viewport: viewportFor(op),
+          });
+          x = slot.x;
+          y = slot.y;
+        } else if (op.at === "viewport-center") {
+          const slot = placeAtViewportCenter({ viewport: viewportFor(op), width, height });
+          x = slot.x;
+          y = slot.y;
+        } else {
+          const slot = placeRelativeSlot(canvas, {
+            anchorId: typeof op.anchorId === "string" ? op.anchorId : "",
+            direction: op.direction,
+            width,
+            height,
+          });
+          x = slot.x;
+          y = slot.y;
+        }
+        // 标准 JSON Canvas 1.0 file 节点：.canvas 只写官方键，占位标记与三字段全部落在侧车。
+        const node = createFileNode({
+          id: op.id ? String(op.id) : undefined,
+          x, y, width, height, file, color: op.color,
+        });
+        canvas.nodes.push(node);
+        const migrated = op.role ? migrateRole(op.role) : { role: "material", display: "" };
+        const entry = {
+          // 媒体与占位卡默认归「材料」，显式给 role 时按白名单迁移，分组容器标记不落在媒体卡上。
+          role: migrated.container === "folder" ? "material" : (migrated.role || "material"),
+          archiveTier: ARCHIVE_TIERS.includes(op.archiveTier) ? op.archiveTier : "open",
+          origin: { kind: actor, ref: String(op.originRef || "apply_layout_ops") },
+        };
+        if (migrated.display) entry.display = migrated.display;
+        if (typeof op.title === "string") {
+          const title = Array.from(op.title.replace(/\s+/g, " ").trim()).slice(0, 120).join("");
+          if (title) entry.title = title;
+        }
+        if (typeof op.caption === "string") {
+          const caption = Array.from(op.caption.replace(/\s+/g, " ").trim()).slice(0, 200).join("");
+          if (caption) entry.caption = caption;
+        }
+        if (actor === "human") entry.humanEdited = true;
+        if (typeof op.locked === "boolean") entry.locked = op.locked;
+        if (isPlaceholder) {
+          const fields = normalizePlaceholderFields({ shoot: op.shoot, circle: op.circle, cut: op.cut });
+          if (!fields) {
+            throw new Error(`${at}（addMedia）占位卡必须完整填写「拍什么」「圈哪」「省掉哪句废话」三行字段`);
+          }
+          entry.placeholder = true;
+          entry.placeholderFields = fields;
+        } else {
+          entry.mediaWidth = mediaWidth;
+          entry.mediaHeight = mediaHeight;
+        }
+        meta.nodesMeta[node.id] = entry;
+        createdIds.add(node.id);
+        diff.addedNodes.push(node.id);
+        return;
+      }
+
       case "connect": {
         const from = getNode(canvas, String(op.fromNode || ""));
         const to = getNode(canvas, String(op.toNode || ""));
@@ -4532,7 +4646,7 @@ function applyOps(canvas, meta, ops, actor, context = {}) {
       }
 
       default:
-        throw new Error(`${at}类型不认识：${kind || "空"}。支持 addCard / addConclusion / addGroup / connect / fold / unfold / lock / unlock / setPermission / decideFrontier / rejectBranch / proposeEdit / updateCard / moveNode / layoutSpine / layoutMindmap / resolveProposal / stack / unstack / addToStack / removeFromStack。`);
+        throw new Error(`${at}类型不认识：${kind || "空"}。支持 addCard / addConclusion / addGroup / addMedia / connect / fold / unfold / lock / unlock / setPermission / decideFrontier / rejectBranch / proposeEdit / updateCard / moveNode / layoutSpine / layoutMindmap / resolveProposal / stack / unstack / addToStack / removeFromStack。`);
     }
   });
 
@@ -4561,12 +4675,12 @@ server.registerTool(
       "软预算（只告警、不阻断）：① 单轮建议最多新增 24 张卡，其中结论卡（addConclusion 或旧调用名 role: spine）建议最多 12 张；② 任意单卡正文建议最多 800 字，蓝图（display: \"frameless-media\" 且正文带 <svg>）豁免这条、改受 20000 字符安全上限约束（超限仍整批硬拒）；③ 超出软预算照常落盘，只在返回结果 structuredContent.alerts 与文本末尾追加 { code: \"budget_cards\" | \"budget_conclusions\" | \"budget_chars\", severity: \"warn\", message } 软告警。",
       "硬保护（服务端强制，不靠提示词）：① 已锁定（locked: true）的节点与问题卡（role: problem）受保护，机器人不得改写、移动或删除；② 写盘前校验 expectedMtimeMs，过期时整批拒绝并返回错误，不写主画布也不生成任何冲突副本；③ 路径防穿越、损坏 JSON 与权限 confirm 拦截仍硬拒。",
       "规范语义角色固定 5 个：problem（问题卡）/ material（材料、证据、事实）/ claim（判断、假设、草稿、主干）/ decision（已确认取舍，带 cost 与 frontierStatus）/ action（下一步与验收动作）；文件夹代表不占角色，记 container: \"folder\"。旧角色名（anchor / fact / evidence / frameless-title / frameless-media / card / draft / spine / stack）只在读入迁移层出现，写盘一律落规范名；无框形态收进 display（frameless-title / frameless-media）。",
-      "支持操作：addCard（可用 anchorId + direction 自动算相对槽位，也可给 x/y）、addConclusion、addGroup、connect（带 semantic 与 strength，自动同步官方 label）、fold / unfold（只改 foldedGroupId 与 archiveTier，绝不删除节点 id）、lock / unlock、setPermission、decideFrontier（拍板后自动解锁前置已满足的受阻卡）、rejectBranch、proposeEdit、updateCard、moveNode（移动节点到新坐标）、layoutSpine（横向主干布局，可带问题卡与挂载材料）、layoutMindmap（思维导图分支布局）、resolveProposal、stack / unstack / addToStack / removeFromStack。",
+      "支持操作：addCard（可用 anchorId + direction 自动算相对槽位，也可给 x/y）、addConclusion、addGroup、addMedia（真图或待补真图占位卡）、connect（带 semantic 与 strength，自动同步官方 label）、fold / unfold（只改 foldedGroupId 与 archiveTier，绝不删除节点 id）、lock / unlock、setPermission、decideFrontier（拍板后自动解锁前置已满足的受阻卡）、rejectBranch、proposeEdit、updateCard、moveNode（移动节点到新坐标）、layoutSpine（横向主干布局，可带问题卡与挂载材料）、layoutMindmap（思维导图分支布局）、resolveProposal、stack / unstack / addToStack / removeFromStack。",
       "程序化布局：layoutSpine 与 layoutMindmap 由服务端算好 8px 栅格坐标并保证零重叠，layoutSpine 还会在主干与材料最底边之下返回 understandingZoneY（个人理解自由区分隔线），只留空白区、不替人自动生成理解区成品卡。",
       "文件夹（旧协议名 stack）：成员表至少 2 张非分组、非文件夹本身的节点；只写元数据 container: \"folder\"、stackTitle、collapsed、memberIds、fanLayout 与成员的 stackId / stackOrder / originPos，并在 .canvas 里落一张轻量代表卡；所有成员的原生 x / y / width / height 与 edges 自始至终一个字都不动。unstack 只删代表卡并清掉成员标记，拆完原位无损复原；addToStack / removeFromStack 同样只改元数据。四个操作都过锁卡与问题卡保护：问题卡不得收进文件夹，锁住的卡不得被强行合拢或拆散。",
       "人机边界：不带宿主凭证的调用一律按机器人处理，自报 actor: \"human\" 无效。机器人不能解锁、切权限档、拍板、否掉分支，也不能把「自己新建的节点」之外的卡上锁；提案的「印入」只能由人点，机器人不得自批。权限只两档：auto（自动）下机器人可写非锁定、非问题卡（改动仍可撤销）；confirm（需确认）下改写或移动人类创建、人类改过（humanEdited: true）或没有 AI 来源标记的卡只写进 proposals 等人工点「印入」，旧版 allow: true 一律忽略；AI 自己创建、未锁定且未经人类编辑过的草稿卡可直接修订与移动并记入成长日志。",
       "手绘标注（annotations）的唯一规范存储是 .canvas.meta.json 的 annotations 数组，.canvas 不写私有键；ops 不直接改写笔画，整张保存时沿用磁盘上的 annotations。",
-      "强类型写入（V03）：全部 21 种 op 由 ops-schema 做字段级校验，未知字段、缺必填字段、非法枚举与非法数值会直接返回 ops[i].字段：原因，整批拒绝、一个字都不写。",
+      "强类型写入（V03）：全部 22 种 op 由 ops-schema 做字段级校验，未知字段、缺必填字段、非法枚举与非法数值会直接返回 ops[i].字段：原因，整批拒绝、一个字都不写。T10-2 新增 addMedia：真图模式传工作区相对图片路径 file，服务端做真实路径防穿越校验并读文件头按原图比例落框；placeholder: true 时创建「待补真图」占位卡，必须填齐 shoot（拍什么）/ circle（圈哪）/ cut（省掉哪句废话），占位标记与三字段只落 .canvas.meta.json，.canvas 仍是标准 JSON Canvas 1.0 file 节点。",
       "落点语义原语：addCard / addConclusion 可给 at: \"viewport-center\"（未显式给 x/y 时，把新卡中心放到实时视口中心并夹紧在可见区域，视口优先取 args.viewport，其次画布 meta 里保存的 viewport，都没有时回退世界中心 (0, 0)），也可给 near: \"<nodeId>\" + placement: right | left | below | auto（在目标节点旁留 32px 间距、落 8px 栅格；自动避让会与已有节点和同一批刚放下的新卡做 AABB 碰撞检测，auto 依次尝试 right → below → left → above，并优先落在视口可见范围内；near 找不到目标时返回 ops[i].near：找不到节点 xxx）。moveNode 同样支持 at / near（未给 x/y 时）。",
       "dryRun: true 时只试算不落盘：软预算告警、权限、锁卡、mtime 全部照常核对，返回同一份 diff 供先看后提交，磁盘与成长日志一律不动。",
     ].join(""),
@@ -4577,7 +4691,7 @@ server.registerTool(
       appToken: z.string().optional().describe(APP_TOKEN_DESC),
       dryRun: z.boolean().optional().describe("只试算不落盘，默认 false；试算同样会算软预算告警、锁卡与 mtime 冲突"),
       viewport: z.record(z.any()).optional().describe("实时视口 { zoom, x, y, w, h }；at: \"viewport-center\" 与 search_canvas 的 viewport 范围共用。缺省时读画布 meta 里保存的 viewport"),
-      ops: z.array(z.record(z.any())).describe(`操作数组，按顺序执行。21 种强类型 op：${LAYOUT_OP_NAMES.join(" / ")}；未知字段与非法枚举会整批拒绝并返回字段级提示`),
+      ops: z.array(z.record(z.any())).describe(`操作数组，按顺序执行。22 种强类型 op：${LAYOUT_OP_NAMES.join(" / ")}；未知字段与非法枚举会整批拒绝并返回字段级提示`),
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
@@ -4606,10 +4720,13 @@ server.registerTool(
         throw new Error("viewport：必须是合法的 { zoom, x, y, w, h }，且 zoom 必须大于 0");
       }
       const liveViewport = normalizeViewport(args && args.viewport);
+      // T10-2：先解析并校验全部 addMedia 真图（路径防穿越 + 文件头宽高 + 等比落框），
+      // 任何一条不合法都会在这里抛出，整批拒绝、不写主画布也不写侧车。
+      const mediaMap = await resolveAddMediaMap(ops);
       const softAlerts = checkSoftBudget(ops, { meta: data.meta });
       if (actor !== "human") assertBlueprintWithinLimit(ops, { meta: data.meta });
 
-      const diff = applyOps(data.canvas, data.meta, ops, actor, { viewport: liveViewport });
+      const diff = applyOps(data.canvas, data.meta, ops, actor, { viewport: liveViewport, media: mediaMap });
       const detectiveAlerts = normalizeDetectiveAlerts(analyzeCanvas(data.canvas, {}, data.meta).snapshot.alerts);
       const alerts = mergeAlerts(detectiveAlerts, softAlerts);
       const alertCodes = alerts.map((a) => a.code);

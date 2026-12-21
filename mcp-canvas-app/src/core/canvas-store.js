@@ -6,6 +6,7 @@
 
 import { isWheelColor } from "./color-wheel.js";
 import { normalizeFolderIcon } from "./folder-icons.js";
+import { normalizePlaceholderFields } from "./placeholder-fields.js";
 
 /** 官方节点键（JSON Canvas 1.0）。 */
 export const STANDARD_NODE_KEYS = Object.freeze([
@@ -595,6 +596,17 @@ function nodeMetaEntry(node, raw, idSet) {
   // 媒体卡说明：单行短句，只活在侧车里，不写进 .canvas 私有键。
   const caption = cardCaptionOf(raw.caption);
   if (caption) entry.caption = caption;
+  // T10-2：「待补真图」占位卡标记与三行必填字段只活在侧车；三项不齐不算有效占位卡，直接丢弃。
+  const placeholderFields = raw.placeholder === true ? normalizePlaceholderFields(raw.placeholderFields) : null;
+  if (placeholderFields) {
+    entry.placeholder = true;
+    entry.placeholderFields = placeholderFields;
+  }
+  // T10-2：真图原始宽高（像素）同样只活在侧车，用来在界面重开后保持原图比例。
+  const mediaWidth = Number(raw.mediaWidth);
+  const mediaHeight = Number(raw.mediaHeight);
+  if (Number.isFinite(mediaWidth) && mediaWidth > 0) entry.mediaWidth = Math.round(mediaWidth * 100) / 100;
+  if (Number.isFinite(mediaHeight) && mediaHeight > 0) entry.mediaHeight = Math.round(mediaHeight * 100) / 100;
   // 人类编辑标记只认 true；false 或缺省都不落盘，避免被外部伪造洗白。
   if (raw.humanEdited === true) entry.humanEdited = true;
   if (raw.isFocus === true) entry.isFocus = true;
@@ -1714,10 +1726,11 @@ export function createFileNode(opts = {}) {
     type: "file",
     x: num(opts.x, 0),
     y: num(opts.y, 0),
-    width: Math.max(80, num(opts.width, 360)),
-    height: Math.max(60, num(opts.height, 260)),
+    width: Math.max(1, num(opts.width, 360)),
+    height: Math.max(1, num(opts.height, 260)),
     file: str(opts.file),
     subpath: opts.subpath,
+    color: opts.color,
     id: opts.id,
   });
 }

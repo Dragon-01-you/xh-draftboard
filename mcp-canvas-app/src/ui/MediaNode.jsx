@@ -7,6 +7,10 @@ import {
   clampMediaDimensions,
   mediaPlaceholderLabel,
 } from "../core/folder-spatial.js";
+import {
+  PLACEHOLDER_FIELD_DEFS,
+  normalizePlaceholderFields,
+} from "../core/placeholder-fields.js";
 
 const POS = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 
@@ -44,8 +48,11 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
   const [loading, setLoading] = useState(false);
   const [broken, setBroken] = useState(false);
   const [dims, setDims] = useState(() => clampMediaDimensions(data.reservedWidth, data.reservedHeight));
+  const [dropHover, setDropHover] = useState(false);
 
   const file = String(data.file || "");
+  const placeholderFields = data.placeholder === true ? normalizePlaceholderFields(data.placeholderFields) : null;
+  const isPlaceholder = Boolean(placeholderFields);
   const isPdf = PDF_RE.test(file);
   const isImage = IMAGE_RE.test(file);
   const isVideo = VIDEO_RE.test(file);
@@ -77,6 +84,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
     setLoading(false);
     setBroken(false);
     setDims(clampMediaDimensions(data.reservedWidth, data.reservedHeight));
+    // T10-2：「待补真图」占位卡没有绑定文件，不取图也不提示缺文件，三行字段直接由卡面展示。
+    if (isPlaceholder) return () => { alive = false; };
     if (!file) {
       setNote("这个节点还没有绑定文件：删掉重拖一张，或让宿主补上文件路径。");
       return () => { alive = false; };
@@ -116,7 +125,7 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
         setNote(`读取失败：${err && err.message ? err.message : err}。可双击在右侧栏重试，或点「系统打开原文件」。`);
       });
     return () => { alive = false; };
-  }, [file, isPdf, isText, isOtherFile, isVideo, offline, api, data.reservedWidth, data.reservedHeight]);
+  }, [file, isPdf, isText, isOtherFile, isVideo, offline, api, data.reservedWidth, data.reservedHeight, isPlaceholder]);
 
   const applyNaturalSize = (naturalWidth, naturalHeight) => {
     const next = clampMediaDimensions(naturalWidth, naturalHeight);
@@ -142,6 +151,27 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
     api.openSheet(id);
   };
 
+  const onPlaceholderDragOver = (event) => {
+    if (!isPlaceholder) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!dropHover) setDropHover(true);
+  };
+
+  const onPlaceholderDragLeave = () => {
+    if (dropHover) setDropHover(false);
+  };
+
+  const onPlaceholderDrop = (event) => {
+    if (!isPlaceholder) return;
+    const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDropHover(false);
+    if (api && typeof api.replacePlaceholder === "function") api.replacePlaceholder(id, files);
+  };
+
   const handles = (
     <>
       {SIDES.map((side) => (
@@ -152,6 +182,45 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
       ))}
     </>
   );
+
+  if (isPlaceholder) {
+    return (
+      <div
+        className="media-node placeholder-node"
+        data-placeholder="true"
+        data-drop-hover={dropHover ? "true" : undefined}
+        data-reserved-width={dims.width}
+        data-reserved-height={dims.height}
+        onDoubleClick={openDrawer}
+        onDragOver={onPlaceholderDragOver}
+        onDragLeave={onPlaceholderDragLeave}
+        onDrop={onPlaceholderDrop}
+        title="待补真图：把图片拖到这里，或选中后 Ctrl+V 粘贴，原地替换成真图"
+      >
+        {handles}
+        <div className="media-placeholder" role="group" aria-label="待补真图占位卡">
+          <div className="media-placeholder-viewfinder" aria-hidden="true">
+            <span className="media-placeholder-corner" data-corner="tl" />
+            <span className="media-placeholder-corner" data-corner="tr" />
+            <span className="media-placeholder-corner" data-corner="bl" />
+            <span className="media-placeholder-corner" data-corner="br" />
+            <span className="media-placeholder-badge">待补真图</span>
+            {ownTitle ? <span className="media-placeholder-title" title={ownTitle}>{ownTitle}</span> : null}
+            {ownCaption ? <span className="media-placeholder-caption" title={ownCaption}>{ownCaption}</span> : null}
+          </div>
+          <dl className="media-placeholder-fields">
+            {PLACEHOLDER_FIELD_DEFS.map((field) => (
+              <div className="media-placeholder-row" data-field={field.key} key={field.key}>
+                <dt>{field.label}</dt>
+                <dd title={placeholderFields[field.key]}>{placeholderFields[field.key]}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="media-placeholder-hint">拖图 / 粘贴到这里，原地换成真图（位置与连线不变）</div>
+        </div>
+      </div>
+    );
+  }
 
   if (isPdf) {
     return (

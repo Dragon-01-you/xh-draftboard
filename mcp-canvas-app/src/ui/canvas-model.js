@@ -6,6 +6,7 @@
 import { cleanStandardCanvas, createEmptyMeta, isStackEntry, migrateRole } from "../core/canvas-store.js";
 import { isBlueprintNode } from "../core/blueprint.js";
 import { computeFolderCollapsedSize } from "../core/folder-spatial.js";
+import { normalizePlaceholderFields } from "../core/placeholder-fields.js";
 
 export const SIDES = ["top", "right", "bottom", "left"];
 
@@ -431,6 +432,8 @@ export function toFlowNodes(canvas, meta) {
       };
     }
     if (node.type === "file") {
+      // T10-2：「待补真图」占位标记与三行字段只从侧车读进视图，.canvas 里仍是标准 file 节点。
+      const placeholderFields = entry.placeholder === true ? normalizePlaceholderFields(entry.placeholderFields) : null;
       return {
         ...common,
         type: "media",
@@ -443,6 +446,8 @@ export function toFlowNodes(canvas, meta) {
           locked: entry.locked === true,
           proposal,
           color,
+          placeholder: Boolean(placeholderFields),
+          placeholderFields: placeholderFields || null,
           reservedWidth: Number(entry.mediaWidth) > 0 ? Number(entry.mediaWidth) : Number(node.width) || 320,
           reservedHeight: Number(entry.mediaHeight) > 0 ? Number(entry.mediaHeight) : Number(node.height) || 200,
         },
