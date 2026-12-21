@@ -486,16 +486,6 @@ html[data-theme="dark"] {
 .dock-btn[data-active="true"] { color: var(--vermilion-ink); border-color: var(--accent-line); }
 .dock-btn:disabled { opacity: 0.35; cursor: default; }
 .dock-sep { width: 1px; height: 18px; background: var(--hairline); margin: 0 3px; }
-.dock-zoom {
-  min-width: 46px;
-  padding: 0 4px;
-  border: none;
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  cursor: pointer;
-}
 .detective-dot {
   width: 8px;
   height: 8px;
@@ -808,7 +798,7 @@ html[data-theme="dark"] {
   -webkit-box-orient: vertical;
 }
 
-/* 前沿提示与上游改动只留被动小字：动作统一走选中后的卡外浮条，卡面零小按钮。 */
+/* 前沿提示与上游改动只留被动小字：动作统一走选中后的底部聚焦操作区「更多」，卡面零小按钮。 */
 .frontier-tip {
   font-size: 10.5px;
   line-height: 1.45;
@@ -827,7 +817,7 @@ html[data-theme="dark"] {
   letter-spacing: 0.02em;
 }
 
-/* 卡内不再常驻任何动作按钮：锁标只读，操作全在卡外浮条与右键菜单里。 */
+/* 卡内不再常驻任何动作按钮：锁标只读，操作全在底部聚焦操作区与右键菜单里。 */
 .card-editor {
   width: 100%;
   flex: 1;
@@ -898,65 +888,7 @@ html[data-theme="dark"] {
   text-align: center;
 }
 
-/* —— 卡外操作浮条（NodeToolbar）与多选批量条：实色纸面 + 1px 细描边 + 轻影 —— */
-.card-toolbar,
-.multi-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  max-width: calc(100vw - 24px);
-  padding: 4px 5px;
-  background: var(--overlay);
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  box-shadow: var(--shadow-float);
-}
-.react-flow__node-toolbar.card-toolbar { pointer-events: all; z-index: 25; }
-.multi-toolbar {
-  position: fixed;
-  top: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 30;
-  gap: 5px;
-  padding: 5px 7px;
-}
-.multi-count {
-  flex: none;
-  padding: 0 4px;
-  font-family: var(--font-mono);
-  font-size: var(--text-micro);
-  letter-spacing: 0.06em;
-  color: var(--ink-2);
-}
-.multi-hint {
-  flex: none;
-  padding: 0 6px;
-  font-size: 11px;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.tool-btn {
-  flex: none;
-  padding: 3px 9px;
-  border: 1px solid var(--hairline);
-  border-radius: 5px;
-  background: var(--paper);
-  color: var(--ink-2);
-  font-size: var(--text-ui);
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color var(--dur-blend) var(--ease-viscous), border-color var(--dur-blend) var(--ease-viscous);
-}
-@media (hover: hover) and (pointer: fine) {
-  .tool-btn:hover { color: var(--ink); border-color: var(--ink-3); }
-}
-.tool-btn:disabled { opacity: 0.45; cursor: default; color: var(--ink-3); }
-@media (hover: hover) and (pointer: fine) {
-  .tool-btn.danger:hover { color: var(--danger); border-color: var(--danger); }
-}
+/* T16：卡顶浮条与顶部批量条已撤掉，选中动作统一由底部 ContextCapsule 承载。 */
 
 .color-strip {
   flex: none;
@@ -3810,10 +3742,9 @@ html[data-theme="dark"] {
   .badge-pending { padding: 3px 6px; font-size: 11px; }
   .text-btn { padding: 4px 8px; font-size: 11px; }
   .island-right .divider { display: none; }
-  /* 工具坞：9 个小件横排，间距压到最小也互不覆盖，居中不溢出 */
+  /* 工具坞：只放画布工具，间距压到最小也互不覆盖，居中不溢出 */
   .dock { bottom: 10px; left: 50%; gap: 0; padding: 4px 5px; max-width: calc(100vw - 16px); }
   .dock-btn { width: 24px; height: 24px; }
-  .dock-zoom { min-width: 34px; font-size: 11px; padding: 0 2px; }
   .dock-sep { margin: 0; }
   .detective-dot { margin: 0 2px; }
   .spotlight-bar {
@@ -3833,10 +3764,8 @@ html[data-theme="dark"] {
   .toast { bottom: 168px; max-width: calc(100vw - 16px); font-size: 11px; }
   .detective-pop { right: 8px; left: 8px; width: auto; bottom: 52px; }
   .modal { width: calc(100vw - 16px); padding: 12px; }
-  /* 窄栏：卡外浮条与批量条允许折行且让开两行顶岛，绝不横向溢出或遮挡。 */
-  .card-toolbar, .multi-toolbar { max-width: calc(100vw - 24px); }
-  .tool-btn { padding: 3px 7px; font-size: 11px; }
-  .multi-toolbar { top: 108px; }
+  /* 窄栏：底部聚焦胶囊与工具坞各自居中，互不叠压也不横向溢出。 */
+  .context-capsule { max-width: calc(100vw - 24px); }
   /* 窄栏：检索条落在两浮岛下方；缩略图与小按钮都上移到工具坞之上。 */
   .canvas-search-bar { top: 112px; left: 8px; right: 8px; width: auto; max-width: none; }
   .minimap-toggle { right: 8px; bottom: 54px; }
@@ -4632,7 +4561,6 @@ html[data-theme="dark"] {
   .sheet-source { border-right: 0; border-bottom: 1px solid var(--hairline); min-height: 160px; }
   .sheet-preview, .sheet-blueprint { min-height: 160px; }
   .sheet-foot { flex-wrap: wrap; padding: 8px 12px; }
-  .multi-hint { display: none; }
   .sheet-foot-note { flex-basis: 100%; }
   .sheet-diff { margin: 10px 12px 12px; }
 }
@@ -5871,8 +5799,6 @@ html[data-theme="dark"] {
   .icon-btn,
   .text-btn,
   .dock-btn,
-  .dock-zoom,
-  .tool-btn,
   .proposal-btn,
   .ctx-item,
   .question-item,
@@ -5910,8 +5836,6 @@ html[data-theme="dark"] {
   .icon-btn,
   .text-btn,
   .dock-btn,
-  .dock-zoom,
-  .tool-btn,
   .proposal-btn,
   .ctx-item,
   .question-item,
@@ -7884,7 +7808,8 @@ html[data-theme="dark"] {
   transition: opacity var(--dur-contact) var(--ease-viscous);
 }
 .context-capsule-layer[data-open="false"] .context-capsule,
-.context-capsule-layer[data-open="false"] .color-wheel-panel {
+.context-capsule-layer[data-open="false"] .color-wheel-panel,
+.context-capsule-layer[data-open="false"] .context-capsule-tint {
   pointer-events: none;
 }
 .context-capsule {
@@ -7966,7 +7891,7 @@ html[data-theme="dark"] {
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 15px;
   background: transparent;
@@ -8013,6 +7938,21 @@ html[data-theme="dark"] {
   border: 1px dashed var(--ink-3);
   box-shadow: none;
 }
+.context-capsule-tint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  padding: 5px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--overlay, #FFFCF0);
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+.context-capsule-tint .color-strip { padding: 0; }
 .color-wheel-panel {
   --wheel-paper: #FFFCF0;
   --wheel-ink: #100F0F;

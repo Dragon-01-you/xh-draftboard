@@ -2818,8 +2818,8 @@ async function main() {
     assert.equal(stylesSource.includes(".card-lock {"), false, "卡内常驻锁按钮样式还在");
     assert.equal(zoomCardSource.includes("只带上游问 AI"), false, "卡内仍常驻「只带上游问 AI」按钮");
     assert.equal(zoomCardSource.includes("card-acts"), false, "卡内仍常驻动作条");
-    assert.equal(zoomCardSource.includes("这张卡已锁定：选中后在卡外上方浮条或右键解锁，再改字"), true, "锁卡双击提示没有更新");
-    assert.equal(zoomCardSource.includes("NodeToolbar"), true, "CardNode 没有引入外置 NodeToolbar");
+    assert.equal(zoomCardSource.includes("这张卡已锁定：选中后在底部操作区或右键解锁，再改字"), true, "锁卡双击提示没有更新（T16：指向底部聚焦操作区）");
+    assert.equal(zoomCardSource.includes("NodeToolbar"), false, "T16：CardNode 不再在卡顶挂第二套浮条");
     assert.equal(zoomAppSource.includes("onlyRenderVisibleElements"), true, "ReactFlow 没开 onlyRenderVisibleElements");
     assert.equal(zoomAppSource.includes("syncZoomUi"), true, "App 没有统一的缩放同步出口");
     assert.equal(zoomAppSource.includes('--scale'), true, "画布容器没有写入 --scale 变量");
@@ -3535,9 +3535,10 @@ async function main() {
     assert.ok(issueAppSrc.includes("has-expanded-stack"), "摊开时没有整盘退淡类名");
     assert.ok(issueAppSrc.includes("stackSelection"), "多选拢叠没接");
     assert.ok(issueAppSrc.includes("openSheet"), "纸面没接进卡面按钮");
-    assert.ok(issueCardSrc.includes("展开纸面"), "CardNode 浮条缺展开纸面");
-    // 工单 03：卡面清零密集小按钮，确认上游 / 拍板 / 否决全部移到选中后的卡外浮条（最多 8 枚）。
-    assert.equal((issueCardSrc.match(/className="tool-btn/g) || []).length <= 8, true, "CardNode 浮条按钮超过 8 枚");
+    const issueCapsuleSrc = await fs.readFile(path.join(uiDir, "ContextCapsule.jsx"), "utf8");
+    assert.ok(issueCapsuleSrc.includes("展开纸面") && issueCapsuleSrc.includes("data-action=\"sheet\""), "T16：底部聚焦操作区缺展开纸面");
+    // 工单 03 + T16：卡面清零密集小按钮，卡顶浮条撤掉；选中动作只保留底部唯一聚焦操作区。
+    assert.equal((issueCardSrc.match(/className="tool-btn/g) || []).length, 0, "T16：CardNode 不应再保留卡顶浮条按钮");
     assert.equal(issueCardSrc.includes('className="stale-chip'), false, "CardNode 卡面仍有上游确认小按钮");
     assert.equal(issueCardSrc.includes("frontier-acts"), false, "CardNode 卡面仍有拍板 / 否决小按钮");
     assert.equal((issueMediaSrc.match(/<button/g) || []).length, 0, "MediaNode 卡面仍有密集小按钮");
@@ -5014,7 +5015,7 @@ async function main() {
     assert.ok(cardSrc40.includes("起点保护 · 不可误进普通文件夹"), "CardNode 缺问题卡保护提示");
     const problemRule40 = (cssSrc40.match(/\.card-node\.is-problem::before\s*\{[^}]*\}/) || [""])[0];
     assert.ok(problemRule40.includes("width: 3px") && problemRule40.includes("var(--orange)"), "问题卡缺左侧 3px 暖橙高亮边线");
-    assert.ok(dockSrc40.includes("onAddProblem") && dockSrc40.includes("新建问题卡"), "Dock 缺新建问题卡入口");
+    assert.ok(chromeSrc40.includes("onAddProblem") && chromeSrc40.includes("新建问题卡"), "T16：新建问题卡唯一主入口应在右下新建菜单");
     assert.ok(appSrc40.includes("新建问题卡") && appSrc40.includes('addCard(ctxMenu.flow, "problem"') && appSrc40.includes("isProblemId"), "App 缺空白右键新建问题卡或保护拦截");
     assert.ok(chromeSrc40.includes('className="problem-tag"') && chromeSrc40.includes("问题卡"), "顶栏缺问题卡标签");
 
@@ -5022,8 +5023,8 @@ async function main() {
     assert.equal(cardSrc40.includes('className="stale-chip'), false, "CardNode 卡面仍有上游确认小按钮");
     assert.equal(cardSrc40.includes("frontier-acts"), false, "CardNode 卡面仍有拍板 / 否决小按钮");
     assert.equal(cardSrc40.includes("card-acts"), false, "CardNode 卡面仍有密集操作小按钮");
-    assert.ok((cardSrc40.match(/className="tool-btn/g) || []).length <= 8, "CardNode 卡外浮条按钮超过 8 枚");
-    assert.ok(cardSrc40.includes("NodeToolbar"), "CardNode 卡外浮条缺失");
+    assert.equal((cardSrc40.match(/className="tool-btn/g) || []).length, 0, "T16：CardNode 不应再挂卡顶浮条按钮");
+    assert.equal(cardSrc40.includes("NodeToolbar") || cardSrc40.includes("card-toolbar"), false, "T16：CardNode 卡顶浮条应已撤掉，动作统一收进底部聚焦区");
     assert.equal((mediaSrc40.match(/<button/g) || []).length, 0, "MediaNode 卡面仍有密集小按钮");
     assert.ok(mediaSrc40.includes("api.openSheet(id)") && mediaSrc40.includes("media-svg-mat"), "MediaNode 缺双击进右侧栏或 SVG 暗夜衬底");
     assert.equal(mediaSrc40.includes("openVaultFile"), false, "MediaNode 仍直接调系统打开而非进右侧栏");
@@ -5031,7 +5032,7 @@ async function main() {
     // App.jsx 画布阻塞缺陷修复。
     const msMatch40 = appSrc40.match(/multiSelectionKeyCode=\{\[([^\]]*)\]\}/);
     assert.ok(msMatch40 && msMatch40[1].includes('"Shift"'), "multiSelectionKeyCode 未包含 Shift");
-    assert.ok(appSrc40.includes('className="multi-hint"') && appSrc40.includes("拉框多选"), "多选提示条缺失");
+    assert.equal(appSrc40.includes('className="multi-toolbar"'), false, "T16：顶部多选批量条应已撤掉，多选动作只留底部聚焦操作区");
     const nodesStart40 = appSrc40.indexOf("function onNodesChange");
     const applyAt40 = appSrc40.indexOf("applyNodeChanges(", nodesStart40);
     const guard40 = appSrc40.slice(nodesStart40, applyAt40);
@@ -8370,7 +8371,8 @@ async function main() {
         assert.ok(sheet48.includes(label48), `StackSheet 操作区缺：${label48}`);
       }
       assert.ok(sheet48.includes('aria-label="重命名文件夹"'), "StackSheet 缺重命名按钮");
-      assert.ok(dock48.includes('aria-label="新建文件夹"') && dock48.includes("onClick={onAddFolder}"), "Dock 缺新建文件夹按钮或未接线");
+      const chrome48 = await fs.readFile(path.join(uiDir48, "Chrome.jsx"), "utf8");
+      assert.ok(chrome48.includes('aria-label="新建文件夹"') && chrome48.includes("runCreate(onAddFolder)"), "T16：新建文件夹唯一主入口应在右下新建菜单");
       for (const handlerName48 of [
         "function packGroupToFolder(",
         "function addFolder(",
@@ -9834,7 +9836,7 @@ async function main() {
     {
       const appDir52 = path.join(HERE, "..");
       const read52 = (rel) => fs.readFile(path.join(appDir52, rel), "utf8");
-      const [sheet52, app52, styles52, chrome52, stackNode52, cardNode52, mediaNode52, panel52, folderIconsSrc52, themeSrc52, modelSrc52, inlineSrc52] = await Promise.all([
+      const [sheet52, app52, styles52, chrome52, stackNode52, cardNode52, mediaNode52, panel52, folderIconsSrc52, themeSrc52, modelSrc52, inlineSrc52, capsule52] = await Promise.all([
         read52("src/ui/SheetModal.jsx"),
         read52("src/ui/App.jsx"),
         read52("src/styles.css"),
@@ -9847,6 +9849,7 @@ async function main() {
         read52("src/ui/theme-config.js"),
         read52("src/ui/canvas-model.js"),
         read52("src/core/inline-note.js"),
+        read52("src/ui/ContextCapsule.jsx"),
       ]);
       const sliceBetween52 = (src, startMark, endMark) => {
         const start = src.indexOf(startMark);
@@ -10260,7 +10263,7 @@ async function main() {
       assert.equal(model52.tintKeyOf("4"), "smoke");
       assert.equal(model52.tintKeyOf("5"), "paper");
       assert.equal(model52.tintKeyOf("6"), "ochre");
-      assert.ok(cardNode52.includes("CARD_TINTS.map") && cardNode52.includes("ColorDots") && cardNode52.includes("api.setNodeColor(id, value)"), "普通卡色点应只渲染 6 项色板并写官方 color");
+      assert.ok(cardNode52.includes("CARD_TINTS.map") && cardNode52.includes("ColorDots") && capsule52.includes("api.setNodeColor(id, value)"), "普通卡色点应只渲染 6 项色板并写官方 color（T16：改由底部聚焦操作区展开）");
       assert.equal(cardNode52.includes("ColorWheel") || cardNode52.includes("WHEEL_COLORS"), false, "普通卡不应接入 18 色色轮");
       assert.equal(stackNode52.includes("ColorWheel") || stackNode52.includes("WHEEL_COLORS"), false, "堆叠壳不应直接接入 18 色色轮");
       assert.ok(app52.includes("function setNodeColor(") && app52.includes("这张卡已锁定：先解锁再改色"), "普通卡纸色应走锁卡守卫");
@@ -11294,9 +11297,9 @@ async function main() {
       assert.ok(appSrc54.includes("key === \"e\""), "App.jsx 缺少 ⌘/Ctrl+E 快捷键");
       assert.ok(/event\.metaKey \|\| event\.ctrlKey/.test(appSrc54), "App.jsx 快捷键应同时支持 ⌘ 与 Ctrl");
       assert.ok(appSrc54.includes("<ExportPanel") && appSrc54.includes("exportOpen"), "App.jsx 未挂载 ExportPanel");
-      assert.ok(appSrc54.includes("openExportPanel(\"selection\")"), "App.jsx 选中胶囊入口未预选选中卡片");
-      assert.ok(chromeSrc54.includes("onOpenExport") && chromeSrc54.includes("导出与备份"), "Chrome.jsx 缺少导出入口");
-      assert.ok(capsuleSrc54.includes("data-action=\"export\"") && capsuleSrc54.includes("onExport"), "ContextCapsule.jsx 缺少导出按钮");
+      assert.equal(appSrc54.includes("openExportPanel(\"selection\")"), false, "T16：App.jsx 不应再有单卡导出入口");
+      assert.ok(chromeSrc54.includes("onOpenExport") && chromeSrc54.includes("导出与备份"), "Chrome.jsx 缺少画布 / 备份导出入口");
+      assert.equal(capsuleSrc54.includes("data-action=\"export\"") || capsuleSrc54.includes("onExport"), false, "T16：ContextCapsule.jsx 不应再有单卡导出按钮");
       assert.ok(fileMenuSrc54.includes("onOpenExport") && fileMenuSrc54.includes("导出与备份"), "FileMenu.jsx 缺少导出与备份入口");
       assert.ok(bridgeSrc54.includes("app_restore_backup") && bridgeSrc54.includes("exportMarkdown") && bridgeSrc54.includes("exportBackup") && bridgeSrc54.includes("restoreBackup") && bridgeSrc54.includes("downloadBytes"), "bridge.js 缺少 V09 方法");
       assert.ok(serverSrc54.includes("\"app_export_markdown\"") && serverSrc54.includes("\"app_export_backup\"") && serverSrc54.includes("\"app_restore_backup\""), "server.mjs 缺少 V09 工具");
@@ -12026,9 +12029,10 @@ async function main() {
       assert.ok(helpCloseRule56.includes("width: 44px;") && helpCloseRule56.includes("height: 44px;"), "帮助面板关闭圆钮应 >= 44px");
 
       // ContextCapsule：保留 V14 四项与 48 ↔ 232 展开 / 收起 / 30ms 错峰 / 零宽度过渡。
-      for (const label of ["调色", "弹出", "导出", "更多"]) {
-        assert.ok(capsuleSrc56.includes(label), `ContextCapsule.jsx 缺 V14 按钮：${label}`);
+      for (const label of ["调色", "弹出", "改色", "锁定", "纸面", "更多"]) {
+        assert.ok(capsuleSrc56.includes(label), `ContextCapsule.jsx 缺 T16 聚焦区按钮：${label}`);
       }
+      assert.equal(capsuleSrc56.includes('data-action="export"') || capsuleSrc56.includes("onExport"), false, "T16：ContextCapsule 不应再保留单卡导出入口");
       const capRule56 = rule56(v14Css56, ".context-capsule");
       assert.ok(capRule56.includes("width: 232px;") && capRule56.includes("height: 48px;"), "上下文胶囊应为 232×48");
       assert.ok(capRule56.includes("clip-path: inset(0 92px 0 92px round 24px);") && capRule56.includes("clip-path: inset(0 0 0 0 round 24px);") === false, "收起态 clip-path 应从 48px 圆钮展开");
@@ -12890,6 +12894,7 @@ async function main() {
     {
       const appSrc60 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
       const cardSrc60 = await fs.readFile(path.join(HERE, "..", "src", "ui", "CardNode.jsx"), "utf8");
+      const capsuleSrc60 = await fs.readFile(path.join(HERE, "..", "src", "ui", "ContextCapsule.jsx"), "utf8");
       const cssSrc60 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
       const layoutSrc60 = await fs.readFile(path.join(HERE, "..", "src", "core", "layout.js"), "utf8");
 
@@ -12910,8 +12915,8 @@ async function main() {
       assert.ok(appSrc60.includes('const selectedCards = useMemo(') && appSrc60.includes('node.selected && node.type !== "frame"'), "选中卡片集合口径缺失");
       assert.ok(appSrc60.includes("const singleSelected = selectedCards.length <= 1;"), "多选判定阈值不对，2 张以上不应回退到单选");
       assert.ok(
-        appSrc60.includes("{selectedCards.length >= 2 ? (") && appSrc60.includes('className="multi-count"') && appSrc60.includes("已选 {selectedCards.length} 张") && appSrc60.includes("Shift / Ctrl + 点选"),
-        "多选计数条 / 文案缺失或回退为单选",
+        appSrc60.includes('className="multi-toolbar"') === false && capsuleSrc60.includes("已选 ${selectedNodes.length} 项") && capsuleSrc60.includes("拉框多选"),
+        "T16：多选计数与提示应统一收进底部唯一聚焦操作区，不再保留顶部批量条",
       );
       assert.ok(appSrc60.includes("selectedNodes={selectedCards}"), "底部上下文胶囊未接收多选卡片集合");
 
@@ -14814,6 +14819,113 @@ async function main() {
       assert.equal(pureWhiteHex67.test(self67), false, "T14 smoke.test.mjs 第 67 节出现纯白字面量");
       assert.equal(pureWhiteRgb67.test(self67), false, "T14 smoke.test.mjs 第 67 节出现纯白 rgb 写法");
       ok("T14 改动文件与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
+    }
+
+    console.log("68) T16：唯一焦点与入口去重（Issue #48，覆盖 U-014 / U-024 / U-025 / U-026 / U-033 / F-002 / F-003 / F-006 / F-008）");
+    {
+      const appDir68 = path.join(HERE, "..");
+      const uiDir68 = path.join(appDir68, "src", "ui");
+      const [app68, chrome68, capsule68, card68, dock68, css68, dist68] = await Promise.all([
+        fs.readFile(path.join(uiDir68, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir68, "Chrome.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir68, "ContextCapsule.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir68, "CardNode.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir68, "Dock.jsx"), "utf8"),
+        fs.readFile(path.join(appDir68, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(appDir68, "dist", "app.html"), "utf8"),
+      ]);
+
+      // 68.1 同一动作只留一个主入口：新建 / 缩放 / 全览 / 撤销重做只在右下角；工具坞只留画布工具。
+      for (const dup68 of ["onAddCard", "onAddProblem", "onAddGroup", "onAddFolder", "onFit", "zoomPct", "onResetZoom", "canUndo", "canRedo", "onUndo", "onRedo"]) {
+        assert.equal(dock68.includes(dup68), false, `T16：Dock.jsx 不应再重复全局动作入口 ${dup68}`);
+      }
+      for (const keep68 of ["onTool", "onAskAi", "onToggleDetective", "penColor", "PEN_COLORS"]) {
+        assert.ok(dock68.includes(keep68), `T16：Dock.jsx 缺唯一画布工具入口 ${keep68}`);
+      }
+      const bottomRight68 = chrome68.slice(chrome68.indexOf("export function BottomRight"));
+      for (const unique68 of [
+        'aria-label="新建"', 'aria-label="新建卡"', 'aria-label="新建问题卡"', 'aria-label="新建分组"', 'aria-label="新建文件夹"',
+        'aria-label="缩小"', 'aria-label="放大"', 'aria-label="适应全览"', 'aria-label="撤销"', 'aria-label="重做"',
+        "onAddCard", "onAddProblem", "onAddGroup", "onAddFolder", "onZoomIn", "onZoomOut", "onFit", "onResetZoom", "onUndo", "onRedo",
+      ]) {
+        assert.ok(bottomRight68.includes(unique68), `T16：BottomRight 缺唯一主入口 ${unique68}`);
+      }
+      for (const labelUnique68 of ['aria-label="适应全览"', 'aria-label="撤销"', 'aria-label="重做"', 'aria-label="新建"', 'aria-label="缩小"', 'aria-label="放大"']) {
+        assert.equal(chrome68.split(labelUnique68).length - 1, 1, `T16：Chrome.jsx 的 ${labelUnique68} 应只有一个主入口`);
+      }
+      const topRight68 = chrome68.slice(chrome68.indexOf("export function TopRight"), chrome68.indexOf("/** 左下角"));
+      assert.equal(topRight68.includes('aria-label="外观面板"') || topRight68.includes("onOpenAppearance") || topRight68.includes("onOpenHelp") || topRight68.includes("键鼠帮助"), false, "T16：右上「更多」菜单不应再重复外观 / 键鼠帮助入口");
+      const bottomLeft68 = chrome68.slice(chrome68.indexOf("export function BottomLeft"), chrome68.indexOf("export function BottomRight"));
+      assert.ok(bottomLeft68.includes('aria-label="打开外观面板"') && bottomLeft68.includes("onOpenAppearance") && bottomLeft68.includes('aria-label="键鼠帮助"') && bottomLeft68.includes("onOpenHelp"), "T16：左下圆钮应是外观与键鼠帮助的唯一主入口");
+      const topRightUse68 = app68.slice(app68.indexOf("<TopRight"), app68.indexOf("/>", app68.indexOf("<TopRight")));
+      assert.equal(topRightUse68.includes("onOpenAppearance") || topRightUse68.includes("onOpenHelp"), false, "T16：App.jsx 不应再给 TopRight 重复传外观 / 帮助回调");
+      const bottomLeftUse68 = app68.slice(app68.indexOf("<BottomLeft"), app68.indexOf("/>", app68.indexOf("<BottomLeft")));
+      assert.ok(bottomLeftUse68.includes("onOpenAppearance") && bottomLeftUse68.includes("onOpenHelp"), "T16：App.jsx 应把外观 / 帮助回调只接到 BottomLeft");
+      const dockUse68 = app68.slice(app68.indexOf("<Dock"), app68.indexOf("/>", app68.indexOf("<Dock")));
+      assert.equal(/onAdd(Card|Problem|Group|Folder)|onFit|zoomPct|onResetZoom|onUndo|onRedo|canUndo|canRedo/.test(dockUse68), false, "T16：App.jsx 不应再向 Dock 传重复的全局动作回调");
+      assert.ok(topRight68.includes('aria-label="导出与备份"') && topRight68.includes("onOpenExport"), "T16：画布 / 备份导出主入口应保留在右上「更多」菜单");
+      assert.equal(app68.includes('openExportPanel("selection")'), false, "T16：App.jsx 不应再有选中卡片导出入口");
+      assert.ok(app68.includes('openExportPanel("canvas")'), "T16：画布导出入口必须保留");
+
+      // 68.2 选中态唯一聚焦操作区：卡顶浮条与顶部批量条都撤掉，只留底部 232×48 胶囊，且与 Dock 不叠压。
+      assert.equal(/NodeToolbar|card-toolbar|className="tool-btn|multi-toolbar|multi-count|multi-hint|multiColorOpen/.test(card68 + app68), false, "T16：CardNode / App 不应残留卡顶浮条或顶部多选批量条");
+      assert.equal(app68.split("<ContextCapsule").length - 1, 1, "T16：App.jsx 只应挂载一个选中聚焦操作区 ContextCapsule");
+      assert.equal(card68.includes("<ContextCapsule") || dock68.includes("<ContextCapsule"), false, "T16：ContextCapsule 只能由 App 作为唯一选中聚焦区挂载");
+      for (const action68 of ['data-action="color"', 'data-action="eject"', 'data-action="tint"', 'data-action="lock"', 'data-action="sheet"', 'data-action="stack"', 'data-action="more"', 'data-action="more-multi"']) {
+        assert.ok(capsule68.includes(action68), `T16：ContextCapsule 缺聚焦动作 ${action68}`);
+      }
+      assert.ok(capsule68.includes("showColor ? (") && capsule68.includes("showTint ? (") && capsule68.includes("singleSheet ? (") && capsule68.includes("showMore ? ("), "T16：胶囊按钮必须按选中类型条件收口");
+      assert.ok(capsule68.includes("onMore(single.id)") && capsule68.includes("onMoreMulti()") && capsule68.includes("onStackSelected("), "T16：胶囊必须接通更多菜单 / 多选对齐收成夹");
+      assert.ok(capsule68.includes("context-capsule-tint") && css68.includes(".context-capsule-tint"), "T16：改色色点条应只在底部胶囊上方展开");
+      const capsuleRule68 = (css68.match(/\.context-capsule\s*\{[^}]*width: 232px[^}]*\}/) || [""])[0];
+      assert.ok(capsuleRule68.includes("width: 232px") && capsuleRule68.includes("height: 48px"), "T16：底部聚焦胶囊应保持 232×48 紧凑尺寸");
+      const capsuleLayerRule68 = (css68.match(/\.context-capsule-layer\s*\{[^}]*\}/) || [""])[0];
+      const dockRule68 = (css68.match(/\.dock\s*\{[^}]*\}/) || [""])[0];
+      const dockBottom68 = Number((dockRule68.match(/bottom:\s*(\d+)px/) || [])[1] || NaN);
+      const capsuleBottom68 = Number((capsuleLayerRule68.match(/bottom:\s*(\d+)px/) || [])[1] || NaN);
+      assert.ok(Number.isFinite(capsuleBottom68) && capsuleBottom68 >= 92, "T16：胶囊底距应保持 92px");
+      assert.ok(Number.isFinite(dockBottom68) && dockBottom68 + 48 < capsuleBottom68, "T16：底部聚焦胶囊应与工具坞错开，不叠压");
+      assert.equal((css68.match(/\.context-capsule-btn:nth-of-type\(/g) || []).length, 4, "T16：胶囊保持最多四枚按钮的 30ms 错峰节奏");
+      for (const migrated68 of ["否决这条", "确认上游", "rejectBranch(id)", "confirmStale(id)"]) {
+        assert.ok(app68.includes(migrated68), `T16：卡顶浮条撤掉后，更多菜单应保留真实动作 ${migrated68}`);
+      }
+      const multiMenu68 = app68.slice(app68.indexOf('ctxMenu.mode === "multi"'), app68.indexOf('ctxMenu.mode === "card" && ctxMenu.kind === "stack"'));
+      assert.equal(multiMenu68.includes("收成文件夹"), false, "T16：多选「更多」菜单不应与胶囊主按钮重复「收成文件夹」");
+      assert.ok(multiMenu68.includes("左对齐") && multiMenu68.includes("顶对齐") && multiMenu68.includes("批量删卡"), "T16：多选「更多」菜单应保留对齐与批量删卡");
+
+      // 68.3 空「更多」收口与无意义单卡导出去除。
+      assert.ok(topRight68.includes("pendingCount > 0 ? (") && topRight68.includes("待审提案 {pendingCount}"), "T16：待审提案仅在数量大于 0 时渲染真实可点条目");
+      assert.equal(topRight68.includes("data-on={pendingCount > 0") || topRight68.includes("当前没有待审提案") || topRight68.includes("onClick={pendingCount > 0 ?"), false, "T16：右上「更多」菜单不得留 0 待审的空壳按钮");
+      assert.equal(capsule68.includes('data-action="export"') || capsule68.includes("onExport") || capsule68.includes(">导出<"), false, "T16：底部聚焦操作区不应保留无意义单卡导出入口");
+      assert.ok(capsule68.includes("选中对象聚焦操作区") && capsule68.includes("onEject(") && capsule68.includes("api.toggleLock(") && capsule68.includes("api.openSheet(") && capsule68.includes("api.setNodeColor(id, value)") && capsule68.includes("api.setColorForIds("), "T16：胶囊里的锁定 / 纸面 / 改色 / 弹出必须是真实动作");
+      assert.ok(dist68.includes("context-capsule-tint") && dist68.includes("选中对象聚焦操作区"), "T16：构建产物应包含新的底部聚焦操作区");
+      assert.equal(dist68.includes("multi-toolbar") || dist68.includes("card-toolbar") || dist68.includes('data-action="export"'), false, "T16：构建产物不应残留顶部浮条或单卡导出按钮");
+
+      // 68.4 零纯白、零禁用词（含改动文件与断言自身）。
+      const pureWhiteHex68 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb68 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned68 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name68, text68] of [
+        ["App.jsx", app68],
+        ["Chrome.jsx", chrome68],
+        ["ContextCapsule.jsx", capsule68],
+        ["CardNode.jsx", card68],
+        ["Dock.jsx", dock68],
+        ["styles.css", css68],
+      ]) {
+        assert.equal(pureWhiteHex68.test(text68), false, `T16 ${name68} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb68.test(text68), false, `T16 ${name68} 出现纯白 rgb 写法`);
+        for (const word68 of banned68) assert.equal(text68.includes(word68), false, `T16 ${name68} 命中禁用词`);
+      }
+      const selfSrc68 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart68 = selfSrc68.indexOf('console.log("68) T16');
+      const selfEnd68 = selfSrc68.indexOf("console.log(`\\n全部", selfStart68);
+      assert.ok(selfStart68 > 0 && selfEnd68 > selfStart68, "T16 smoke.test.mjs 第 68 节定位失败");
+      const self68 = selfSrc68.slice(selfStart68, selfEnd68);
+      for (const word68 of banned68) assert.equal(self68.includes(word68), false, "T16 smoke.test.mjs 第 68 节命中禁用词");
+      assert.equal(pureWhiteHex68.test(self68), false, "T16 smoke.test.mjs 第 68 节出现纯白字面量");
+      assert.equal(pureWhiteRgb68.test(self68), false, "T16 smoke.test.mjs 第 68 节出现纯白 rgb 写法");
+      ok("T16 唯一焦点与入口去重：新建 / 缩放 / 全览 / 撤销重做只在右下角单入口，Dock 只管画布工具，外观 / 帮助只在左下圆钮；卡顶浮条与顶部多选批量条撤掉，选中态只留底部 232×48 ContextCapsule（与 Dock 错开 92px 不叠压）；右上「更多」无 0 待审空壳、无重复项；单卡导出入口移除，画布 / 备份导出保留；零纯白、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);
