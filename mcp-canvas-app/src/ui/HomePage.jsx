@@ -7,6 +7,8 @@ import { XhMark, ChannelRow, DefaultGreetInk } from "./HomeMarks.jsx";
 import { FolderCard, NewTopicSlot, SkillSlab } from "./FolderCards.jsx";
 import { SignatureModal } from "./SignatureModal.jsx";
 import { SailingToc } from "./guide/SailingToc.tsx";
+import { themeToggleLabel } from "./labels.js";
+import { ThemeGlyph } from "./ThemeGlyph.jsx";
 
 /** 每页固定 6 个槽位：3 列 × 2 行，超过就翻页，绝不长纵向滚动条。 */
 const PER_PAGE = 6;
@@ -27,6 +29,7 @@ export function HomePage({
   onCreateCanvas,
 }) {
   const copy = copyOf(lang);
+  const themeToggleText = themeToggleLabel(theme, lang);
 
   const [overview, setOverview] = useState(() => demoOverview());
   const [query, setQuery] = useState("");
@@ -239,10 +242,16 @@ export function HomePage({
           >
             {copy.lang}
           </button>
-          <button type="button" className="text-btn" data-theme={theme} title="切换昼夜" aria-label="切换昼夜" onClick={onToggleTheme}>
-            <span style={{ color: theme === "light" ? "var(--ink)" : "var(--ink-3)" }}>{copy.day}</span>
-            {" / "}
-            <span style={{ color: theme === "dark" ? "var(--ink)" : "var(--ink-3)" }}>{copy.night}</span>
+          <button
+            type="button"
+            className="text-btn theme-toggle-btn"
+            data-theme={theme}
+            title={themeToggleText}
+            aria-label={themeToggleText}
+            onClick={onToggleTheme}
+          >
+            <ThemeGlyph theme={theme} />
+            <span>{themeToggleText}</span>
           </button>
         </div>
       </header>

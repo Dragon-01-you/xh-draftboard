@@ -5736,6 +5736,7 @@ function clearInhale(stackId) {
           notify("已飞到待审提案卡：点「● 印入」才落盘");
         }}
         theme={theme}
+        lang={lang}
         onToggleTheme={onToggleTheme}
         onOpenAppearance={() => {
           setMoreMenuOpen(false);

@@ -4,6 +4,24 @@ export const PERMISSION_LABEL = Object.freeze({
   confirm: "需确认",
 });
 
+/** 昼夜切换按钮：文案直接说明“点一下会切到哪一档”，避免被误认成其他显示设置。 */
+export const THEME_TOGGLE_COPY = Object.freeze({
+  zh: Object.freeze({
+    light: "切换夜间",
+    dark: "切换白昼",
+  }),
+  en: Object.freeze({
+    light: "Switch to night",
+    dark: "Switch to day",
+  }),
+});
+
+/** 当前为日间（light）时提示“切换夜间”，当前为夜间（dark）时提示“切换白昼”。 */
+export function themeToggleLabel(theme, lang) {
+  const bucket = THEME_TOGGLE_COPY[lang === "en" ? "en" : "zh"];
+  return bucket[theme === "dark" ? "dark" : "light"];
+}
+
 /** 外部写入提醒条：干净态自动同步，有未保存改动时只提醒、绝不静默覆盖。 */
 export const EXTERNAL_SYNC_COPY = Object.freeze({
   zh: Object.freeze({
