@@ -9196,3 +9196,148 @@ html[data-theme="dark"] {
     transition: none;
   }
 }
+
+/* ============================================================
+   T10-2 「待补真图」占位卡：3 字段虚线取景框 + 拖图 / 粘贴原地替换态
+   Flexoki 昼夜双模：虚线边框、取景框四角与三行字段层次清晰；零纯白字面量。
+   ============================================================ */
+.placeholder-node {
+  --placeholder-frame: rgba(60, 57, 41, 0.58);
+  --placeholder-frame-strong: rgba(60, 57, 41, 0.84);
+  --placeholder-fill: rgba(230, 228, 217, 0.78);
+  --placeholder-ink: #100F0F;
+  --placeholder-ink-soft: #6F6E69;
+}
+:root[data-theme="light"] .placeholder-node {
+  --placeholder-frame: rgba(60, 57, 41, 0.58);
+  --placeholder-frame-strong: rgba(60, 57, 41, 0.84);
+  --placeholder-fill: rgba(230, 228, 217, 0.78);
+  --placeholder-ink: #100F0F;
+  --placeholder-ink-soft: #6F6E69;
+}
+:root[data-theme="dark"] .placeholder-node {
+  --placeholder-frame: rgba(206, 205, 195, 0.5);
+  --placeholder-frame-strong: rgba(206, 205, 195, 0.8);
+  --placeholder-fill: rgba(40, 39, 38, 0.84);
+  --placeholder-ink: #CECDC3;
+  --placeholder-ink-soft: #878580;
+}
+.placeholder-node[data-drop-hover="true"] {
+  --placeholder-frame: var(--accent);
+  --placeholder-frame-strong: var(--accent);
+}
+.media-placeholder {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border: 1.5px dashed var(--placeholder-frame);
+  border-radius: 4px;
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(var(--placeholder-fill), var(--placeholder-fill)),
+    radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 1.2px);
+  background-size: auto, 12px 12px;
+  box-shadow: var(--shadow-card-soft);
+  color: var(--placeholder-ink);
+  overflow: hidden;
+  transition: border-color var(--dur-contact) var(--ease-out), box-shadow var(--dur-contact) var(--ease-out);
+}
+.placeholder-node[data-drop-hover="true"] .media-placeholder {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-card-soft);
+}
+.media-placeholder-viewfinder {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+}
+.media-placeholder-corner {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 0 solid var(--placeholder-frame-strong);
+  pointer-events: none;
+}
+.media-placeholder-corner[data-corner="tl"] { top: -5px; left: -6px; border-top-width: 1.5px; border-left-width: 1.5px; }
+.media-placeholder-corner[data-corner="tr"] { top: -5px; right: -6px; border-top-width: 1.5px; border-right-width: 1.5px; }
+.media-placeholder-corner[data-corner="bl"] { bottom: -5px; left: -6px; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.media-placeholder-corner[data-corner="br"] { bottom: -5px; right: -6px; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+.media-placeholder-badge {
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  border: 1px dashed var(--accent-line);
+  border-radius: 2px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.media-placeholder-title {
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--placeholder-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.media-placeholder-caption {
+  font-size: var(--text-micro);
+  color: var(--placeholder-ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.media-placeholder-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px dashed var(--placeholder-frame);
+}
+.media-placeholder-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px dashed var(--placeholder-frame);
+}
+.media-placeholder-row dt {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  color: var(--placeholder-ink-soft);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.media-placeholder-row dd {
+  margin: 0;
+  font-size: var(--text-ui);
+  line-height: 1.5;
+  color: var(--placeholder-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.media-placeholder-hint {
+  flex: 0 0 auto;
+  font-size: var(--text-micro);
+  color: var(--placeholder-ink-soft);
+  letter-spacing: 0.01em;
+}

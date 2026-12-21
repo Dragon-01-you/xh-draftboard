@@ -1,5 +1,5 @@
 /**
- * apply_layout_ops 的 21 种操作强类型 schema（Zod）与字段级错误整理。
+ * apply_layout_ops 的 22 种操作强类型 schema（Zod）与字段级错误整理。
  * 纯模块：不碰磁盘、不依赖 MCP SDK，服务端入口与服务端测试共用。
  */
 
@@ -23,6 +23,7 @@ export const LAYOUT_OP_NAMES = Object.freeze([
   "addCard",
   "addConclusion",
   "addGroup",
+  "addMedia",
   "connect",
   "fold",
   "unfold",
@@ -126,6 +127,35 @@ const addGroupSchema = z.object({
   direction: z.enum(["right", "below", "mirror", "drawer"]).optional(),
   archiveTier: z.enum(ARCHIVE_TIERS).optional(),
   originRef: z.string().optional(),
+}).strict();
+
+/**
+ * T10-2 新增强类型 addMedia：
+ * - 真图模式：给工作区相对图片路径 file，由服务端做真实路径防穿越校验并读文件头算原图比例落框；
+ * - 占位卡模式（placeholder: true）：不给 file，必须填齐 shoot（拍什么）/ circle（圈哪）/ cut（省掉哪句废话），
+ *   三字段与占位标记只落 .canvas.meta.json，.canvas 里仍是一枚标准 JSON Canvas 1.0 file 节点。
+ */
+const addMediaSchema = z.object({
+  op: z.literal("addMedia"),
+  id: optionalId,
+  file: z.string().optional(),
+  placeholder: z.boolean().optional(),
+  shoot: z.string().optional(),
+  circle: z.string().optional(),
+  cut: z.string().optional(),
+  width: positiveNumber.optional(),
+  height: positiveNumber.optional(),
+  ...positionFields,
+  anchorId: optionalId,
+  direction: z.enum(["right", "below", "mirror", "drawer"]).optional(),
+  role: roleSchema.optional(),
+  display: z.enum(DISPLAY_FORMS).optional(),
+  title: z.string().optional(),
+  caption: z.string().optional(),
+  color: z.string().optional(),
+  archiveTier: z.enum(ARCHIVE_TIERS).optional(),
+  originRef: z.string().optional(),
+  locked: z.boolean().optional(),
 }).strict();
 
 const connectSchema = z.object({
@@ -292,6 +322,7 @@ export const layoutOpSchemas = Object.freeze({
   addCard: addCardSchema,
   addConclusion: addConclusionSchema,
   addGroup: addGroupSchema,
+  addMedia: addMediaSchema,
   connect: connectSchema,
   fold: foldSchema,
   unfold: unfoldSchema,
@@ -316,6 +347,7 @@ export const layoutOpsSchema = z.discriminatedUnion("op", [
   addCardSchema,
   addConclusionSchema,
   addGroupSchema,
+  addMediaSchema,
   connectSchema,
   foldSchema,
   unfoldSchema,
@@ -421,6 +453,28 @@ function extraChecks(rawOps) {
       const hasSteps = Array.isArray(raw.steps) && raw.steps.length > 0;
       if (!hasProblem && !hasSteps) {
         errors.push(`ops[${index}].steps：layoutSpine 至少需要给 problem 或 steps`);
+      }
+    }
+    if (raw.op === "addMedia") {
+      const at = `ops[${index}]`;
+      const missingText = (key) => raw[key] === undefined
+        || (typeof raw[key] === "string" && raw[key].trim().length === 0);
+      if (raw.placeholder === true) {
+        if (typeof raw.file === "string" && raw.file.trim()) {
+          errors.push(`${at}.file：placeholder 占位卡不带真图 file，真图请去掉 placeholder: true`);
+        }
+        if (missingText("shoot")) errors.push(`${at}.shoot：占位卡必须填写「拍什么」`);
+        if (missingText("circle")) errors.push(`${at}.circle：占位卡必须填写「圈哪」`);
+        if (missingText("cut")) errors.push(`${at}.cut：占位卡必须填写「省掉哪句废话」`);
+      } else {
+        if (typeof raw.file !== "string" || !raw.file.trim()) {
+          errors.push(`${at}.file：addMedia 真图模式必须给工作区相对图片路径 file（例如 assets/photo.png）`);
+        }
+        for (const [key, label] of [["shoot", "拍什么"], ["circle", "圈哪"], ["cut", "省掉哪句废话"]]) {
+          if (raw[key] !== undefined) {
+            errors.push(`${at}.${key}：只有 placeholder: true 的占位卡才填「${label}」`);
+          }
+        }
       }
     }
   });

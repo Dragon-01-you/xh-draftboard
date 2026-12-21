@@ -6936,7 +6936,7 @@ async function main() {
         "apply_layout_ops 的 JSON schema 未正常暴露 ops",
       );
 
-      // 46.1 21 个 op 合法样本全过；少字段 / 错字段 / 非法枚举 / 非法数值返回字段级错误
+      // 46.1 22 个 op 合法样本全过；少字段 / 错字段 / 非法枚举 / 非法数值返回字段级错误
       const legalSamples = [
         {
           op: "addCard", id: "s-add", text: "合法卡", x: 40, y: 40, width: 320, height: 160,
@@ -6948,6 +6948,14 @@ async function main() {
         {
           op: "addGroup", id: "g-s", label: "组", x: 0, y: 0, width: 400, height: 300,
           anchorId: "a", direction: "drawer", archiveTier: "open", originRef: "sample",
+        },
+        {
+          op: "addMedia", id: "m-s", file: "assets/demo.png", x: 0, y: 0, width: 520, height: 292,
+          title: "示意图", caption: "说明", role: "material", archiveTier: "open", originRef: "sample",
+        },
+        {
+          op: "addMedia", placeholder: true, x: 0, y: 360, width: 360, height: 300,
+          shoot: "实验台全景", circle: "左上角电压表读数", cut: "省掉那句“如图可见”", originRef: "sample",
         },
         {
           op: "connect", fromNode: "a", toNode: "b", fromSide: "right", toSide: "left",
@@ -6984,11 +6992,11 @@ async function main() {
         { op: "addToStack", stackId: "st", nodeId: "a" },
         { op: "removeFromStack", stackId: "st", nodeId: "a", dropPos: { x: 8, y: 16 } },
       ];
-      assert.equal(LAYOUT_OP_NAMES.length, 21, "op 总数不是 21");
+      assert.equal(LAYOUT_OP_NAMES.length, 22, "op 总数不是 22");
       assert.deepEqual(
-        legalSamples.map((sample) => sample.op).sort(),
+        [...new Set(legalSamples.map((sample) => sample.op))].sort(),
         [...LAYOUT_OP_NAMES].sort(),
-        "合法样本没有覆盖全部 21 个 op",
+        "合法样本没有覆盖全部 22 个 op",
       );
       for (const sample of legalSamples) {
         const checked = validateLayoutOps([sample]);
@@ -7014,6 +7022,10 @@ async function main() {
         ["stack 成员不足", [{ op: "stack", memberIds: ["a"] }], "ops[0].memberIds：至少要收 2 张卡"],
         ["非法 decision", [{ op: "resolveProposal", proposalId: "p", decision: "maybe" }], "ops[0].decision：只能是 accept / reject"],
         ["layoutSpine 空内容", [{ op: "layoutSpine" }], "ops[0].steps：layoutSpine 至少需要给 problem 或 steps"],
+        ["addMedia 缺 file", [{ op: "addMedia" }], "ops[0].file：addMedia 真图模式必须给工作区相对图片路径 file"],
+        ["addMedia 占位缺圈哪", [{ op: "addMedia", placeholder: true, shoot: "全景", cut: "少一句" }], "ops[0].circle：占位卡必须填写「圈哪」"],
+        ["addMedia 占位带 file", [{ op: "addMedia", placeholder: true, file: "a.png", shoot: "a", circle: "b", cut: "c" }], "ops[0].file：placeholder 占位卡不带真图 file"],
+        ["addMedia 真图误带占位字段", [{ op: "addMedia", file: "a.png", shoot: "全景" }], "ops[0].shoot：只有 placeholder: true 的占位卡才填「拍什么」"],
         ["第二项字段错", [{ op: "lock", nodeId: "a" }, { op: "addCard", text: "x", placement: "up" }], "ops[1].placement：只能是 right / left / below / auto"],
       ];
       for (const [label, opsInput, expected] of schemaCases) {
@@ -7053,7 +7065,7 @@ async function main() {
         false,
         "字段级拦截失败后仍写出了画布文件",
       );
-      ok("21 个 op 合法样本全过；缺字段 / 未知字段 / 非法枚举 / 非法数值均返回字段级可读错误，且整批拒绝不落盘");
+      ok("22 个 op 合法样本全过；缺字段 / 未知字段 / 非法枚举 / 非法数值均返回字段级可读错误，且整批拒绝不落盘");
 
       // 46.2 at: "viewport-center"：实时视口中心 + 变更视口后跟随 + 无视口回退
       await fs.mkdir(path.join(root, "编排"), { recursive: true });
@@ -13937,6 +13949,382 @@ async function main() {
         }
       }
       ok("07-十字双轴示范画布：JSON Canvas 1.0 官方键零私有字段，无框主标题不落组，向上溯源 2 卡 + 向下推演 3 步，5 站主线同轴、唯一暖橙焦点占比 ≤10%，spine/trace/note 三档连线齐全，单卡 ≤60 字、零废 SVG、零纯白、零禁用词");
+    }
+
+    console.log("65) T10-2 真图按原比例上画布与 3 字段虚线占位卡（Issue #55）");
+    {
+      const srcDir65 = path.join(HERE, "..", "src");
+      const metaMod65 = await import("../src/core/media-meta.js");
+      const fieldsMod65 = await import("../src/core/placeholder-fields.js");
+      const modelMod65 = await import("../src/ui/canvas-model.js");
+      const { imageSizeOfBuffer, fitMediaBox, isImageFileName } = metaMod65;
+
+      // 65.1 零原生依赖读文件头：PNG / JPEG / WebP / GIF / SVG viewBox 与宽高
+      const makePng65 = (w, h) => {
+        const b = Buffer.alloc(33);
+        Buffer.from("89504e470d0a1a0a", "hex").copy(b, 0);
+        b.writeUInt32BE(13, 8);
+        b.write("IHDR", 12, "ascii");
+        b.writeUInt32BE(w, 16);
+        b.writeUInt32BE(h, 20);
+        return b;
+      };
+      const makeJpeg65 = (w, h) => {
+        const b = Buffer.alloc(20);
+        b.writeUInt16BE(0xffd8, 0);
+        b.writeUInt16BE(0xffc0, 2);
+        b.writeUInt16BE(17, 4);
+        b[6] = 8;
+        b.writeUInt16BE(h, 7);
+        b.writeUInt16BE(w, 9);
+        return b;
+      };
+      const makeWebp65 = (w, h) => {
+        const b = Buffer.alloc(30);
+        b.write("RIFF", 0, "ascii");
+        b.writeUInt32LE(22, 4);
+        b.write("WEBP", 8, "ascii");
+        b.write("VP8X", 12, "ascii");
+        b.writeUInt32LE(10, 16);
+        const wm = w - 1;
+        const hm = h - 1;
+        b[24] = wm & 0xff;
+        b[25] = (wm >> 8) & 0xff;
+        b[26] = (wm >> 16) & 0xff;
+        b[27] = hm & 0xff;
+        b[28] = (hm >> 8) & 0xff;
+        b[29] = (hm >> 16) & 0xff;
+        return b;
+      };
+      const makeGif65 = (w, h) => {
+        const b = Buffer.alloc(13);
+        b.write("GIF89a", 0, "ascii");
+        b.writeUInt16LE(w, 6);
+        b.writeUInt16LE(h, 8);
+        return b;
+      };
+      const svgLand65 = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675"></svg>';
+      const svgPortrait65 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1600"><rect width="900" height="1600"/></svg>';
+      const svgPercent65 = '<svg width="100%" height="100%" viewBox="0 0 640 360"></svg>';
+      assert.deepEqual(imageSizeOfBuffer(makePng65(1600, 900), ".png"), { width: 1600, height: 900 }, "PNG 文件头宽高读错");
+      assert.deepEqual(imageSizeOfBuffer(makeJpeg65(600, 800), ".jpg"), { width: 600, height: 800 }, "JPEG 文件头宽高读错");
+      assert.deepEqual(imageSizeOfBuffer(makeWebp65(1200, 800), ".webp"), { width: 1200, height: 800 }, "WebP VP8X 宽高读错");
+      assert.deepEqual(imageSizeOfBuffer(makeGif65(480, 270), ".gif"), { width: 480, height: 270 }, "GIF 文件头宽高读错");
+      assert.deepEqual(imageSizeOfBuffer(Buffer.from(svgLand65), ".svg"), { width: 1200, height: 675 }, "SVG width/height 读错");
+      assert.deepEqual(imageSizeOfBuffer(Buffer.from(svgPortrait65), ".svg"), { width: 900, height: 1600 }, "SVG viewBox 宽高没兜底");
+      assert.deepEqual(imageSizeOfBuffer(Buffer.from(svgPercent65), ".svg"), { width: 640, height: 360 }, "SVG 百分比宽高没回落到 viewBox");
+      assert.equal(imageSizeOfBuffer(Buffer.from("not-an-image"), ".png"), null, "坏文件头不该乱猜宽高");
+      assert.equal(isImageFileName("assets/photo.WEBP"), true, "大写图片后缀没认出来");
+      assert.equal(isImageFileName("assets/notes.md"), false, "非图片文件被当成图片");
+
+      // 65.2 按原图比例落框：横图不裁、竖图不裁，极长图长边封顶短边按比例保留
+      const landBox65 = fitMediaBox(1600, 900);
+      const portBox65 = fitMediaBox(900, 1600);
+      const wideBox65 = fitMediaBox(3000, 200);
+      assert.equal(landBox65.fallback, false);
+      assert.ok(landBox65.width > landBox65.height, "横图落框变成了竖框");
+      assert.ok(Math.abs((landBox65.width / landBox65.height) - (1600 / 900)) < 0.01, "横图宽高比失真");
+      assert.ok(portBox65.height > portBox65.width, "竖图落框变成了横框");
+      assert.ok(Math.abs((portBox65.width / portBox65.height) - (900 / 1600)) < 0.01, "竖图宽高比失真");
+      assert.equal(wideBox65.width, 520, "极长横图长边没有封顶 520");
+      assert.ok(wideBox65.height < 60 && wideBox65.height > 0, "极长横图短边没有按比例保留");
+      assert.ok(Math.abs((wideBox65.width / wideBox65.height) - 15) / 15 < 0.02, "极长横图落框比例偏差过大");
+      assert.equal(fitMediaBox(0, 100).fallback, true, "非法尺寸没有返回 fallback 标记");
+
+      // 65.3 占位卡三字段：缺一项判空、空白归一、顺序固定
+      assert.deepEqual(
+        [...fieldsMod65.PLACEHOLDER_FIELD_DEFS.map((item) => item.label)],
+        ["拍什么", "圈哪", "省掉哪句废话"],
+        "占位卡三行字段标签或顺序不对",
+      );
+      assert.equal(fieldsMod65.normalizePlaceholderFields({ shoot: "全景", circle: "读数" }), null, "缺「省掉哪句废话」不该通过");
+      assert.equal(fieldsMod65.normalizePlaceholderFields({ shoot: "  ", circle: "读数", cut: "少一句" }), null, "空白字段不该通过");
+      assert.deepEqual(
+        fieldsMod65.normalizePlaceholderFields({ cut: " 少一句 ", shoot: "全  景", circle: "读数" }),
+        { shoot: "全 景", circle: "读数", cut: "少一句" },
+        "占位三字段没有做空白归一或顺序不对",
+      );
+      ok("T10-2 纯规则：五类图片文件头宽高解析、横竖图等比落框不裁切、占位三字段必填校验全通过");
+
+      // 65.4 MCP 端到端：真图路径落盘、原图比例落框、占位卡三字段只进侧车
+      const mediaDir65 = path.join(root, "65-media");
+      await fs.mkdir(mediaDir65, { recursive: true });
+      await fs.writeFile(path.join(mediaDir65, "landscape.png"), makePng65(1600, 900));
+      await fs.writeFile(path.join(mediaDir65, "portrait.svg"), svgPortrait65, "utf8");
+      await fs.writeFile(path.join(mediaDir65, "photo.jpg"), makeJpeg65(600, 800));
+      await fs.writeFile(path.join(mediaDir65, "camera.webp"), makeWebp65(1200, 800));
+      await fs.writeFile(path.join(mediaDir65, "clip.gif"), makeGif65(480, 270));
+      await fs.writeFile(path.join(mediaDir65, "notes.md"), "# 不是图片\n", "utf8");
+      await fs.writeFile(path.join(mediaDir65, "broken.png"), "not a png at all", "utf8");
+      const mediaRel65 = "65-media/65-Media.canvas";
+      const mediaAbs65 = path.join(mediaDir65, "65-Media.canvas");
+      const mediaMetaAbs65 = `${mediaAbs65}.meta.json`;
+      await fs.writeFile(mediaAbs65, `${JSON.stringify({ nodes: [], edges: [] }, null, 2)}\n`, "utf8");
+      const phFields65 = {
+        shoot: "实验台全景（含示波器与电源）",
+        circle: "左上角电压表读数",
+        cut: "省掉那句“如图可见”",
+      };
+      const mediaOps65 = [
+        { op: "addMedia", id: "m-land", file: "./65-media/./landscape.png", x: 0, y: 0, title: "横构图真图" },
+        { op: "addMedia", id: "m-port", file: "65-media/portrait.svg", x: 600, y: 0, caption: "竖版 SVG" },
+        { op: "addMedia", id: "m-jpeg", file: "65-media/photo.jpg", x: 1200, y: 0 },
+        { op: "addMedia", id: "m-webp", file: "65-media/camera.webp", x: 0, y: 440 },
+        { op: "addMedia", id: "m-gif", file: "65-media/clip.gif", x: 600, y: 440 },
+        {
+          op: "addMedia", id: "ph-65", placeholder: true, x: 1200, y: 440, width: 360, height: 320,
+          title: "补一张实验台", ...phFields65,
+        },
+      ];
+      const mediaRes65 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: { canvasPath: mediaRel65, ops: mediaOps65 },
+      });
+      assert.equal(mediaRes65.isError, undefined, `addMedia 真图 / 占位卡写入失败：${JSON.stringify(mediaRes65)}`);
+      assert.equal(mediaRes65.structuredContent.saved, true, "addMedia 后没有标成已保存");
+      for (const id65 of ["m-land", "m-port", "m-jpeg", "m-webp", "m-gif", "ph-65"]) {
+        assert.ok(mediaRes65.structuredContent.diff.addedNodes.includes(id65), `diff.addedNodes 缺 ${id65}`);
+      }
+      const diskCanvas65 = JSON.parse(await fs.readFile(mediaAbs65, "utf8"));
+      const diskMeta65 = JSON.parse(await fs.readFile(mediaMetaAbs65, "utf8"));
+      assert.deepEqual(Object.keys(diskCanvas65).sort(), ["edges", "nodes"], "画布顶层混入非 JSON Canvas 键");
+      for (const node65 of diskCanvas65.nodes) {
+        for (const key65 of Object.keys(node65)) {
+          assert.ok(NODE_KEYS.includes(key65), `addMedia 节点混入非官方键：${key65}`);
+        }
+        assert.equal(node65.type, "file", "addMedia 落盘节点不是标准 file 类型");
+      }
+      const expectedMedia65 = [
+        ["m-land", "65-media/landscape.png", 1600, 900, 520, 293],
+        ["m-port", "65-media/portrait.svg", 900, 1600, 293, 520],
+        ["m-jpeg", "65-media/photo.jpg", 600, 800, 390, 520],
+        ["m-webp", "65-media/camera.webp", 1200, 800, 520, 347],
+        ["m-gif", "65-media/clip.gif", 480, 270, 480, 270],
+      ];
+      for (const [id65, rel65, natW65, natH65, boxW65, boxH65] of expectedMedia65) {
+        const node65 = diskCanvas65.nodes.find((item) => item.id === id65);
+        const entry65 = diskMeta65.nodesMeta[id65];
+        assert.ok(node65 && entry65, `缺真图节点或侧车：${id65}`);
+        assert.equal(node65.file, rel65, `${id65} 路径没有归一成工作区相对路径`);
+        assert.equal(node65.width, boxW65, `${id65} 落框宽不是按原图比例算的 ${boxW65}`);
+        assert.equal(node65.height, boxH65, `${id65} 落框高不是按原图比例算的 ${boxH65}`);
+        assert.ok(
+          Math.abs((node65.width / node65.height) - (natW65 / natH65)) / (natW65 / natH65) < 0.01,
+          `${id65} 落框宽高比与原图偏差超过 1%`,
+        );
+        assert.equal(entry65.mediaWidth, natW65, `${id65} 侧车缺真实宽`);
+        assert.equal(entry65.mediaHeight, natH65, `${id65} 侧车缺真实高`);
+        assert.equal(entry65.role, "material", `${id65} 默认角色不是 material`);
+        assert.equal(entry65.placeholder, undefined, `${id65} 真图误带占位标记`);
+      }
+      const landNode65 = diskCanvas65.nodes.find((item) => item.id === "m-land");
+      const portNode65 = diskCanvas65.nodes.find((item) => item.id === "m-port");
+      assert.ok(landNode65.width > landNode65.height, "横图被裁成竖框");
+      assert.ok(portNode65.height > portNode65.width, "竖图被裁成横框");
+      assert.equal(diskMeta65.nodesMeta["m-land"].title, "横构图真图", "真图标题没落侧车");
+      assert.equal(diskMeta65.nodesMeta["m-port"].caption, "竖版 SVG", "真图说明没落侧车");
+
+      const phNode65 = diskCanvas65.nodes.find((item) => item.id === "ph-65");
+      const phEntry65 = diskMeta65.nodesMeta["ph-65"];
+      assert.ok(phNode65 && phEntry65, "占位卡节点或侧车缺失");
+      assert.equal(phNode65.type, "file", "占位节点不是标准 JSON Canvas file 类型");
+      assert.equal(phNode65.file, "", "占位节点的 file 应为空字符串");
+      assert.equal(phNode65.width, 360);
+      assert.equal(phNode65.height, 320);
+      assert.equal("placeholder" in phNode65, false, ".canvas 占位节点混入 placeholder 私有键");
+      assert.equal("shoot" in phNode65 || "circle" in phNode65 || "cut" in phNode65, false, ".canvas 占位节点混入三字段键");
+      assert.equal(phEntry65.placeholder, true, "占位标记没落 .canvas.meta.json");
+      assert.deepEqual(phEntry65.placeholderFields, phFields65, "占位三字段没落侧车或顺序不对");
+      assert.equal(phEntry65.title, "补一张实验台", "占位卡标题没落侧车");
+      assert.deepEqual(cleanStandardCanvas(diskCanvas65), diskCanvas65, "addMedia 后的画布不是干净的 JSON Canvas 1.0");
+      const rec65 = reconcileMeta(diskCanvas65, diskMeta65);
+      assert.equal(rec65.nodesMeta["ph-65"].placeholder, true, "reconcileMeta 后占位标记丢失");
+      assert.deepEqual(rec65.nodesMeta["ph-65"].placeholderFields, phFields65, "reconcileMeta 后占位三字段丢失");
+      assert.equal(rec65.nodesMeta["m-land"].mediaWidth, 1600, "reconcileMeta 后真图原始宽丢失");
+      assert.equal(rec65.nodesMeta["m-land"].mediaHeight, 900, "reconcileMeta 后真图原始高丢失");
+      const brokenPhMeta65 = reconcileMeta(diskCanvas65, {
+        version: 2,
+        nodesMeta: { "ph-65": { placeholder: true, placeholderFields: { shoot: "只有一行" } } },
+      });
+      assert.equal(brokenPhMeta65.nodesMeta["ph-65"].placeholder, undefined, "三字段不齐的占位标记没被清理");
+      assert.equal(brokenPhMeta65.nodesMeta["ph-65"].placeholderFields, undefined, "三字段不齐的占位字段没被清理");
+
+      // 视图模型：侧车占位标记读入 flow 节点，回写画布不带私有键；真图保留原始宽高给媒体卡
+      const view65 = modelMod65.toFlowNodes(diskCanvas65, diskMeta65);
+      const flowPh65 = view65.find((item) => item.id === "ph-65");
+      const flowLand65 = view65.find((item) => item.id === "m-land");
+      assert.equal(flowPh65.type, "media", "占位节点没有映射成媒体节点");
+      assert.equal(flowPh65.data.placeholder, true, "占位标记没读进前端视图");
+      assert.deepEqual(flowPh65.data.placeholderFields, phFields65, "占位三字段没读进前端视图");
+      assert.equal(flowLand65.data.placeholder, false, "真图被误标成占位卡");
+      assert.equal(flowLand65.data.reservedWidth, 1600, "真图原始宽没进视图");
+      assert.equal(flowLand65.data.reservedHeight, 900, "真图原始高没进视图");
+      const back65 = modelMod65.toCanvas(view65, []);
+      const backPh65 = back65.nodes.find((item) => item.id === "ph-65");
+      assert.equal(backPh65.type, "file", "视图回写后占位节点不是 file");
+      assert.equal("placeholder" in backPh65 || "placeholderFields" in backPh65, false, "视图回写把占位私有键写进了 .canvas");
+      ok("T10-2 端到端：PNG / SVG / JPEG / WebP / GIF 真图落盘路径归一、按原图比例落框，占位卡三字段只进 .canvas.meta.json 且 JSON Canvas 1.0 合法");
+
+      // 65.5 路径越界拦截：../、绝对路径、符号链接 / 联结点越界都整批拒绝且不落盘
+      const beforeBadCanvas65 = await fs.readFile(mediaAbs65, "utf8");
+      const beforeBadMeta65 = await fs.readFile(mediaMetaAbs65, "utf8");
+      const outsideDir65 = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-mvp-media-outside-"));
+      await fs.writeFile(path.join(outsideDir65, "outside.png"), makePng65(800, 600));
+      try {
+        const badCases65 = [
+          ["上级目录穿越", `../${path.basename(outsideDir65)}/outside.png`, "越出工作区"],
+          ["绝对路径", path.join(mediaDir65, "landscape.png"), "只收工作区相对路径"],
+          ["非图片扩展名", "65-media/notes.md", "只收图片文件"],
+          ["读不出图片头", "65-media/broken.png", "读不出图片文件头"],
+          ["找不到文件", "65-media/missing.png", "找不到图片文件"],
+        ];
+        for (const [label65, badFile65, expect65] of badCases65) {
+          const badRes65 = await client.callTool({
+            name: "apply_layout_ops",
+            arguments: {
+              canvasPath: mediaRel65,
+              ops: [{
+                op: "addMedia", id: "bad-65", placeholder: true, x: 0, y: 0,
+                shoot: "应被整批拒绝的全景", circle: "圈出重点", cut: "省掉一句",
+              }, { op: "addMedia", id: "bad-media-65", file: badFile65, x: 100, y: 100 }],
+            },
+          });
+          assert.equal(badRes65.isError, true, `${label65} 没有被拒绝`);
+          const badText65 = String((badRes65.content && badRes65.content[0] && badRes65.content[0].text) || "");
+          assert.ok(badText65.includes("ops[1].file"), `${label65} 的错误没指到 ops[1].file：${badText65}`);
+          assert.ok(badText65.includes(expect65), `${label65} 的错误文案不含「${expect65}」：${badText65}`);
+        }
+        let linkReady65 = false;
+        const linkPath65 = path.join(mediaDir65, "escape-link");
+        try {
+          await fs.symlink(outsideDir65, linkPath65, "junction");
+          linkReady65 = true;
+        } catch {
+          linkReady65 = false;
+        }
+        if (linkReady65) {
+          const linkRes65 = await client.callTool({
+            name: "apply_layout_ops",
+            arguments: { canvasPath: mediaRel65, ops: [{ op: "addMedia", id: "bad-link-65", file: "65-media/escape-link/outside.png", x: 0, y: 0 }] },
+          });
+          assert.equal(linkRes65.isError, true, "符号链接 / 联结点越界没有被拒绝");
+          const linkText65 = String((linkRes65.content && linkRes65.content[0] && linkRes65.content[0].text) || "");
+          assert.ok(linkText65.includes("ops[0].file") && /符号链接|联结点|越出/.test(linkText65), `联结点越界错误文案不对：${linkText65}`);
+          await fs.unlink(linkPath65).catch(async () => { await fs.rmdir(linkPath65).catch(() => {}); });
+        }
+      } finally {
+        await fs.rm(outsideDir65, { recursive: true, force: true }).catch(() => {});
+      }
+      // 占位卡字段不齐的非法批次同样整批拒绝，前面合法的占位 op 一个字也不写
+      const batchBad65 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: mediaRel65,
+          ops: [
+            { op: "addMedia", id: "never-65", placeholder: true, x: 0, y: 0, shoot: "全景", circle: "读数", cut: "省一句" },
+            { op: "addMedia", id: "bad-ph-65", placeholder: true, x: 0, y: 0, shoot: "全景", circle: "读数" },
+          ],
+        },
+      });
+      assert.equal(batchBad65.isError, true, "占位卡缺字段没有被拒绝");
+      const batchBadText65 = String((batchBad65.content && batchBad65.content[0] && batchBad65.content[0].text) || "");
+      assert.ok(batchBadText65.includes("ops[1].cut") && batchBadText65.includes("省掉哪句废话"), `占位缺字段错误没指到 ops[1].cut：${batchBadText65}`);
+      assert.equal(await fs.readFile(mediaAbs65, "utf8"), beforeBadCanvas65, "非法批次改动了 .canvas");
+      assert.equal(await fs.readFile(mediaMetaAbs65, "utf8"), beforeBadMeta65, "非法批次改动了 .canvas.meta.json");
+
+      // app_import_asset 顺手回传图片真实宽高（供前端原地替换时算框）
+      const tinyPngB64_65 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+      const tinyRes65 = await client.callTool({
+        name: "app_import_asset",
+        arguments: { filename: "tiny-65.png", mimeType: "image/png", base64: tinyPngB64_65, appToken: APP_TOKEN },
+      });
+      assert.equal(tinyRes65.isError, undefined, `图片导入失败：${JSON.stringify(tinyRes65)}`);
+      assert.equal(tinyRes65.structuredContent.width, 1, "app_import_asset 没回传图片宽");
+      assert.equal(tinyRes65.structuredContent.height, 1, "app_import_asset 没回传图片高");
+      ok("T10-2 越界拦截：../、绝对路径、符号链接 / 联结点、非图片、坏文件头、缺字段全部整批拒绝且画布与侧车毫米未动");
+
+      // 65.6 前端占位三字段与原地替换逻辑（静态契约 + 样式昼夜双模）
+      const appSrc65 = await fs.readFile(path.join(srcDir65, "ui", "App.jsx"), "utf8");
+      const mediaNodeSrc65 = await fs.readFile(path.join(srcDir65, "ui", "MediaNode.jsx"), "utf8");
+      const modelSrc65 = await fs.readFile(path.join(srcDir65, "ui", "canvas-model.js"), "utf8");
+      const css65 = await fs.readFile(path.join(srcDir65, "styles.css"), "utf8");
+      const fieldsSrc65 = await fs.readFile(path.join(srcDir65, "core", "placeholder-fields.js"), "utf8");
+      const metaSrc65 = await fs.readFile(path.join(srcDir65, "core", "media-meta.js"), "utf8");
+      const opsSchemaSrc65 = await fs.readFile(path.join(srcDir65, "core", "ops-schema.js"), "utf8");
+      const storeSrc65 = await fs.readFile(path.join(srcDir65, "core", "canvas-store.js"), "utf8");
+      const serverSrc65 = await fs.readFile(SERVER, "utf8");
+
+      for (const label65 of ["拍什么", "圈哪", "省掉哪句废话"]) {
+        assert.ok(fieldsSrc65.includes(label65), `占位字段规则缺 ${label65}`);
+        assert.ok(mediaNodeSrc65.includes("PLACEHOLDER_FIELD_DEFS") && mediaNodeSrc65.includes("field.label"), "MediaNode 没有遍历渲染占位三字段");
+      }
+      assert.ok(mediaNodeSrc65.includes('data-placeholder="true"'), "MediaNode 缺占位卡标识");
+      assert.ok(mediaNodeSrc65.includes("replacePlaceholder") && mediaNodeSrc65.includes("onDrop={onPlaceholderDrop}"), "MediaNode 缺拖图替换挂载");
+      assert.ok(mediaNodeSrc65.includes("media-placeholder-corner") && mediaNodeSrc65.includes("media-placeholder-fields"), "MediaNode 缺虚线取景框或三字段结构");
+      assert.ok(modelSrc65.includes("placeholder: Boolean(placeholderFields)") && modelSrc65.includes("placeholderFields: placeholderFields || null"), "canvas-model 没把侧车占位字段带进 flow 节点");
+      assert.ok(storeSrc65.includes("entry.placeholder = true") && storeSrc65.includes("entry.mediaWidth") && storeSrc65.includes("entry.mediaHeight"), "canvas-store 侧车校对没保住占位字段或真图宽高");
+      assert.ok(opsSchemaSrc65.includes('"addMedia"') && serverSrc65.includes('case "addMedia"'), "ops-schema 或 server.mjs 缺 addMedia");
+
+      const repStart65 = appSrc65.indexOf("async function replacePlaceholderWithFiles(");
+      const repEnd65 = appSrc65.indexOf("/** 剪贴板文件没有文件名时补一个能判类型的名字", repStart65);
+      assert.ok(repStart65 > 0 && repEnd65 > repStart65, "App.jsx 里定位不到 replacePlaceholderWithFiles");
+      const repBody65 = appSrc65.slice(repStart65, repEnd65);
+      for (const needle65 of [
+        "fitMediaBox(",
+        "bridge.importAsset(",
+        "pushHistory()",
+        "delete nextEntry.placeholder",
+        "delete nextEntry.placeholderFields",
+        "placeholder: false",
+        "reservedWidth: hasNatural ? naturalWidth : width",
+        "reservedHeight: hasNatural ? naturalHeight : height",
+        "item.id === nodeId",
+        "...item",
+        "humanEdited: true",
+      ]) {
+        assert.ok(repBody65.includes(needle65), `原地替换函数缺关键步骤：${needle65}`);
+      }
+      assert.equal(repBody65.includes("newId("), false, "原地替换不得给节点换新 id");
+      assert.equal(repBody65.includes("setEdges("), false, "原地替换不得动任何连线");
+      assert.ok(repBody65.includes("placeholder: false"), "原地替换后没清掉前端占位标记");
+      assert.ok(appSrc65.includes("replacePlaceholder: replacePlaceholderWithFiles"), "api 上下文没有暴露 replacePlaceholder");
+      assert.ok(appSrc65.includes('.react-flow__node-media') && appSrc65.includes("mediaEntry.placeholder === true"), "窗口 drop 没按占位卡命中做原地替换");
+      assert.ok(appSrc65.includes("selectedPlaceholder") && appSrc65.includes("replacePlaceholderWithFiles(selectedPlaceholder.id, named)"), "粘贴没有优先替换选中的占位卡");
+
+      assert.ok(css65.includes(".media-placeholder"), "styles.css 缺占位卡样式");
+      assert.ok(css65.includes("border: 1.5px dashed var(--placeholder-frame)"), "占位卡缺清晰虚线取景框");
+      assert.ok(css65.includes(':root[data-theme="light"] .placeholder-node') && css65.includes(':root[data-theme="dark"] .placeholder-node'), "占位卡缺昼夜双模变量");
+      assert.ok(css65.includes('.media-placeholder-corner[data-corner="tl"]') && css65.includes(".media-placeholder-row dt") && css65.includes(".media-placeholder-row dd"), "占位卡缺取景框四角或三行字段排版");
+      assert.ok(css65.includes('.placeholder-node[data-drop-hover="true"]'), "占位卡缺拖图悬停高亮态");
+
+      const pureWhiteHex65 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb65 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned65 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name65, text65] of [
+        ["media-meta.js", metaSrc65],
+        ["placeholder-fields.js", fieldsSrc65],
+        ["ops-schema.js", opsSchemaSrc65],
+        ["canvas-store.js", storeSrc65],
+        ["canvas-model.js", modelSrc65],
+        ["MediaNode.jsx", mediaNodeSrc65],
+        ["App.jsx", appSrc65],
+        ["styles.css", css65],
+        ["server.mjs", serverSrc65],
+      ]) {
+        assert.equal(pureWhiteHex65.test(text65), false, `${name65} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb65.test(text65), false, `${name65} 出现纯白 rgb 写法`);
+        for (const word65 of banned65) assert.equal(text65.includes(word65), false, `${name65} 命中禁用词`);
+      }
+      // 本断言组自己也不能带禁用词或纯白字面量
+      const selfSrc65 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart65 = selfSrc65.indexOf('console.log("65) T10-2');
+      const selfEnd65 = selfSrc65.indexOf("console.log(`\\n全部", selfStart65);
+      assert.ok(selfStart65 > 0 && selfEnd65 > selfStart65, "smoke.test.mjs 第 65 节定位失败");
+      const self65 = selfSrc65.slice(selfStart65, selfEnd65);
+      for (const word65 of banned65) assert.equal(self65.includes(word65), false, "smoke.test.mjs 第 65 节命中禁用词");
+      assert.equal(/#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/.test(self65), false, "smoke.test.mjs 第 65 节出现纯白字面量");
+
+      ok("T10-2 前端与视觉：占位卡渲染拍什么 / 圈哪 / 省掉哪句废话三行，拖图 / 粘贴原地替换保留 id、位置与连线并按新图比例更新尺寸，Flexoki 昼夜双模虚线取景框清晰且零纯白零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

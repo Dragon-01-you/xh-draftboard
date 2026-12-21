@@ -58,6 +58,7 @@ import {
   zoomTierOf,
 } from "./canvas-model.js";
 import { classifyFolderDropError } from "../core/folder-spatial.js";
+import { fitMediaBox, isImageFileName } from "../core/media-meta.js";
 import { INLINE_EMPTY_NOTICE } from "../core/inline-note.js";
 import { resolveEscLayer } from "../core/interaction-grammar.js";
 import { CanvasCtx } from "./api.js";
@@ -218,6 +219,27 @@ function fileToBase64(file) {
     reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(reader.error || new Error("读文件失败"));
     reader.readAsDataURL(file);
+  });
+}
+
+/** 服务端没读回图片宽高时的浏览器兜底：本地预览 URL 量一次 naturalWidth / naturalHeight。 */
+function measureImageFileDims(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof Image === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      reject(new Error("当前环境无法测量图片宽高"));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("读不出图片真实宽高"));
+    };
+    img.src = url;
   });
 }
 
@@ -3165,6 +3187,122 @@ function clearInhale(stackId) {
     return created;
   }
 
+  /**
+   * T10-2 待补真图占位卡：拖入或粘贴图片到占位卡上 → 安全导入 assets/ →
+   * 保留原节点 id、位置与所有连线，只换 file 并按新图真实宽高比更新节点尺寸；
+   * 占位标记与三字段从侧车清掉，整步进撤销栈。
+   */
+  async function replacePlaceholderWithFiles(nodeId, files) {
+    const list = Array.from(files || []).filter(Boolean);
+    const node = nodesRef.current.find((item) => item.id === nodeId);
+    const entry = nodeId ? (metaRef.current.nodesMeta || {})[nodeId] : null;
+    if (!node || !entry || entry.placeholder !== true) return { ok: false, reason: "not-placeholder" };
+    if (isLockedId(nodeId)) {
+      notify("这张占位卡已锁定：先解锁再换真图");
+      return { ok: false, reason: "locked" };
+    }
+    if (!list.length) return { ok: false, reason: "missing-file" };
+    const images = list.filter((file) => {
+      const name = String((file && file.name) || "");
+      return isImageFileName(name) || /^image\//i.test(String((file && file.type) || ""));
+    });
+    if (!images.length) {
+      notify("占位卡只收图片：请拖入 PNG / JPEG / WebP / GIF / SVG");
+      return { ok: false, reason: "unsupported" };
+    }
+    const canWrite = modeRef.current === "live" || Boolean(bridge && bridge.httpMode);
+    if (!canWrite) {
+      notify("独立预览：换成真图要接上宿主或 npm run standalone 才会落盘");
+      return { ok: false, reason: "readonly" };
+    }
+    const file = images[0];
+    const rawName = String(file.name || "");
+    const mime = String(file.type || "");
+    const guessedExt = (mime.split("/")[1] || "png").split("+")[0].replace(/^jpeg$/i, "jpg");
+    const filename = /\.[A-Za-z0-9]+$/.test(rawName) ? rawName : `占位替换-${Date.now()}.${guessedExt}`;
+    try {
+      const base64 = await fileToBase64(file);
+      const imported = await bridge.importAsset({
+        filename,
+        mimeType: mime,
+        base64,
+        canvasPath: docRef.current.canvasPath,
+      });
+      if (!imported || !imported.filePath) throw new Error("导入没有返回路径");
+      // 导入期间占位卡可能已被删、被换或被锁：落盘前用最新 ref 再核对一次。
+      const latest = nodesRef.current.find((item) => item.id === nodeId);
+      const latestEntry = (metaRef.current.nodesMeta || {})[nodeId] || {};
+      if (!latest) return { ok: false, reason: "missing-node" };
+      if (latestEntry.placeholder !== true) return { ok: false, reason: "not-placeholder" };
+      if (isLockedId(nodeId)) {
+        notify("这张占位卡已锁定：先解锁再换真图");
+        return { ok: false, reason: "locked" };
+      }
+      let naturalWidth = Number(imported.width);
+      let naturalHeight = Number(imported.height);
+      if (!(naturalWidth > 0 && naturalHeight > 0)) {
+        const measured = await measureImageFileDims(file).catch(() => null);
+        if (measured && measured.width > 0 && measured.height > 0) {
+          naturalWidth = measured.width;
+          naturalHeight = measured.height;
+        }
+      }
+      const box = fitMediaBox(naturalWidth, naturalHeight);
+      const hasNatural = !box.fallback;
+      const width = hasNatural ? box.width : (Math.round(Number(latest.width || latest.style?.width)) || 360);
+      const height = hasNatural ? box.height : (Math.round(Number(latest.height || latest.style?.height)) || 300);
+      pushHistory();
+      const nextNodes = nodesRef.current.map((item) => (
+        item.id === nodeId
+          ? {
+              ...item,
+              width,
+              height,
+              style: { ...item.style, width, height },
+              data: {
+                ...item.data,
+                file: imported.filePath,
+                bytes: imported.bytes,
+                placeholder: false,
+                placeholderFields: null,
+                reservedWidth: hasNatural ? naturalWidth : width,
+                reservedHeight: hasNatural ? naturalHeight : height,
+              },
+            }
+          : item
+      ));
+      const nextEntry = { ...latestEntry, humanEdited: true };
+      delete nextEntry.placeholder;
+      delete nextEntry.placeholderFields;
+      if (hasNatural) {
+        nextEntry.mediaWidth = Math.round(naturalWidth * 100) / 100;
+        nextEntry.mediaHeight = Math.round(naturalHeight * 100) / 100;
+      }
+      const nextMeta = {
+        ...metaRef.current,
+        nodesMeta: { ...metaRef.current.nodesMeta, [nodeId]: nextEntry },
+      };
+      nodesRef.current = nextNodes;
+      metaRef.current = nextMeta;
+      setNodes(nextNodes);
+      setMeta(nextMeta);
+      markDirty();
+      notify(`已把占位卡原地换成真图 ${imported.filePath.split("/").pop() || imported.filePath}（位置与连线不变，可撤销）`);
+      if (images.length > 1) {
+        const origin = {
+          x: (Number(latest.position?.x) || 0) + 32,
+          y: (Number(latest.position?.y) || 0) + 32,
+        };
+        importMediaFiles(images.slice(1), origin);
+      }
+      return { ok: true, nodeId, filePath: imported.filePath, width, height };
+    } catch (err) {
+      const reason = err && err.message ? err.message : String(err);
+      notify(`换真图失败，占位卡保持不变：${reason}`);
+      return { ok: false, reason };
+    }
+  }
+
   /** 剪贴板文件没有文件名时补一个能判类型的名字（截图 / 复制的短视频）。 */
   function nameClipboardFile(file, index) {
     const rawName = String((file && file.name) || "");
@@ -4610,14 +4748,27 @@ function clearInhale(stackId) {
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     };
     const onDrop = (event) => {
+      // 占位卡自己吞掉的 drop 不再走全局导入。
+      if (event.defaultPrevented) return;
       const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
       if (!files.length) return;
       event.preventDefault();
       const pos = screenToFlowPoint(event.clientX, event.clientY);
-      // 外部文件直接扔到文件夹上：先导入，再立刻收进这个文件夹。
-      const hitEl = typeof document.elementFromPoint === "function"
-        ? document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".react-flow__node-stack")
+      const pointEl = typeof document.elementFromPoint === "function"
+        ? document.elementFromPoint(event.clientX, event.clientY)
         : null;
+      // T10-2：图片扔到「待补真图」占位卡上 → 原地替换成真图（保留 id、位置与连线）。
+      const mediaEl = pointEl ? pointEl.closest?.(".react-flow__node-media") : null;
+      const mediaId = mediaEl ? String(mediaEl.getAttribute("data-id") || "") : "";
+      if (mediaId) {
+        const mediaEntry = (metaRef.current.nodesMeta || {})[mediaId];
+        if (mediaEntry && mediaEntry.placeholder === true) {
+          replacePlaceholderWithFiles(mediaId, files);
+          return;
+        }
+      }
+      // 外部文件直接扔到文件夹上：先导入，再立刻收进这个文件夹。
+      const hitEl = pointEl ? pointEl.closest?.(".react-flow__node-stack") : null;
       const hitId = hitEl ? String(hitEl.getAttribute("data-id") || "") : "";
       const hitEntry = hitId ? (metaRef.current.nodesMeta || {})[hitId] : null;
       const targetStackId = hitEntry && isStackEntry(metaRef.current, hitId) && hitEntry.collapsed !== false ? hitId : "";
@@ -4644,6 +4795,16 @@ function clearInhale(stackId) {
         event.preventDefault();
         pasteHandledAtRef.current = Date.now();
         const named = media.map((file, index) => nameClipboardFile(file, index));
+        // T10-2：当前选中「待补真图」占位卡时，粘贴图片原地替换它；否则照旧贴在视口中心。
+        const selectedPlaceholder = nodesRef.current.find((item) => {
+          if (!item || !item.selected) return false;
+          const entry = (metaRef.current.nodesMeta || {})[item.id];
+          return Boolean(entry && entry.placeholder === true);
+        });
+        if (selectedPlaceholder) {
+          replacePlaceholderWithFiles(selectedPlaceholder.id, named);
+          return;
+        }
         const center = projectRef.current
           ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
           : { x: 160, y: 160 };
@@ -4916,6 +5077,7 @@ function clearInhale(stackId) {
     readAsset,
     describeAsset,
     openVaultFile,
+    replacePlaceholder: replacePlaceholderWithFiles,
     setPermission,
     focusNodes,
     selectNode,
