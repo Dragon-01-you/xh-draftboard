@@ -59,6 +59,33 @@ export function cardFlagOf(role, frontierStatus) {
 }
 
 /**
+ * 连线三档视觉分级：主干推进（spine）/ 轻弧溯源与拆解（trace）/ 旁注参考（note）。
+ * 只读 edgesMeta 的 route / semantic / strength；扩展样式只留在 .canvas.meta.json。
+ */
+export const EDGE_TIERS = Object.freeze(["spine", "trace", "note"]);
+
+export function edgeTierOf(entry) {
+  const meta = entry && typeof entry === "object" ? entry : {};
+  const semantic = String(meta.semantic || "").trim().toLowerCase();
+  const strength = String(meta.strength || "").trim().toLowerCase();
+  const route = String(meta.route || "").trim().toLowerCase();
+  if (
+    strength === "dashed"
+    || strength === "dotted"
+    || route === "dashed"
+    || semantic === "note"
+    || semantic === "ref"
+    || semantic === "dashed"
+  ) {
+    return "note";
+  }
+  if (route === "curve" || semantic === "trace" || semantic === "drill" || semantic === "curve") {
+    return "trace";
+  }
+  return "spine";
+}
+
+/**
  * 三档语义缩放：近景读全貌，中景只留标题加一句摘要，远景只朗读标题。
  * 0.8 与 0.55 两个边界都归上一档，滚轮停在边界上不来回抖。
  * 卡片、原理蓝图与连线胶囊共用这一套阈值，V15 起把边界显式导出给测试与连线组件。
@@ -579,7 +606,10 @@ export function toFlowEdges(canvas, meta) {
   const edgesMeta = (meta && meta.edgesMeta) || {};
   const mapped = (canvas.edges || []).map((edge) => {
     const entry = edgesMeta[edge.id] || {};
-    const route = entry.route === "curve" ? "curve" : "ortho";
+    const tier = edgeTierOf(entry);
+    const route = entry.route === "curve" || (!entry.route && tier === "trace") ? "curve" : "ortho";
+    // 主干默认带箭头；其它档按官方 toEnd 决定，箭头颜色跟着线档走。
+    const wantsArrow = edge.toEnd === "arrow" || tier === "spine";
     return {
       id: edge.id,
       source: edge.fromNode,
@@ -587,10 +617,11 @@ export function toFlowEdges(canvas, meta) {
       sourceHandle: sourceHandleId(edge.fromSide),
       targetHandle: targetHandleId(edge.toSide),
       type: "pill",
-      markerEnd: edge.toEnd === "arrow" ? "url(#cmv-arrow)" : undefined,
+      markerEnd: wantsArrow ? `url(#cmv-arrow-${tier})` : undefined,
       data: {
         label: String(edge.label || ""),
         route,
+        tier,
         strength: entry.strength || "solid",
         semantic: entry.semantic || null,
         color: edge.color || null,

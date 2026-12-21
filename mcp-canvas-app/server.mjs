@@ -152,6 +152,11 @@ const SEMANTIC_LABELS = Object.freeze({
   contradict: "反例",
   pending: "待定",
   source: "来源",
+  spine: "主线",
+  trace: "溯源",
+  drill: "下钻",
+  note: "旁注",
+  ref: "参考",
 });
 
 /** 每种语义默认的线型，避免出现「实线表示待定」这种自相矛盾的画法。 */
@@ -162,6 +167,11 @@ const SEMANTIC_STRENGTH = Object.freeze({
   contradict: "dotted",
   pending: "dashed",
   source: "dotted",
+  spine: "solid",
+  trace: "solid",
+  drill: "solid",
+  note: "dashed",
+  ref: "dashed",
 });
 
 const IMAGE_MIME = {

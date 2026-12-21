@@ -1,0 +1,84 @@
+{
+  "version": 2,
+  "permissionMode": "confirm",
+  "nodesMeta": {
+    "title-main": {
+      "role": "claim",
+      "display": "frameless-title",
+      "title": "十字双轴：先问清目标，再沿主线往前推",
+      "archiveTier": "open"
+    },
+    "g-trace": {
+      "archiveTier": "open"
+    },
+    "u-goal": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "u-cost": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "s1-topic": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "s2-gate": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "s3-focus": {
+      "role": "problem",
+      "title": "当前站 · 唯一暖橙焦点",
+      "isFocus": true,
+      "archiveTier": "open"
+    },
+    "s4-deduce": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "s5-accept": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "n-budget": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "g-deduce": {
+      "archiveTier": "open"
+    },
+    "d1-guess": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "d2-evidence": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "d3-fix": {
+      "role": "claim",
+      "archiveTier": "open"
+    },
+    "n-honest": {
+      "role": "claim",
+      "archiveTier": "open"
+    }
+  },
+  "edgesMeta": {
+    "e-spine-1-2": { "route": "ortho", "semantic": "spine", "strength": "solid" },
+    "e-spine-2-3": { "route": "ortho", "semantic": "spine", "strength": "solid" },
+    "e-spine-3-4": { "route": "ortho", "semantic": "spine", "strength": "solid" },
+    "e-spine-4-5": { "route": "ortho", "semantic": "spine", "strength": "solid" },
+    "e-trace-goal": { "route": "curve", "semantic": "trace", "strength": "solid" },
+    "e-trace-cost": { "route": "curve", "semantic": "trace", "strength": "solid" },
+    "e-drill-start": { "route": "curve", "semantic": "drill", "strength": "solid" },
+    "e-drill-1-2": { "route": "curve", "semantic": "drill", "strength": "solid" },
+    "e-drill-2-3": { "route": "curve", "semantic": "drill", "strength": "solid" },
+    "e-note-budget": { "route": "ortho", "semantic": "note", "strength": "dashed" },
+    "e-note-honest": { "route": "ortho", "semantic": "ref", "strength": "dashed" }
+  },
+  "proposals": [],
+  "pendingOps": [],
+  "annotations": []
+}

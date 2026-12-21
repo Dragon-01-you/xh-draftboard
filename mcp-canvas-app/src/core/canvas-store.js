@@ -85,8 +85,11 @@ export const ARCHIVE_TIERS = Object.freeze(["open", "half"]);
 /** 分区映射允许的取值：只在画布自己声明时才有意义，绝不默认套用。 */
 export const ZONE_KEYS = Object.freeze(["g0", "z1", "z2", "z3", "z4", "z5", "other"]);
 
-/** 连线语义：因果、推导、支撑、反驳、待定、来源。 */
-export const EDGE_SEMANTICS = Object.freeze(["cause", "derive", "support", "contradict", "pending", "source"]);
+/** 连线语义：因果、推导、支撑、反驳、待定、来源，以及十字双轴的主线、溯源、下钻与旁注参考。 */
+export const EDGE_SEMANTICS = Object.freeze([
+  "cause", "derive", "support", "contradict", "pending", "source",
+  "spine", "trace", "drill", "note", "ref",
+]);
 
 /** 线型强度：实线、虚线、点线。 */
 export const EDGE_STRENGTHS = Object.freeze(["solid", "dashed", "dotted"]);

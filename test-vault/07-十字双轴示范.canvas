@@ -1,0 +1,241 @@
+{
+  "nodes": [
+    {
+      "id": "title-main",
+      "type": "text",
+      "x": 72,
+      "y": 28,
+      "width": 1000,
+      "height": 112,
+      "text": "# 十字双轴：先问清目标，再沿主线往前推\n横着看推进，纵着看溯源与推演。"
+    },
+    {
+      "id": "g-trace",
+      "type": "group",
+      "x": 292,
+      "y": 156,
+      "width": 700,
+      "height": 176,
+      "label": "向上溯源 · 描述先过闸门"
+    },
+    {
+      "id": "u-goal",
+      "type": "text",
+      "x": 316,
+      "y": 200,
+      "width": 324,
+      "height": 112,
+      "text": "描述模糊 → 先追背景与真目标\n谁在什么场景被什么卡住？做成什么样才算数？"
+    },
+    {
+      "id": "u-cost",
+      "type": "text",
+      "x": 660,
+      "y": 200,
+      "width": 308,
+      "height": 112,
+      "text": "描述具体 → 先核使用频率与代价\n多久遇到一次？改错的代价由谁承担？"
+    },
+    {
+      "id": "s1-topic",
+      "type": "text",
+      "x": 72,
+      "y": 360,
+      "width": 224,
+      "height": 112,
+      "text": "定题 · 先写这一句\n这张板替谁回答什么问题？"
+    },
+    {
+      "id": "s2-gate",
+      "type": "text",
+      "x": 344,
+      "y": 360,
+      "width": 224,
+      "height": 112,
+      "text": "向上溯源闸门\n先分清描述是模糊还是具体。"
+    },
+    {
+      "id": "s3-focus",
+      "type": "text",
+      "x": 616,
+      "y": 360,
+      "width": 224,
+      "height": 112,
+      "color": "#BC5215",
+      "text": "当前站 · 唯一暖橙焦点\n先问清目标，再沿主线往前推。"
+    },
+    {
+      "id": "s4-deduce",
+      "type": "text",
+      "x": 888,
+      "y": 360,
+      "width": 224,
+      "height": 112,
+      "text": "向下推演餐垫\n先猜想，再撞墙，最后留纠偏。"
+    },
+    {
+      "id": "s5-accept",
+      "type": "text",
+      "x": 1160,
+      "y": 360,
+      "width": 224,
+      "height": 112,
+      "text": "删图验收\n删掉图，旁边的话会少条信息吗？"
+    },
+    {
+      "id": "n-budget",
+      "type": "text",
+      "x": 1100,
+      "y": 40,
+      "width": 360,
+      "height": 104,
+      "text": "旁注 · 暖橙预算\n暖橙面积压在 5%–10%，全板只给唯一当前站上色。"
+    },
+    {
+      "id": "g-deduce",
+      "type": "group",
+      "x": 760,
+      "y": 568,
+      "width": 780,
+      "height": 252,
+      "label": "向下推演 · 先猜想，再撞墙，最后留纠偏"
+    },
+    {
+      "id": "d1-guess",
+      "type": "text",
+      "x": 786,
+      "y": 616,
+      "width": 232,
+      "height": 172,
+      "text": "① 先自己猜想\n不看资料，先写下我猜的原因与做法。"
+    },
+    {
+      "id": "d2-evidence",
+      "type": "text",
+      "x": 1040,
+      "y": 616,
+      "width": 232,
+      "height": 172,
+      "text": "② 贴真实证据撞墙\n截图、报错原文、实测数字，和猜想对撞。"
+    },
+    {
+      "id": "d3-fix",
+      "type": "text",
+      "x": 1294,
+      "y": 616,
+      "width": 220,
+      "height": 172,
+      "text": "③ 留纠偏动作\n下一步只改一个变量；什么信号出现就换路？"
+    },
+    {
+      "id": "n-honest",
+      "type": "text",
+      "x": 72,
+      "y": 568,
+      "width": 580,
+      "height": 144,
+      "text": "旁注 · 诚实占位与单卡上限\n缺真图就写清缺什么、证明什么、去哪拿；绝不用装饰矢量图冒充界面，单卡正文 ≤ 60 字。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-spine-1-2",
+      "fromNode": "s1-topic",
+      "fromSide": "right",
+      "toNode": "s2-gate",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "过闸门"
+    },
+    {
+      "id": "e-spine-2-3",
+      "fromNode": "s2-gate",
+      "fromSide": "right",
+      "toNode": "s3-focus",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "聚焦当前站"
+    },
+    {
+      "id": "e-spine-3-4",
+      "fromNode": "s3-focus",
+      "fromSide": "right",
+      "toNode": "s4-deduce",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "向下拆"
+    },
+    {
+      "id": "e-spine-4-5",
+      "fromNode": "s4-deduce",
+      "fromSide": "right",
+      "toNode": "s5-accept",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "验收"
+    },
+    {
+      "id": "e-trace-goal",
+      "fromNode": "s2-gate",
+      "fromSide": "top",
+      "toNode": "u-goal",
+      "toSide": "bottom",
+      "toEnd": "arrow",
+      "label": "描述模糊：先追背景与真目标"
+    },
+    {
+      "id": "e-trace-cost",
+      "fromNode": "s2-gate",
+      "fromSide": "top",
+      "toNode": "u-cost",
+      "toSide": "bottom",
+      "toEnd": "arrow",
+      "label": "描述具体：先核频率与代价"
+    },
+    {
+      "id": "e-drill-start",
+      "fromNode": "s4-deduce",
+      "fromSide": "bottom",
+      "toNode": "d1-guess",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "先猜想"
+    },
+    {
+      "id": "e-drill-1-2",
+      "fromNode": "d1-guess",
+      "fromSide": "right",
+      "toNode": "d2-evidence",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "再撞墙"
+    },
+    {
+      "id": "e-drill-2-3",
+      "fromNode": "d2-evidence",
+      "fromSide": "right",
+      "toNode": "d3-fix",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "留纠偏"
+    },
+    {
+      "id": "e-note-budget",
+      "fromNode": "n-budget",
+      "fromSide": "bottom",
+      "toNode": "s5-accept",
+      "toSide": "top",
+      "toEnd": "none",
+      "label": "暖橙预算"
+    },
+    {
+      "id": "e-note-honest",
+      "fromNode": "n-honest",
+      "fromSide": "right",
+      "toNode": "d1-guess",
+      "toSide": "left",
+      "toEnd": "none",
+      "label": "诚实占位"
+    }
+  ]
+}
