@@ -10,6 +10,14 @@ import {
 } from "../core/blueprint.js";
 import { cardCaptionOf, cardTitleOf } from "../core/canvas-store.js";
 import { REPLACE_ACCEPT, formatListText } from "../core/file-formats.js";
+import {
+  toggleBoldInSelection,
+  toggleHeadingInSelection,
+  toggleListInSelection,
+} from "../core/markdown-format.js";
+
+/** T20 PDF 缩放档位：默认适宽（fit），其余按百分比缩放。 */
+const PDF_ZOOM_STEPS = [75, 100, 125, 150];
 
 /** 右侧读写栏能读的代码与日志后缀：双击这类文件卡直接滑出右侧栏。 */
 const TEXT_RE = /\.(md|markdown|txt|sql|json|csv|py|js|mjs|jsx|ts|tsx|html|css|log|ya?ml)$/i;
@@ -231,6 +239,8 @@ export function SheetModal({
   const [pdfUrl, setPdfUrl] = useState("");
   const [pdfState, setPdfState] = useState("idle");
   const [pdfNote, setPdfNote] = useState("");
+  const [pdfZoom, setPdfZoom] = useState("fit");
+  const [sourceSelection, setSourceSelection] = useState({ start: 0, end: 0 });
   const [mediaSrc, setMediaSrc] = useState("");
   const [mediaNote, setMediaNote] = useState("");
   const [mediaLoading, setMediaLoading] = useState(false);
@@ -250,6 +260,7 @@ export function SheetModal({
   const [narrow, setNarrow] = useState(isNarrowNow);
   const [dragging, setDragging] = useState(false);
   const draftRef = useRef(original);
+  const sourceRef = useRef(null);
   const mediaTitleRef = useRef(mediaBaseTitle);
   const mediaCaptionRef = useRef(mediaBaseCaption);
   const mediaBaseRef = useRef({ title: mediaBaseTitle, caption: mediaBaseCaption, locked: metaEntry.locked === true });
@@ -312,6 +323,8 @@ export function SheetModal({
     setPdfUrl("");
     setPdfState("idle");
     setPdfNote("");
+    setPdfZoom("fit");
+    setSourceSelection({ start: 0, end: 0 });
     setHistoryOpen(false);
     closedRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -571,6 +584,32 @@ export function SheetModal({
     }
   }
 
+  /** T20：选中文字轻格式（粗体 / 标题 / 列表），只改 Markdown 草稿，不引第三方编辑器。 */
+  function applyInlineFormat(kind) {
+    if (!canEdit || isBlueprint) return;
+    const el = sourceRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (!(start < end)) return;
+    const current = String(draftRef.current ?? "");
+    const result = kind === "bold"
+      ? toggleBoldInSelection(current, start, end)
+      : kind === "heading"
+        ? toggleHeadingInSelection(current, start, end)
+        : toggleListInSelection(current, start, end);
+    if (result.text === current) return;
+    draftRef.current = result.text;
+    setDraft(result.text);
+    setSourceSelection({ start: result.start, end: result.end });
+    requestAnimationFrame(() => {
+      const node = sourceRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(result.start, result.end);
+    });
+  }
+
   const versions = pairedCard && Array.isArray(pairedCard.versions) ? pairedCard.versions : [];
   const currentVersion = pairedCard ? pairedCard.version : "";
   const kindLabel = isPdf ? "纸面文档"
@@ -585,6 +624,9 @@ export function SheetModal({
           : isCodeDoc ? "code" : "text";
   const isBigFile = isCodeDoc && (filePage.totalChars > EDITABLE_LIMIT || filePage.truncated);
   const paperStyle = narrow || full ? { width: "100%" } : { width: `${widthPct}%` };
+  const showFormatBar = canEdit && !isBlueprint && sourceSelection.start < sourceSelection.end;
+  const pdfZoomKey = pdfZoom === "fit" ? "fit" : String(pdfZoom);
+  const pdfHash = pdfZoom === "fit" ? "view=FitH" : `zoom=${pdfZoom}`;
 
   return createPortal((
     <div className={`sheet-layer is-drawer${dragging ? " is-dragging" : ""}`} data-theme={theme === "dark" ? "dark" : undefined}>
@@ -660,11 +702,11 @@ export function SheetModal({
             <button
               type="button"
               className="text-btn sheet-full-toggle"
-              title={full ? "还原到可调宽的右侧栏（默认 44%）" : "撑满整个画布宽度"}
+              title={full ? "还原到可调宽的右侧栏（默认 44%）" : "全屏阅读：撑满整个画布宽度，纯文本自动限宽居中"}
               aria-pressed={full}
               onClick={() => setFull((value) => !value)}
             >
-              {full ? "还原" : "撑满"}
+              {full ? "还原" : "全屏"}
             </button>
           ) : null}
           <button type="button" className="icon-btn sheet-close" title="合上（Esc）" aria-label="合上右侧栏" onClick={finish}>
@@ -678,7 +720,10 @@ export function SheetModal({
               type="button"
               className="text-btn"
               data-on={mode === "preview" ? "true" : undefined}
-              onClick={() => setMode("preview")}
+              onClick={() => {
+                setMode("preview");
+                setSourceSelection({ start: 0, end: 0 });
+              }}
             >
               预览
             </button>
@@ -699,12 +744,47 @@ export function SheetModal({
         <div className="sheet-body">
           {isPdf ? (
             <div className="sheet-pdf">
+              <div className="sheet-pdf-zoom" role="group" aria-label="PDF 缩放">
+                {PDF_ZOOM_STEPS.map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    className="text-btn"
+                    data-on={pdfZoom === pct ? "true" : undefined}
+                    aria-pressed={pdfZoom === pct}
+                    title={`按 ${pct}% 缩放显示`}
+                    onClick={() => setPdfZoom(pct)}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="text-btn"
+                  data-on={pdfZoom === "fit" ? "true" : undefined}
+                  aria-pressed={pdfZoom === "fit"}
+                  title="适宽：页面宽度贴合右侧栏"
+                  onClick={() => setPdfZoom("fit")}
+                >
+                  适宽
+                </button>
+              </div>
               {pdfState === "ready" && pdfUrl ? (
-                <object className="sheet-pdf-object" data={pdfUrl} type="application/pdf" aria-label={file}>
-                  <p className="sheet-pdf-fallback">
-                    这个环境不内嵌 PDF：点顶栏「用系统默认阅读器打开」。
-                  </p>
-                </object>
+                <div className="sheet-pdf-viewport">
+                  <div className="sheet-pdf-frame" data-zoom={pdfZoomKey}>
+                    <object
+                      key={`${pdfUrl}-${pdfZoom}`}
+                      className="sheet-pdf-object"
+                      data={`${pdfUrl}#${pdfHash}`}
+                      type="application/pdf"
+                      aria-label={file}
+                    >
+                      <p className="sheet-pdf-fallback">
+                        这个环境不内嵌 PDF：点顶栏「用系统默认阅读器打开」。
+                      </p>
+                    </object>
+                  </div>
+                </div>
               ) : (
                 <p className="sheet-pdf-fallback">
                   {pdfState === "loading" ? "正在把这份 PDF 取回内存……" : pdfNote || "这份 PDF 暂时读不进来：点顶栏「用系统默认阅读器打开」。"}
@@ -862,14 +942,64 @@ export function SheetModal({
             </div>
           ) : (
             <div className="sheet-split" data-mode={mode === "preview" ? "preview" : mode}>
-              <textarea
-                className="sheet-source shot-mono"
-                value={draft}
-                spellCheck={false}
-                readOnly={!canEdit}
-                onChange={(event) => setDraft(event.target.value)}
-                aria-label="卡片正文（Markdown）"
-              />
+              <div className="sheet-source-wrap">
+                {showFormatBar ? (
+                  <div
+                    className="sheet-format-bar"
+                    role="toolbar"
+                    aria-label="行内格式"
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    <button
+                      type="button"
+                      className="sheet-format-btn"
+                      data-format="bold"
+                      title="给选中文字加粗（再点一次取消）"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyInlineFormat("bold")}
+                    >
+                      粗体
+                    </button>
+                    <button
+                      type="button"
+                      className="sheet-format-btn"
+                      data-format="heading"
+                      title="给选中行首加 / 去二级标题标记 ##"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyInlineFormat("heading")}
+                    >
+                      标题
+                    </button>
+                    <button
+                      type="button"
+                      className="sheet-format-btn"
+                      data-format="list"
+                      title="给选中每一行行首加 / 去列表标记 -"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyInlineFormat("list")}
+                    >
+                      列表
+                    </button>
+                  </div>
+                ) : null}
+                <textarea
+                  ref={sourceRef}
+                  className="sheet-source shot-mono"
+                  value={draft}
+                  spellCheck={false}
+                  readOnly={!canEdit}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setSourceSelection({ start: event.target.selectionStart, end: event.target.selectionEnd });
+                  }}
+                  onSelect={(event) => {
+                    const el = event.currentTarget;
+                    setSourceSelection({ start: el.selectionStart, end: el.selectionEnd });
+                  }}
+                  onBlur={() => setSourceSelection({ start: 0, end: 0 })}
+                  aria-label="卡片正文（Markdown）"
+                />
+              </div>
               <div className="sheet-preview">
                 <MarkdownView text={draft} />
               </div>
