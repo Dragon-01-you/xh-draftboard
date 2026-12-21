@@ -4,8 +4,8 @@ import { SIDES } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
 import {
   MEDIA_PLACEHOLDER_DIMENSIONS,
-  MEDIA_PLACEHOLDER_LABEL,
   clampMediaDimensions,
+  mediaPlaceholderLabel,
 } from "../core/folder-spatial.js";
 
 const POS = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
@@ -49,6 +49,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
   const isPdf = PDF_RE.test(file);
   const isImage = IMAGE_RE.test(file);
   const isVideo = VIDEO_RE.test(file);
+  const mediaKind = isVideo ? "video" : "image";
+  const placeholderLabel = mediaPlaceholderLabel(mediaKind);
   const isSvg = /\.svg$/i.test(file);
   const isText = !isPdf && !isImage && !isVideo && TEXT_RE.test(file);
   // 既不是图 / 视频，也不是纸面能读的文本：只给文件摘要，绝不让它卡在「正在取图」。
@@ -125,8 +127,8 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
 
   const onMediaError = () => {
     setBroken(true);
-    setDims(clampMediaDimensions(0, 0));
-    setNote(MEDIA_PLACEHOLDER_LABEL);
+    setDims(clampMediaDimensions(0, 0, { kind: mediaKind }));
+    setNote(placeholderLabel);
   };
 
   const frameStyle = {
@@ -275,9 +277,9 @@ export const MediaNode = memo(function MediaNode({ id, data }) {
           />
         ) : null}
         {broken ? (
-          <div className="media-broken" role="img" aria-label={MEDIA_PLACEHOLDER_LABEL}>
+          <div className="media-broken" role="img" aria-label={placeholderLabel}>
             <span className="file-badge">{badge}</span>
-            <span className="media-broken-title">{MEDIA_PLACEHOLDER_LABEL}</span>
+            <span className="media-broken-title">{placeholderLabel}</span>
             <span className="media-broken-file" title={file}>{fileName}</span>
             <span className="media-broken-note">
               占位 {MEDIA_PLACEHOLDER_DIMENSIONS.width}×{MEDIA_PLACEHOLDER_DIMENSIONS.height} · 文件可能损坏或格式不受支持

@@ -1477,6 +1477,8 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     }
     try {
       await saveNow();
+      // 印入 / 掀开写入前先记一步应用前快照：撤销能回到原卡正文与未批准状态，重做再印回来。
+      pushHistory();
       const result = await bridge.applyLayoutOps({
         canvasPath: docRef.current.canvasPath,
         expectedMtimeMs: docRef.current.mtimeMs,

@@ -13406,6 +13406,235 @@ async function main() {
       ok("T07 旧标签页重载节点可见性：toFlowNodes 普通 / 分组 / 媒体 / 收拢文件夹全部带一致的顶层宽高（首帧即 visible）；sanitizeViewport 夹缩放判离谱平移、viewportShowsAnyNode 在真实与极端视口上正确判定并忽略隐藏节点；ReactFlow 显式关闭 onlyRenderVisibleElements，requestFit / restoreViewport 走待办相机 + Promise(false) 重试 + visibilitychange / pageshow / focus / resize 双帧唤醒，非法或落空视口降级全览；fitAll / resetZoom 等主动操作会取消待办；样式与构建产物只剩拖拽幽灵一条瞬态 visibility: hidden；零纯白零禁用词");
     }
 
+    console.log("63) T05 提案撤销与视频占位文案（Issue #37，覆盖 M-07 / M-08）");
+    {
+      const appDir63 = path.join(HERE, "..");
+      const read63 = (rel) => fs.readFile(path.join(appDir63, rel), "utf8");
+      const appSrc63 = await read63("src/ui/App.jsx");
+      const mediaNodeSrc63 = await read63("src/ui/MediaNode.jsx");
+      const spatialSrc63 = await read63("src/core/folder-spatial.js");
+      const distSrc63 = await read63("dist/app.html");
+      const readmeZh63 = await fs.readFile(path.join(appDir63, "..", "README.md"), "utf8");
+      const readmeEn63 = await fs.readFile(path.join(appDir63, "..", "README_EN.md"), "utf8");
+
+      // 63.1 提案印入链路：落盘前压入 pushHistory() 记录应用前快照，撤销 / 重做可往返
+      const resolveStart63 = appSrc63.indexOf("async function resolveProposal(");
+      const resolveEnd63 = appSrc63.indexOf("async function setPermission(", resolveStart63);
+      assert.ok(resolveStart63 > 0 && resolveEnd63 > resolveStart63, "App.jsx 定位 resolveProposal 失败");
+      const resolveBody63 = appSrc63.slice(resolveStart63, resolveEnd63);
+      const pushCalls63 = resolveBody63.match(/pushHistory\(\)/g) || [];
+      assert.equal(pushCalls63.length, 2, "resolveProposal 的预览分支与落盘分支应各压一次 pushHistory()");
+      const saveNowIdx63 = resolveBody63.indexOf("await saveNow()");
+      const livePushIdx63 = resolveBody63.lastIndexOf("pushHistory()");
+      const applyOpsIdx63 = resolveBody63.indexOf("bridge.applyLayoutOps(");
+      assert.ok(saveNowIdx63 > 0 && applyOpsIdx63 > saveNowIdx63, "resolveProposal 落盘分支缺少 saveNow 或 applyLayoutOps");
+      assert.ok(livePushIdx63 > saveNowIdx63 && livePushIdx63 < applyOpsIdx63, "落盘分支必须在 applyLayoutOps 写入提案变更前调用 pushHistory()");
+      assert.ok(resolveBody63.includes('ops: [{ op: "resolveProposal", proposalId, decision }]'), "提案操作参数丢失");
+      assert.ok(resolveBody63.includes("applyLoad(fresh, { keepHistory: true })"), "提案落盘后的重载必须保留撤销栈");
+      assert.ok(
+        appSrc63.includes("function snapshot()")
+        && appSrc63.includes("nodes: clone(nodesRef.current)")
+        && appSrc63.includes("edges: clone(edgesRef.current)")
+        && appSrc63.includes("meta: clone(metaRef.current)"),
+        "撤销快照必须同时覆盖 nodes / edges / meta",
+      );
+      assert.ok(
+        /function undo\(\) \{[\s\S]*?if \(!undoRef\.current\.length\) return;[\s\S]*?redoRef\.current\.push\(snapshot\(\)\);[\s\S]*?restore\(undoRef\.current\.pop\(\)\);/.test(appSrc63),
+        "undo 未把当前态压入重做栈并恢复上一快照",
+      );
+      assert.ok(
+        /function redo\(\) \{[\s\S]*?if \(!redoRef\.current\.length\) return;[\s\S]*?undoRef\.current\.push\(snapshot\(\)\);[\s\S]*?restore\(redoRef\.current\.pop\(\)\);/.test(appSrc63),
+        "redo 未把撤销态压回撤销栈并恢复重做快照",
+      );
+      assert.ok(
+        /if \(!options\.keepHistory\) \{\s*undoRef\.current = \[\];\s*redoRef\.current = \[\];/.test(appSrc63),
+        "applyLoad 只在非保留历史时才清空撤销 / 重做栈",
+      );
+
+      // 真实提案经服务端 accept：按 App 的栈顺序模拟 压入应用前快照 → 撤销恢复原卡与未批准状态 → 重做再印回
+      const t05Rel63 = "T05提案撤销.canvas";
+      const t05Abs63 = path.join(root, "T05提案撤销.canvas");
+      const t05MetaAbs63 = `${t05Abs63}.meta.json`;
+      const t05Before63 = "### 原卡\n\n印入前的正文";
+      const t05After63 = "### 原卡\n\n印入后的正文";
+      const seeded63 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: t05Rel63,
+          ops: [{ op: "addCard", id: "t05-card", role: "claim", text: t05Before63, x: 80, y: 80, width: 320, height: 140 }],
+        },
+      });
+      assert.equal(seeded63.isError, undefined, `T05 临时画布建盘失败：${JSON.stringify(seeded63)}`);
+      const marked63 = await client.callTool({
+        name: "patch_canvas_nodes",
+        arguments: {
+          canvasPath: t05Rel63,
+          actor: "human",
+          appToken: APP_TOKEN,
+          nodesMetaPatch: { "t05-card": { humanEdited: true } },
+        },
+      });
+      assert.equal(marked63.isError, undefined, `T05 标记人类卡失败：${JSON.stringify(marked63)}`);
+      const proposed63 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: t05Rel63,
+          ops: [{ op: "updateCard", nodeId: "t05-card", text: t05After63 }],
+        },
+      });
+      assert.equal(proposed63.isError, undefined, `T05 生成待审提案失败：${JSON.stringify(proposed63)}`);
+      assert.equal(proposed63.structuredContent.diff.proposals.length, 1, "T05 夹具应生成 1 条待审提案");
+
+      const preCanvas63 = JSON.parse(await fs.readFile(t05Abs63, "utf8"));
+      const preMeta63 = JSON.parse(await fs.readFile(t05MetaAbs63, "utf8"));
+      const preProposal63 = preMeta63.proposals[0];
+      assert.equal(preCanvas63.nodes.find((n63) => n63.id === "t05-card").text, t05Before63, "提案待审时原卡正文不应被改");
+      const preSnap63 = JSON.parse(JSON.stringify({
+        nodes: toFlowNodes(preCanvas63, preMeta63),
+        edges: [],
+        meta: preMeta63,
+      }));
+      assert.equal(preSnap63.nodes.find((n63) => n63.id === "t05-card").data.proposal.id, preProposal63.id, "应用前快照应带着未批准提案叠层");
+
+      const accepted63 = await client.callTool({
+        name: "apply_layout_ops",
+        arguments: {
+          canvasPath: t05Rel63,
+          actor: "human",
+          appToken: APP_TOKEN,
+          ops: [{ op: "resolveProposal", proposalId: preProposal63.id, decision: "accept" }],
+        },
+      });
+      assert.equal(accepted63.isError, undefined, `T05 印入提案失败：${JSON.stringify(accepted63)}`);
+      assert.deepEqual(accepted63.structuredContent.diff.acceptedProposals, [preProposal63.id], "印入结果未记账");
+      const postCanvas63 = JSON.parse(await fs.readFile(t05Abs63, "utf8"));
+      const postMeta63 = JSON.parse(await fs.readFile(t05MetaAbs63, "utf8"));
+      const postSnap63 = JSON.parse(JSON.stringify({
+        nodes: toFlowNodes(postCanvas63, postMeta63),
+        edges: [],
+        meta: postMeta63,
+      }));
+      assert.equal(postSnap63.nodes.find((n63) => n63.id === "t05-card").data.text, t05After63, "印入后卡片正文应更新");
+      assert.equal(postSnap63.nodes.find((n63) => n63.id === "t05-card").data.proposal, null, "印入后不该残留提案叠层");
+      assert.equal(postSnap63.meta.proposals.length, 0, "印入后元数据里的待审提案应清空");
+
+      let curSnap63 = JSON.parse(JSON.stringify(preSnap63));
+      const undoStack63 = [];
+      const redoStack63 = [];
+      const snapshot63 = () => JSON.parse(JSON.stringify(curSnap63));
+      const pushHistory63 = () => {
+        undoStack63.push(snapshot63());
+        if (undoStack63.length > 40) undoStack63.shift();
+        redoStack63.length = 0;
+      };
+      const restore63 = (state63) => { curSnap63 = JSON.parse(JSON.stringify(state63)); };
+      const undo63 = () => {
+        if (!undoStack63.length) return;
+        redoStack63.push(snapshot63());
+        restore63(undoStack63.pop());
+      };
+      const redo63 = () => {
+        if (!redoStack63.length) return;
+        undoStack63.push(snapshot63());
+        restore63(redoStack63.pop());
+      };
+      pushHistory63();
+      curSnap63 = JSON.parse(JSON.stringify(postSnap63));
+      assert.equal(undoStack63.length, 1, "印入后撤销栈应保留应用前一步");
+      undo63();
+      const undoneNode63 = curSnap63.nodes.find((n63) => n63.id === "t05-card");
+      assert.equal(undoneNode63.data.text, t05Before63, "撤销后应恢复原卡正文");
+      assert.ok(undoneNode63.data.proposal && undoneNode63.data.proposal.id === preProposal63.id, "撤销后应恢复未批准提案叠层");
+      assert.equal(curSnap63.meta.proposals.length, 1, "撤销后待审提案应回到元数据");
+      assert.equal(curSnap63.meta.proposals[0].targetNodeId, "t05-card");
+      assert.equal(redoStack63.length, 1, "撤销后重做栈应记下印入结果");
+      redo63();
+      const redoneNode63 = curSnap63.nodes.find((n63) => n63.id === "t05-card");
+      assert.equal(redoneNode63.data.text, t05After63, "重做后应再次应用提案结果");
+      assert.equal(redoneNode63.data.proposal, null, "重做后提案叠层应消失");
+      assert.equal(curSnap63.meta.proposals.length, 0, "重做后待审提案应再次清空");
+      assert.equal(undoStack63.length, 1, "重做后应回到一步可撤销状态");
+
+      // 63.2 占位文案分型：图片保持「图片暂时无法显示」，视频改为「视频暂时无法显示」
+      const spatial63 = await import("../src/core/folder-spatial.js");
+      assert.equal(spatial63.MEDIA_PLACEHOLDER_LABEL, "图片暂时无法显示", "图片占位文案回归");
+      assert.equal(spatial63.MEDIA_VIDEO_PLACEHOLDER_LABEL, "视频暂时无法显示", "缺少视频占位文案常量");
+      assert.equal(spatial63.mediaPlaceholderLabel("video"), "视频暂时无法显示");
+      assert.equal(spatial63.mediaPlaceholderLabel("video").includes("图片"), false, "视频占位文案混入了「图片」");
+      assert.equal(spatial63.mediaPlaceholderLabel("image"), "图片暂时无法显示");
+      assert.equal(spatial63.mediaPlaceholderLabel(""), "图片暂时无法显示", "缺省类型应回退图片文案");
+      assert.equal(spatial63.clampMediaDimensions(0, 0).label, "图片暂时无法显示");
+      assert.equal(spatial63.clampMediaDimensions(0, 0, { kind: "image" }).label, "图片暂时无法显示");
+      const videoFallback63 = spatial63.clampMediaDimensions(0, 0, { kind: "video" });
+      assert.equal(videoFallback63.label, "视频暂时无法显示");
+      assert.equal(videoFallback63.fallback, true, "视频破图仍应走占位");
+      assert.equal(videoFallback63.width, 320);
+      assert.equal(videoFallback63.height, 200);
+
+      assert.ok(mediaNodeSrc63.includes('const mediaKind = isVideo ? "video" : "image";'), "MediaNode 未按 isVideo 区分媒体类型");
+      assert.ok(mediaNodeSrc63.includes("const placeholderLabel = mediaPlaceholderLabel(mediaKind);"), "MediaNode 未按类型取占位文案");
+      assert.ok(mediaNodeSrc63.includes("clampMediaDimensions(0, 0, { kind: mediaKind })"), "破图占位尺寸未按类型收口");
+      assert.ok(mediaNodeSrc63.includes("setNote(placeholderLabel)"), "MediaNode 破图提示未用分型文案");
+      assert.ok(
+        mediaNodeSrc63.includes("aria-label={placeholderLabel}")
+        && mediaNodeSrc63.includes('<span className="media-broken-title">{placeholderLabel}</span>'),
+        "MediaNode 破损占位标题 / 无障碍标签未用分型文案",
+      );
+      assert.equal(/MEDIA_PLACEHOLDER_LABEL/.test(mediaNodeSrc63), false, "MediaNode 不应再直接引用图片专用常量");
+      assert.equal(spatialSrc63.includes("视频暂时无法显示"), true, "folder-spatial.js 缺少视频占位文案");
+      const fakeMp463 = /\.(mp4|webm|mov)$/i.test("fake.mp4") ? "video" : "image";
+      assert.equal(spatial63.mediaPlaceholderLabel(fakeMp463), "视频暂时无法显示", "假 .mp4 视频失败占位文案不对");
+      assert.equal(spatial63.mediaPlaceholderLabel(fakeMp463).includes("图片"), false, "假 .mp4 失败文案仍出现「图片」");
+      const realPng63 = /\.(png|jpe?g|webp|gif|svg)$/i.test("photo.png") ? "image" : "video";
+      assert.equal(spatial63.mediaPlaceholderLabel(realPng63), "图片暂时无法显示", "图片失败文案回归");
+      assert.ok(distSrc63.includes("视频暂时无法显示"), "dist/app.html 未打进视频占位文案（请先 npm run build）");
+      assert.ok(distSrc63.includes("图片暂时无法显示"), "dist/app.html 丢失图片占位文案");
+
+      // 63.3 中英文 README 已知限制：刷新页面会清空当前会话的内存撤销栈
+      const zhLimitStart63 = readmeZh63.indexOf("## 已知限制");
+      assert.ok(zhLimitStart63 >= 0, "README.md 缺少已知限制一节");
+      const zhLimitEnd63 = readmeZh63.indexOf("\n## ", zhLimitStart63 + 1);
+      const zhLimit63 = zhLimitEnd63 > 0 ? readmeZh63.slice(zhLimitStart63, zhLimitEnd63) : readmeZh63.slice(zhLimitStart63);
+      assert.ok(zhLimit63.includes("刷新页面会清空当前会话的内存撤销栈"), "README.md 已知限制未写明刷新清空内存撤销栈");
+      const enLimitStart63 = readmeEn63.indexOf("## Known limitations");
+      assert.ok(enLimitStart63 >= 0, "README_EN.md 缺少 Known limitations 一节");
+      const enLimitEnd63 = readmeEn63.indexOf("\n## ", enLimitStart63 + 1);
+      const enLimit63 = enLimitEnd63 > 0 ? readmeEn63.slice(enLimitStart63, enLimitEnd63) : readmeEn63.slice(enLimitStart63);
+      assert.ok(/in-memory undo stack/i.test(enLimit63), "README_EN.md 已知限制未写明内存撤销栈");
+      assert.ok(/refresh(?:ing)? the page clears/i.test(enLimit63), "README_EN.md 已知限制未写明刷新会清空撤销栈");
+
+      // 63.4 静态红线：零纯白、零禁用词
+      const banned63 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhiteHex63 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb63 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name63, src63] of [
+        ["App.jsx", appSrc63],
+        ["MediaNode.jsx", mediaNodeSrc63],
+        ["folder-spatial.js", spatialSrc63],
+        ["README.md", readmeZh63],
+        ["README_EN.md", readmeEn63],
+      ]) {
+        for (const word63 of banned63) assert.equal(src63.includes(word63), false, `${name63} 命中禁用词`);
+      }
+      for (const [name63, src63] of [
+        ["App.jsx", appSrc63],
+        ["MediaNode.jsx", mediaNodeSrc63],
+        ["folder-spatial.js", spatialSrc63],
+      ]) {
+        assert.equal(pureWhiteHex63.test(src63), false, `${name63} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb63.test(src63), false, `${name63} 出现纯白 rgb 写法`);
+      }
+      const selfSrc63 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart63 = selfSrc63.indexOf('console.log("63) T05');
+      const selfEnd63 = selfSrc63.indexOf("console.log(`\\n全部", selfStart63);
+      assert.ok(selfStart63 > 0 && selfEnd63 > selfStart63, "smoke.test.mjs 第 63 节定位失败");
+      const self63 = selfSrc63.slice(selfStart63, selfEnd63);
+      for (const word63 of banned63) assert.equal(self63.includes(word63), false, "smoke.test.mjs 第 63 节命中禁用词");
+      assert.equal(pureWhiteHex63.test(self63), false, "smoke.test.mjs 第 63 节出现纯白字面量");
+
+      ok("T05 提案撤销与视频占位文案：resolveProposal 落盘分支在 applyLayoutOps 前 pushHistory() 且重载保留撤销栈，应用前快照覆盖 nodes / edges / meta，真实提案印入 → 撤销恢复原卡正文与未批准提案 → 重做再次印入往返一致；图片占位「图片暂时无法显示」、视频占位「视频暂时无法显示」按类型分流且假 .mp4 不再出现「图片」；中英文 README 已写明刷新页面会清空当前会话的内存撤销栈");
+    }
+
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {
     await client.close().catch(() => {});
