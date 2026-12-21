@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SpecimenDeck } from "./SpecimenDeck.jsx";
 import { VernierRail } from "./VernierRail.jsx";
+import { themeToggleLabel } from "./labels.js";
+import { ThemeGlyph } from "./ThemeGlyph.jsx";
 import {
   draftCanvasPathOf,
   filterSpecimens,
@@ -75,6 +77,7 @@ export function LibraryPage({
   const folderId = (folder && folder.folderId) || "";
   // 草稿落盘后回读总览：同一只匣用新数据，视图不重置。
   const currentFolder = refreshed && refreshed.folderId === folderId ? refreshed.folder : folder;
+  const themeToggleText = themeToggleLabel(theme, lang);
 
   const flashIt = useCallback((message) => {
     setFlash(String(message || ""));
@@ -412,10 +415,16 @@ export function LibraryPage({
           >
             {copy.lang}
           </button>
-          <button type="button" className="text-btn" data-theme={theme} title="切换昼夜" aria-label="切换昼夜" onClick={onToggleTheme}>
-            <span style={{ color: theme === "light" ? "var(--ink)" : "var(--ink-3)" }}>{copy.day}</span>
-            {" / "}
-            <span style={{ color: theme === "dark" ? "var(--ink)" : "var(--ink-3)" }}>{copy.night}</span>
+          <button
+            type="button"
+            className="text-btn theme-toggle-btn"
+            data-theme={theme}
+            title={themeToggleText}
+            aria-label={themeToggleText}
+            onClick={onToggleTheme}
+          >
+            <ThemeGlyph theme={theme} />
+            <span>{themeToggleText}</span>
           </button>
         </div>
       </header>

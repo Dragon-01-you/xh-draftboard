@@ -26,6 +26,10 @@ export const BOAT_MAX_Y = 759;
 export const DEMO_INITIAL_INDEX = 3; // 第 4 节（从 0 起算的索引 3），初始标题落在 y=92
 export const SECTION_ANCHOR_Y = 92;
 
+/** 昼夜切换图标路径：与 ThemeGlyph.jsx 共用同一组线稿，主界面与导览一眼对得上。 */
+const THEME_GLYPH_MOON = "M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8Z";
+const THEME_GLYPH_SUN = "M10 2.8v2M10 15.2v2M2.8 10h2M15.2 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4";
+
 export function clamp(value, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return min;
@@ -164,73 +168,61 @@ export const SAILBOAT_STROKE_ONLY = Object.freeze([1, 2, 10]);
 export const GUIDE_SECTIONS = Object.freeze([
   {
     id: "g01",
-    title: "01 · 拖入素材",
-    heading: "把素材直接拖上稿桌",
+    title: "01 · 能干什么",
+    heading: "把问题摊上桌，把想法收成一张卡",
     blocks: [
-      { type: "p", text: "打开一张画布，不用先学菜单：图片、短视频、PDF 和长文本都可以直接从桌面拖进来，落在你松手的位置。" },
-      { type: "p", text: "落纸之后，它们会变成一张张文件卡；双击卡面，右侧滑入栏展开原文或预览，卡面只留一句摘要，不把画布撑乱。" },
-      { type: "demo", kind: "drop", title: "拖入演示", hint: "点一枚素材，或者真的把文件拖进下面的纸面" },
-      { type: "ul", items: ["图片：落在原地，双击放大看细节", "短视频：卡面留一帧预览，点开再播", "PDF：按页读，读完随手合上", "长文本：先落成文件卡，再进右侧栏慢慢读"] },
+      { type: "p", text: "第一次打开可以先问：这张稿桌到底能帮我做什么？一句话，它把你在聊天框里想不清楚的事，摊到一张能画、能拖、能收的纸上。" },
+      { type: "ul", items: [
+        "拖素材：图片、短视频、PDF 文件和长文，拖上来就变成文件卡。",
+        "圈重点：画笔、荧光笔和橡皮直接画，墨迹跟着卡片走。",
+        "收与找：一组散卡收成文件夹，Ctrl+F 还能穿透搜到里面的成员。",
+        "写与收：想清楚后写下「我的理解」，收成一张能回看的知识卡片。",
+      ] },
     ],
   },
   {
     id: "g02",
-    title: "02 · 圈注重点",
-    heading: "用画笔、荧光笔与橡皮在纸上想",
+    title: "02 · 真问题",
+    heading: "聊天框里看完一大段，关掉窗口还是不会",
     blocks: [
-      { type: "p", text: "读到关键处，按住画笔在练习纸上直接画；荧光笔压低浓度划过重点，橡皮擦掉圈错的那一笔。" },
-      { type: "p", text: "墨迹跟着卡片走：拖动卡片、缩放画布都不会跑偏；收起文件也不会把圈注弄丢。" },
-      { type: "demo", kind: "pen", title: "圈注演示", hint: "选一支笔，在纸上按住拖动；橡皮点一下擦掉最后一笔" },
+      { type: "p", text: "我们不缺更快的答案，缺的是一个把问题留下来的地方：答案刷过去就忘，收藏夹越存越乱，下次遇到同一件事还得从头再问。" },
+      { type: "p", text: "更麻烦的是，AI（人工智能）很勤快，却分不清哪句是你的判断、哪句是它顺手改的。日子一长，文档里哪些话真是自己想过的，你也认不出来。" },
     ],
   },
   {
     id: "g03",
-    title: "03 · 收成文件夹",
-    heading: "把散落的一组卡收成一只文件夹",
+    title: "03 · 怎么工作",
+    heading: "判断权留给你，原稿留在本地",
     blocks: [
-      { type: "p", text: "同一件事拆出来的几张卡，不必一直摊在桌面上。框选或按住多选，点「收成文件夹」，它们会叠成一只可打开的文件夹。" },
-      { type: "p", text: "收起来只是换了摆放方式：卡里的文字、连线与圈注都保留，随时可以再摊开。" },
-      { type: "demo", kind: "folder", title: "分组演示", hint: "点一下按钮，看三张散卡收进同一只文件夹" },
+      { type: "ol", items: [
+        "问题先摊平：问题卡是整张画布的锚点，素材、分支和连线都围着它长。",
+        "AI 先提案：机器人改你的卡片前先出提案，你点同意才写入，不静默覆盖。",
+        "原稿在本地：每张画布都是普通文件夹里的标准文件，拷走就能带走。",
+      ] },
+      { type: "p", text: "收口时只认一句话：写不出「我的理解」，就还不算懂。用你自己的话复述一遍，卡片才真正留下。" },
+      { type: "p", text: "也先把不做什么说清：不做云端多人协作（要协作可以用 Miro 在线白板），不做代写作业机，也不把你锁进固定的教学模板。" },
     ],
   },
   {
     id: "g04",
-    title: "04 · 拖出成员",
-    heading: "打开文件夹，把成员拖回画布落点",
+    title: "04 · 动手试",
+    heading: "四个小沙盒，亲手走一遍主路径",
     blocks: [
-      { type: "p", text: "打开文件夹，能看到里面每一张成员卡。按住任意一张往画布空白处拖，松手就落在指针所指的位置。" },
-      { type: "p", text: "拖出不是复制：成员回到桌面后，文件夹少一张、画布多一张，账始终对得上。" },
-      { type: "demo", kind: "pull", title: "拖出演示", hint: "按住左边成员拖到右边画布，或直接点一下" },
+      { type: "p", text: "下面四张演示卡随便点、随便画，不会弄脏任何画布。按顺序试完，你就知道这张桌面怎么用了。" },
+      { type: "demo", kind: "drop", title: "动手 1 · 拖素材", hint: "点一枚素材，或者真的把文件拖进纸面" },
+      { type: "demo", kind: "pen", title: "动手 2 · 圈注", hint: "选一支笔在纸上按住拖动；橡皮点一下擦掉最后一笔" },
+      { type: "demo", kind: "folder", title: "动手 3 · 分组", hint: "点一下按钮，看三张散卡收进同一只文件夹" },
+      { type: "demo", kind: "card", title: "动手 4 · 收口", hint: "写下「我的理解」，点收口看知识卡片预览" },
     ],
   },
   {
     id: "g05",
-    title: "05 · 穿透搜索",
-    heading: "Ctrl+F 穿透搜到文件夹里的成员",
+    title: "05 · 下一步",
+    heading: "带走三样东西，下一次从一张卡开始",
     blocks: [
-      { type: "p", text: "按 Ctrl+F（Mac 上是 ⌘+F）打开搜索，输入一个词。哪怕那张卡已经收进文件夹，也会被翻出来，并标明它来自哪只文件夹。" },
-      { type: "p", text: "点一下结果，文件夹自动展开并高亮那一张，不用先开文件夹再逐张翻。" },
-      { type: "demo", kind: "search", title: "搜索演示", hint: "输入关键词，或点右边的小胶囊试搜" },
-    ],
-  },
-  {
-    id: "g06",
-    title: "06 · 右侧读写栏",
-    heading: "长文件交给右侧滑入栏慢慢读写",
-    blocks: [
-      { type: "p", text: "长文、PDF、代码和大图不摊在卡面上。双击文件卡，右侧滑入栏从纸边展开，原文、分段翻页与编辑都在里面完成。" },
-      { type: "p", text: "左半边画布照常平移缩放，不被黑幕盖住；合上右侧栏，卡面只留下你写的那句摘要。" },
-      { type: "demo", kind: "sheet", title: "右侧栏演示", hint: "点按钮滑入，读完再合上" },
-    ],
-  },
-  {
-    id: "g07",
-    title: "07 · 我的理解",
-    heading: "收口时写下「我的理解」，沉淀成知识卡片",
-    blocks: [
-      { type: "p", text: "一张画布想清楚了，按右上角「收口」。别急着复制原话：在「我的理解」里用自己的话写一句，这句话才是知识卡片真正留下的部分。" },
-      { type: "p", text: "封存后的卡片进入标本库，成为下次可以回头检验的旧判断。" },
-      { type: "demo", kind: "card", title: "收口演示", hint: "填完三格，再写下「我的理解」，点收口看卡片预览" },
+      { type: "p", text: "走完这张导览，你会带走三样东西：一眼看得见的卡点位置、亲手验证过的真结论，以及拷走文件夹就能带走的知识卡片。" },
+      { type: "p", text: "下一步不用做大计划：关掉导览，新开一张画布，把今天真正卡住你的那件事写成问题卡，先走一遍「拖素材 → 写一句我的理解 → 收口」。" },
+      { type: "p", text: "真正的改变很小：把「问 AI 要答案」换成「先把问题摊平再动手」，每次只带走一句能复述、能检验的话。" },
     ],
   },
 ]);
@@ -606,10 +598,10 @@ export class SailingTocEngine {
     controls.appendChild(modeWrap);
     const themeBtn = document.createElement("button");
     themeBtn.type = "button";
-    themeBtn.className = "stc-icon-btn";
+    themeBtn.className = "stc-icon-btn stc-theme-btn";
     themeBtn.dataset.action = "toggle-theme";
-    themeBtn.setAttribute("aria-label", "切换昼夜");
-    themeBtn.title = "切换昼夜";
+    themeBtn.setAttribute("aria-label", "切换夜间");
+    themeBtn.title = "切换夜间";
     controls.appendChild(themeBtn);
     this.themeBtn = themeBtn;
     const closeBtn = document.createElement("button");
@@ -1447,7 +1439,7 @@ export class SailingTocEngine {
     if (action === "close") {
       this._emitClose();
     } else if (action === "toggle-theme") {
-      this._toggleTheme();
+      this._toggleTheme(actionEl);
     } else if (action === "drop-sample" && demo) {
       this._addDropCard(demo, actionEl.dataset.kind || "text");
     } else if (action === "pen-tool" && demo) {
@@ -1896,29 +1888,76 @@ export class SailingTocEngine {
   _syncThemeLabel(theme) {
     if (!this.themeBtn) return;
     const current = theme === "dark" || theme === "light" ? theme : readTheme();
+    const label = current === "dark" ? "切换白昼" : "切换夜间";
     this.themeBtn.dataset.theme = current;
-    this.themeBtn.setAttribute("aria-pressed", current === "dark" ? "true" : "false");
-    this.themeBtn.setAttribute("aria-label", "切换昼夜");
-    this.themeBtn.title = "切换昼夜";
+    this.themeBtn.setAttribute("aria-label", label);
+    this.themeBtn.title = label;
     this.themeBtn.textContent = "";
-    const day = document.createElement("span");
-    day.className = "stc-theme-opt";
-    day.dataset.on = current === "light" ? "true" : "false";
-    day.textContent = "日";
-    const sep = document.createTextNode(" / ");
-    const night = document.createElement("span");
-    night.className = "stc-theme-opt";
-    night.dataset.on = current === "dark" ? "true" : "false";
-    night.textContent = "夜";
-    this.themeBtn.appendChild(day);
-    this.themeBtn.appendChild(sep);
-    this.themeBtn.appendChild(night);
+    const glyph = svgEl("svg", {
+      class: "stc-theme-glyph",
+      viewBox: "0 0 20 20",
+      width: "14",
+      height: "14",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.5",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+      focusable: "false",
+    });
+    if (current === "dark") {
+      glyph.appendChild(svgEl("circle", { cx: "10", cy: "10", r: "3.4" }));
+      glyph.appendChild(svgEl("path", { d: THEME_GLYPH_SUN }));
+    } else {
+      glyph.appendChild(svgEl("path", { d: THEME_GLYPH_MOON }));
+    }
+    const text = document.createElement("span");
+    text.className = "stc-theme-label";
+    text.dataset.target = current === "dark" ? "day" : "night";
+    text.textContent = label;
+    this.themeBtn.appendChild(glyph);
+    this.themeBtn.appendChild(text);
   }
 
-  _toggleTheme() {
+  _toggleTheme(originEl) {
     if (typeof document === "undefined" || !document.documentElement) return;
-    const next = toggleTheme({ source: "guide" });
-    this._syncThemeLabel(next);
+    const root = document.documentElement;
+    const systemReduced = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+    if (this.reducedMotion || systemReduced || typeof document.startViewTransition !== "function") {
+      const applied = toggleTheme({ source: "guide" });
+      this._syncThemeLabel(applied);
+      return;
+    }
+    let x = typeof window !== "undefined" ? window.innerWidth - 48 : 0;
+    let y = 28;
+    const target = originEl && typeof originEl.getBoundingClientRect === "function" ? originEl : this.themeBtn;
+    if (target && typeof target.getBoundingClientRect === "function") {
+      const rect = target.getBoundingClientRect();
+      if (rect.width || rect.height) {
+        x = rect.left + rect.width / 2;
+        y = rect.top + rect.height / 2;
+      }
+    }
+    const maxR = typeof window !== "undefined"
+      ? Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))
+      : 0;
+    root.style.setProperty("--vt-x", `${x}px`);
+    root.style.setProperty("--vt-y", `${y}px`);
+    root.style.setProperty("--vt-r", `${Math.ceil(maxR)}px`);
+    const transition = document.startViewTransition(() => {
+      const applied = toggleTheme({ source: "guide" });
+      this._syncThemeLabel(applied);
+    });
+    if (transition && transition.finished && typeof transition.finished.finally === "function") {
+      transition.finished.catch(() => {}).finally(() => {
+        root.style.removeProperty("--vt-x");
+        root.style.removeProperty("--vt-y");
+        root.style.removeProperty("--vt-r");
+      });
+    }
   }
 
   /* -------------------- 销毁：全部停掉并清干净 -------------------- */

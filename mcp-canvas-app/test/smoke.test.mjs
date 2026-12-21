@@ -5663,7 +5663,7 @@ async function main() {
       assert.equal(engine42.jumpDuration(100000), 1.45);
       assert.ok(Math.abs(engine42.jumpDuration(2100) - 1.15) < 1e-9, "跳转时长公式不对");
       assert.equal(engine42.DEMO_SECTIONS.length, 16, "演示模式不是 16 节");
-      assert.equal(engine42.GUIDE_SECTIONS.length, 7, "导览模式章节数不对");
+      assert.equal(engine42.GUIDE_SECTIONS.length, 5, "导览模式章节数不对（应为五幕）");
       assert.equal(engine42.DEMO_INITIAL_INDEX, 3, "演示模式初始章节不是第 4 节");
       assert.equal(engine42.SECTION_ANCHOR_Y, 92, "初始章节锚点不是 y=92");
       ok("SailingToc 4 文件：零第三方导入、11 条帆船路径与绕船虚线公式齐全；弹簧收敛、同章节双向转向、水波相位、c 边界、减动效零倾角与缓动时长实测全过");
@@ -11980,11 +11980,11 @@ async function main() {
       }
       for (const piece of [
         'aria-label="返回玄关"', 'aria-label="文件与目录"', 'aria-label="打开外观面板"',
-        'aria-label="导出与备份"', 'aria-label="写入权限两档"', 'aria-label="切换昼夜"',
+        'aria-label="导出与备份"', 'aria-label="写入权限两档"', 'aria-label={themeToggleText}',
         'aria-label="搜索画布"', 'aria-label="更多菜单"', 'aria-label="新建"',
         'aria-label="适应全览"', 'aria-label="撤销"', 'aria-label="重做"',
         'aria-label="缩小"', 'aria-label="放大"', 'className="problem-tag"',
-        "问题卡", "导出与备份", "外观", "键鼠帮助", "昼夜切换", "收口", "待审提案", "PERMISSION_LABEL[mode]",
+        "问题卡", "导出与备份", "外观", "键鼠帮助", "themeToggleLabel", "收口", "待审提案", "PERMISSION_LABEL[mode]",
         "onOpenAppearance", "onOpenExport",
       ]) {
         assert.ok(chromeSrc56.includes(piece), `Chrome.jsx 缺既有入口或文案：${piece}`);
@@ -13083,7 +13083,7 @@ async function main() {
       ]) {
         assert.ok(themeJs61.includes(token61), `theme.js 缺少单一状态源要素：${token61}`);
       }
-      assert.ok(cssSrc61.includes('.stc-theme-opt[data-on="true"]'), "styles.css 缺导览昼夜按钮激活态样式");
+      assert.ok(cssSrc61.includes(".stc-theme-label") && cssSrc61.includes(".stc-theme-glyph"), "styles.css 缺导览昼夜按钮图标与文字样式");
       assert.ok(distSrc61.includes("xh-theme-change"), "dist/app.html 未打进统一主题事件名");
 
       // 61.2 所有入口接入同一套状态源，无私存脱节状态
@@ -13100,11 +13100,11 @@ async function main() {
       assert.equal(engineSrc61.includes('localStorage.setItem("cmv-theme"'), false, "导览引擎仍私自写 localStorage");
       assert.equal(engineSrc61.includes("applyThemeConfig"), false, "导览引擎跳过 theme.js 自行套用主题变量");
       assert.ok(engineSrc61.includes("this.themeBtn.dataset.theme = current"), "导览昼夜按钮未反映真实 theme");
-      assert.ok(engineSrc61.includes('day.textContent = "日"') && engineSrc61.includes('night.textContent = "夜"'), "导览昼夜按钮文案未与全站统一为日 / 夜");
+      assert.ok(engineSrc61.includes('const label = current === "dark" ? "切换白昼" : "切换夜间";') && engineSrc61.includes("text.textContent = label"), "导览昼夜按钮文案未按当前主题切换为「切换夜间 / 切换白昼」");
 
       for (const [name61, src61] of [["HomePage.jsx", homeSrc61], ["LibraryPage.jsx", librarySrc61]]) {
         assert.ok(src61.includes("onToggleTheme") && src61.includes("onClick={onToggleTheme}"), `${name61} 未接入统一主题切换回调`);
-        assert.ok(src61.includes("data-theme={theme}") && src61.includes('theme === "light"') && src61.includes('theme === "dark"'), `${name61} 昼夜按钮未反映真实 theme`);
+        assert.ok(src61.includes("data-theme={theme}") && src61.includes("themeToggleLabel(theme, lang)"), `${name61} 昼夜按钮未反映真实 theme`);
         assert.equal(/useState\([^)]*[Tt]heme/.test(src61), false, `${name61} 私存了主题 state`);
       }
       assert.ok(chromeSrc61.includes("onToggleTheme()") && chromeSrc61.includes("data-theme={theme}"), "Chrome.jsx 昼夜菜单未接入统一回调与状态");
@@ -14647,6 +14647,173 @@ async function main() {
       assert.equal(pureWhiteHex66.test(self66), false, "smoke.test.mjs 第 66 节出现纯白字面量");
       assert.equal(pureWhiteRgb66.test(self66), false, "smoke.test.mjs 第 66 节出现纯白 rgb 写法");
       ok("T10-3 源码与断言自身零纯白字面量、零禁用词");
+    }
+
+    console.log("67) T14 导览五幕文案、动效令牌统一与昼夜切换命名（Issue #46，覆盖 U-016 / U-017 / U-018 / U-020）");
+    {
+      const appDir67 = path.join(HERE, "..");
+      const srcDir67 = path.join(appDir67, "src");
+      const engineSrc67 = await fs.readFile(path.join(srcDir67, "ui", "guide", "SailingTocEngine.js"), "utf8");
+      const css67 = await fs.readFile(path.join(srcDir67, "styles.css"), "utf8");
+      const labelsSrc67 = await fs.readFile(path.join(srcDir67, "ui", "labels.js"), "utf8");
+      const glyphSrc67 = await fs.readFile(path.join(srcDir67, "ui", "ThemeGlyph.jsx"), "utf8");
+      const homeSrc67 = await fs.readFile(path.join(srcDir67, "ui", "HomePage.jsx"), "utf8");
+      const librarySrc67 = await fs.readFile(path.join(srcDir67, "ui", "LibraryPage.jsx"), "utf8");
+      const chromeSrc67 = await fs.readFile(path.join(srcDir67, "ui", "Chrome.jsx"), "utf8");
+      const appSrc67 = await fs.readFile(path.join(srcDir67, "ui", "App.jsx"), "utf8");
+      const engine67 = await import(new URL("../src/ui/guide/SailingTocEngine.js", import.meta.url).href);
+      const labels67 = await import(new URL("../src/ui/labels.js", import.meta.url).href);
+      const guide67 = engine67.GUIDE_SECTIONS;
+
+      // 67.1 五幕文案：能干什么 → 真问题 → 怎么工作 → 动手试 → 下一步；去空话、去重复、短句不砌字墙。
+      assert.equal(guide67.length, 5, "T14 导览应为五幕结构");
+      assert.deepEqual(guide67.map((section67) => section67.id), ["g01", "g02", "g03", "g04", "g05"], "T14 导览五幕 id 不对");
+      const actSpecs67 = [
+        { title: "01 · 能干什么", keys: ["拖素材", "圈重点", "收与找", "写与收"] },
+        { title: "02 · 真问题", keys: ["聊天框", "收藏夹", "AI（人工智能）"] },
+        { title: "03 · 怎么工作", keys: ["提案", "同意", "本地", "不做"] },
+        { title: "04 · 动手试", keys: ["沙盒", "演示"] },
+        { title: "05 · 下一步", keys: ["带走", "问题卡", "我的理解"] },
+      ];
+      const sectionTexts67 = guide67.map((section67, index67) => {
+        const spec67 = actSpecs67[index67];
+        assert.ok(section67 && section67.title === spec67.title, `T14 第 ${index67 + 1} 幕标题不对：${section67 && section67.title}`);
+        assert.ok(section67.heading && section67.heading.length <= 30, `T14 第 ${index67 + 1} 幕标题缺失或过长`);
+        const blocks67 = Array.isArray(section67.blocks) ? section67.blocks : [];
+        assert.ok(blocks67.length >= 2, `T14 第 ${index67 + 1} 幕内容过少`);
+        const plain67 = blocks67.map((block67) => block67.text || (block67.items || []).join("\n") || `${block67.title || ""}\n${block67.hint || ""}`).join("\n");
+        const combined67 = `${section67.heading}\n${plain67}`;
+        for (const key67 of spec67.keys) {
+          assert.ok(combined67.includes(key67), `T14 第 ${index67 + 1} 幕缺要点：${key67}`);
+        }
+        assert.ok(combined67.replace(/\s+/g, "").length <= 320, `T14 第 ${index67 + 1} 幕字数超过 320，堆成了字墙`);
+        return `${section67.title}\n${combined67}`;
+      });
+      const demoBlocks67 = guide67.flatMap((section67) => section67.blocks.filter((block67) => block67.type === "demo"));
+      assert.equal(demoBlocks67.length, 4, "T14 动手沙盒应精简为 4 个核心演示");
+      assert.deepEqual(demoBlocks67.map((demo67) => demo67.kind), ["drop", "pen", "folder", "card"], "T14 演示顺序应为 拖素材 → 圈注 → 分组 → 收口");
+      for (const demo67 of demoBlocks67) {
+        assert.ok(demo67.title && demo67.title.length <= 14 && demo67.hint && demo67.hint.length <= 34, `T14 演示卡标题或提示过长：${demo67.title}`);
+      }
+      const guideText67 = sectionTexts67.join("\n");
+      const fluffWords67 = [
+        "高效", "一站式", "全方位", "全面提升", "极致", "无缝", "颠覆", "革命性",
+        "沉浸式", "轻松搞定", "硬核", "干货", "神器", "万能", "完美", "全新升级",
+      ];
+      for (const fluff67 of fluffWords67) {
+        assert.equal(guideText67.includes(fluff67), false, `T14 导览文案出现空泛词：${fluff67}`);
+      }
+      const oldTitles67 = ["01 · 拖入素材", "02 · 圈注重点", "03 · 收成文件夹", "04 · 拖出成员", "05 · 穿透搜索", "06 · 右侧读写栏", "07 · 我的理解"];
+      for (const oldTitle67 of oldTitles67) {
+        assert.equal(guide67.some((section67) => section67.title === oldTitle67), false, `T14 仍残留旧七节导览标题：${oldTitle67}`);
+      }
+      const sentences67 = guideText67
+        .split(/[\n。！？]+/)
+        .map((line67) => line67.replace(/^[0-9]+\s*·\s*/, "").trim())
+        .filter((line67) => line67.length >= 8);
+      assert.equal(new Set(sentences67).size, sentences67.length, "T14 导览文案出现重复句子");
+      ok("T14 导览五幕文案：一眼看清 能干什么 → 真问题 → 怎么工作 → 动手试 → 下一步，四个核心演示按 拖素材 → 圈注 → 分组 → 收口 收敛，单幕短于 320 字、无空泛词与重复句");
+
+      // 67.2 动效令牌统一：导览段所有 transition / animation 只引用 V10 令牌，减动效即时降级，悬停包进 hover 媒体查询。
+      const guideCssStart67 = css67.indexOf("Ticket 05 · 帆船滚动目录");
+      const guideCssEnd67 = css67.indexOf("V10 动效与交互反馈基线", guideCssStart67);
+      assert.ok(guideCssStart67 > 0 && guideCssEnd67 > guideCssStart67, "T14 styles.css 导览段定位失败");
+      const guideCss67 = css67.slice(guideCssStart67, guideCssEnd67);
+      const motionDecls67 = [...guideCss67.matchAll(/(?:transition|animation)\s*:\s*([^;{}]+);/g)]
+        .map((match67) => match67[1].trim())
+        .filter((value67) => value67 !== "none" && !value67.startsWith("none "));
+      assert.ok(motionDecls67.length >= 8, `T14 导览动效声明数量异常：${motionDecls67.length}`);
+      for (const decl67 of motionDecls67) {
+        assert.ok(decl67.includes("var(--dur-") && decl67.includes("var(--ease-"), `T14 导览动效未引用 V10 时长与缓动令牌：${decl67}`);
+        assert.equal(/\b\d+(?:\.\d+)?m?s\b/.test(decl67), false, `T14 导览动效出现写死的时长：${decl67}`);
+      }
+      const rootCss67 = css67.slice(0, css67.indexOf("* { box-sizing"));
+      const durTokens67 = new Set([...rootCss67.matchAll(/--dur-([a-z-]+)\s*:/g)].map((match67) => match67[1]));
+      const easeTokens67 = new Set([...rootCss67.matchAll(/--ease-([a-z-]+)\s*:/g)].map((match67) => match67[1]));
+      for (const token67 of guideCss67.matchAll(/var\(--dur-([a-z-]+)\)/g)) {
+        assert.ok(durTokens67.has(token67[1]), `T14 导览引用了未定义的时长令牌：${token67[1]}`);
+      }
+      for (const token67 of guideCss67.matchAll(/var\(--ease-([a-z-]+)\)/g)) {
+        assert.ok(easeTokens67.has(token67[1]), `T14 导览引用了未定义的缓动令牌：${token67[1]}`);
+      }
+      assert.ok(/\.guide-overlay\s*\{[^}]*animation:\s*guide-overlay-in var\(--dur-space\) var\(--ease-viscous\)/.test(css67), "T14 导览浮层入场未引用 V10 空间与缓动令牌");
+      assert.ok(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.guide-overlay\s*\{\s*animation:\s*none;/.test(css67), "T14 导览浮层入场未在 prefers-reduced-motion 下即时降级");
+      assert.ok(guideCss67.includes('@media (prefers-reduced-motion: reduce)'), "T14 导览段缺 prefers-reduced-motion 降级");
+      for (const reducedTarget67 of [".stc-theme-btn", ".stc-icon-btn", ".stc-mode-btn", ".stc-demo-btn", ".stc-chip", ".stc-pull-member"]) {
+        assert.ok(guideCss67.includes(`.sailing-toc[data-reduced-motion="true"] ${reducedTarget67}`), `T14 导览减动效属性未覆盖 ${reducedTarget67}`);
+      }
+      const hoverTotal67 = (guideCss67.match(/:hover/g) || []).length;
+      let hoverInMedia67 = 0;
+      for (const hoverBlock67 of guideCss67.matchAll(/@media\s*\(hover:\s*hover\)[^{]*\{([\s\S]*?)\n\}/g)) {
+        hoverInMedia67 += (hoverBlock67[1].match(/:hover/g) || []).length;
+      }
+      assert.ok(hoverTotal67 > 0 && hoverTotal67 === hoverInMedia67, `T14 导览悬停样式未全部包进 @media (hover: hover)：${hoverInMedia67}/${hoverTotal67}`);
+      assert.ok(guideCss67.includes(".stc-theme-btn") && guideCss67.includes(".stc-theme-glyph") && guideCss67.includes(".stc-theme-label"), "T14 导览昼夜按钮缺图标与文字样式");
+      assert.ok(engineSrc67.includes("document.startViewTransition") && engineSrc67.includes("--vt-x") && engineSrc67.includes("--vt-y") && engineSrc67.includes("--vt-r"), "T14 导览主题切换未复用主界面 View Transition 转场");
+      assert.ok(engineSrc67.includes("prefers-reduced-motion: reduce") && engineSrc67.includes("this.reducedMotion"), "T14 导览主题切换未接减少动态效果即时降级");
+      assert.ok(/::view-transition-new\(root\)\s*\{[^}]*animation:\s*vt-theme-reveal var\(--dur-ink\) var\(--ease-viscous\)/.test(css67), "T14 主题转场未引用 V10 墨晕令牌");
+      ok("T14 导览动效令牌统一：transition / animation 全部走 V10 var(--dur-*) 与 var(--ease-*)，入场与主题转场复用空间 / 墨晕令牌，prefers-reduced-motion 与减动效属性即时降级，悬停样式全部收进 @media (hover: hover)");
+
+      // 67.3 昼夜切换命名与图标一致：日间显示「切换夜间」、夜间显示「切换白昼」，文案 / 提示 / aria-label 同源，图标同路径。
+      assert.equal(labels67.themeToggleLabel("light"), "切换夜间", "T14 日间按钮文案不是「切换夜间」");
+      assert.equal(labels67.themeToggleLabel("dark"), "切换白昼", "T14 夜间按钮文案不是「切换白昼」");
+      assert.equal(labels67.themeToggleLabel("light", "zh"), "切换夜间", "T14 中文日间文案不对");
+      assert.equal(labels67.themeToggleLabel("dark", "zh"), "切换白昼", "T14 中文夜间文案不对");
+      assert.equal(labels67.themeToggleLabel("light", "en"), "Switch to night", "T14 英文日间文案不对");
+      assert.equal(labels67.themeToggleLabel("dark", "en"), "Switch to day", "T14 英文夜间文案不对");
+      assert.ok(labelsSrc67.includes('light: "切换夜间"') && labelsSrc67.includes('dark: "切换白昼"'), "T14 labels.js 缺昼夜统一文案");
+      for (const [name67, src67] of [["HomePage.jsx", homeSrc67], ["LibraryPage.jsx", librarySrc67]]) {
+        assert.ok(src67.includes('import { themeToggleLabel } from "./labels.js";'), `T14 ${name67} 未从 labels.js 取统一昼夜文案`);
+        assert.ok(src67.includes("const themeToggleText = themeToggleLabel(theme, lang);"), `T14 ${name67} 未按当前主题派生切换文案`);
+        assert.ok(src67.includes("title={themeToggleText}") && src67.includes("aria-label={themeToggleText}") && src67.includes("<span>{themeToggleText}</span>"), `T14 ${name67} 文案、提示或 aria-label 未统一`);
+        assert.ok(src67.includes("<ThemeGlyph theme={theme} />"), `T14 ${name67} 昼夜按钮缺统一图标`);
+        assert.equal(src67.includes("copy.day") || src67.includes("copy.night"), false, `T14 ${name67} 仍残留旧日 / 夜写法`);
+        assert.equal(src67.includes("切换昼夜"), false, `T14 ${name67} 仍残留「切换昼夜」旧文案`);
+      }
+      assert.ok(chromeSrc67.includes('import { PERMISSION_LABEL, themeToggleLabel } from "./labels.js";') && chromeSrc67.includes("themeToggleLabel(theme, lang)"), "T14 Chrome.jsx 未接统一昼夜文案");
+      assert.ok(chromeSrc67.includes("title={themeToggleText}") && chromeSrc67.includes("aria-label={themeToggleText}") && chromeSrc67.includes("<span>{themeToggleText}</span>"), "T14 Chrome.jsx 昼夜菜单文案、提示或 aria-label 未统一");
+      assert.ok(chromeSrc67.includes("<ThemeGlyph theme={theme} />") && chromeSrc67.includes("shell-menu-theme-label"), "T14 Chrome.jsx 昼夜菜单缺统一图标排布");
+      assert.equal(chromeSrc67.includes("切换昼夜") || chromeSrc67.includes("昼夜切换"), false, "T14 Chrome.jsx 仍残留旧昼夜切换文案");
+      const topRightBlock67 = appSrc67.slice(appSrc67.indexOf("<TopRight"), appSrc67.indexOf("/>", appSrc67.indexOf("<TopRight")));
+      assert.ok(topRightBlock67.includes("lang={lang}") && topRightBlock67.includes("theme={theme}"), "T14 App.jsx 未把 lang 与 theme 传给 Chrome 顶栏");
+      assert.ok(engineSrc67.includes('themeBtn.className = "stc-icon-btn stc-theme-btn"'), "T14 导览昼夜按钮缺主题按钮类");
+      assert.ok(engineSrc67.includes('const label = current === "dark" ? "切换白昼" : "切换夜间";'), "T14 导览昼夜按钮未按主题给出动作文案");
+      assert.ok(engineSrc67.includes('this.themeBtn.setAttribute("aria-label", label)') && engineSrc67.includes("this.themeBtn.title = label") && engineSrc67.includes("text.textContent = label"), "T14 导览昼夜按钮文案、提示或 aria-label 未同源");
+      assert.equal(engineSrc67.includes("切换昼夜") || engineSrc67.includes("stc-theme-opt"), false, "T14 导览引擎仍残留旧昼夜切换写法");
+      const moonPath67 = "M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8Z";
+      const sunRays67 = "M10 2.8v2M10 15.2v2M2.8 10h2M15.2 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4";
+      assert.ok(engineSrc67.includes(moonPath67) && glyphSrc67.includes(moonPath67), "T14 昼夜切换月牙图标路径主界面与导览不一致");
+      assert.ok(engineSrc67.includes(sunRays67) && glyphSrc67.includes(sunRays67), "T14 昼夜切换太阳图标路径主界面与导览不一致");
+      assert.ok(engineSrc67.includes("stc-theme-glyph") && glyphSrc67.includes('className="theme-glyph"') && css67.includes(".theme-toggle-btn") && css67.includes(".shell-menu-theme-label"), "T14 昼夜切换图标样式或菜单排布缺失");
+      ok("T14 昼夜切换命名与图标统一：日间显示「切换夜间」、夜间显示「切换白昼」，可见文案 / title / aria-label 同源，主界面与导览共用月牙与太阳线稿路径，旧「切换昼夜」「日 / 夜」写法已清除");
+
+      // 67.4 零纯白 / 零禁用词（含断言自身）。
+      const pureWhiteHex67 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb67 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned67 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name67, text67] of [
+        ["SailingTocEngine.js", engineSrc67],
+        ["styles.css", css67],
+        ["labels.js", labelsSrc67],
+        ["ThemeGlyph.jsx", glyphSrc67],
+        ["HomePage.jsx", homeSrc67],
+        ["LibraryPage.jsx", librarySrc67],
+        ["Chrome.jsx", chromeSrc67],
+        ["App.jsx", appSrc67],
+      ]) {
+        assert.equal(pureWhiteHex67.test(text67), false, `T14 ${name67} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb67.test(text67), false, `T14 ${name67} 出现纯白 rgb 写法`);
+        for (const word67 of banned67) assert.equal(text67.includes(word67), false, `T14 ${name67} 命中禁用词`);
+      }
+      const selfSrc67 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart67 = selfSrc67.indexOf('console.log("67) T14');
+      const selfEnd67 = selfSrc67.indexOf("console.log(`\\n全部", selfStart67);
+      assert.ok(selfStart67 > 0 && selfEnd67 > selfStart67, "T14 smoke.test.mjs 第 67 节定位失败");
+      const self67 = selfSrc67.slice(selfStart67, selfEnd67);
+      for (const word67 of banned67) assert.equal(self67.includes(word67), false, "T14 smoke.test.mjs 第 67 节命中禁用词");
+      assert.equal(pureWhiteHex67.test(self67), false, "T14 smoke.test.mjs 第 67 节出现纯白字面量");
+      assert.equal(pureWhiteRgb67.test(self67), false, "T14 smoke.test.mjs 第 67 节出现纯白 rgb 写法");
+      ok("T14 改动文件与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

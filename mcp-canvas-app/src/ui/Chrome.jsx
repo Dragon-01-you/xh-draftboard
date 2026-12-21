@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { PERMISSION_LABEL } from "./labels.js";
+import { PERMISSION_LABEL, themeToggleLabel } from "./labels.js";
+import { ThemeGlyph } from "./ThemeGlyph.jsx";
 
 const SAVE_TEXT = {
   synced: "已同步",
@@ -155,6 +156,7 @@ export function TopRight({
   pendingCount,
   onLocateProposal,
   theme,
+  lang,
   onToggleTheme,
   onOpenAppearance,
   onOpenExport,
@@ -167,6 +169,7 @@ export function TopRight({
 }) {
   const modes = ["auto", "confirm"];
   const rootRef = useRef(null);
+  const themeToggleText = themeToggleLabel(theme, lang);
   const closeMore = () => {
     if (typeof onCloseMore === "function") onCloseMore();
   };
@@ -301,13 +304,16 @@ export function TopRight({
               role="menuitem"
               className="shell-menu-item"
               data-theme={theme}
-              title="切换昼夜"
-              aria-label="切换昼夜"
+              title={themeToggleText}
+              aria-label={themeToggleText}
               onClick={() => {
                 if (typeof onToggleTheme === "function") onToggleTheme();
               }}
             >
-              <span>昼夜切换</span>
+              <span className="shell-menu-theme-label">
+                <ThemeGlyph theme={theme} />
+                <span>{themeToggleText}</span>
+              </span>
               <span className="shell-theme-state" aria-hidden="true">
                 <span data-on={theme === "light" ? "true" : "false"}>日</span>
                 {" / "}
