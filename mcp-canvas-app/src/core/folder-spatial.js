@@ -773,6 +773,12 @@ export const MEDIA_DIMENSION_MIN = 220;
 export const MEDIA_DIMENSION_MAX = 520;
 export const MEDIA_PLACEHOLDER_DIMENSIONS = Object.freeze({ width: 320, height: 200 });
 export const MEDIA_PLACEHOLDER_LABEL = "图片暂时无法显示";
+export const MEDIA_VIDEO_PLACEHOLDER_LABEL = "视频暂时无法显示";
+
+/** 媒体失败占位的文案按类型分开：图片说图片，短视频说视频，绝不互相借用。 */
+export function mediaPlaceholderLabel(kind) {
+  return kind === "video" ? MEDIA_VIDEO_PLACEHOLDER_LABEL : MEDIA_PLACEHOLDER_LABEL;
+}
 
 /**
  * 按 naturalWidth / naturalHeight 的画面比例等比缩放：
@@ -782,6 +788,7 @@ export const MEDIA_PLACEHOLDER_LABEL = "图片暂时无法显示";
  */
 export function clampMediaDimensions(naturalWidth, naturalHeight, opts = {}) {
   const options = opts && typeof opts === "object" ? opts : {};
+  const fallbackLabel = mediaPlaceholderLabel(options.kind);
   const rawMin = positiveFinite(options.min, MEDIA_DIMENSION_MIN);
   const rawMax = positiveFinite(options.max, MEDIA_DIMENSION_MAX);
   const min = Math.min(rawMin, rawMax);
@@ -799,7 +806,7 @@ export function clampMediaDimensions(naturalWidth, naturalHeight, opts = {}) {
       fallback: true,
       fit: "placeholder",
       shortSideBelowMin: false,
-      label: MEDIA_PLACEHOLDER_LABEL,
+      label: fallbackLabel,
     };
   }
   const ratio = nw / nh;

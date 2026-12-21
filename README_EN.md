@@ -149,6 +149,13 @@ flowchart LR
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (179 assertions, isolated in temporary directories).
 
+## Known limitations
+
+- No real-time multi-user collaboration, cloud sync, or native mobile app;
+- Requires Node.js 20+ installed locally to run the server or standalone mode;
+- Undo / redo history is kept only in memory for the current page session: refreshing the page clears the in-memory undo stack of the current session (saved canvas content is unaffected);
+- The project is under active iteration; internal APIs and metadata details may change.
+
 ## Docs
 
 - [Spec v2.0 (Chinese)](docs/spec/xh-draftboard-spec-v2.0.md) · [Changelog](CHANGELOG.md)
