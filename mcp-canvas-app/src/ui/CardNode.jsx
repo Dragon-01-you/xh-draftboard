@@ -1,4 +1,4 @@
-﻿import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Handle, NodeResizer, NodeToolbar, Position } from "@xyflow/react";
 import {
   CARD_TINTS,
@@ -208,6 +208,26 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
   };
   finishBodyRef.current = finishBodyEdit;
 
+  // 选中态标题：单击 / 双击直接进入标题编辑，无需先按 Esc 退出选中（Issue #36）。
+  const onTitleClick = (event) => {
+    // Shift / Ctrl / ⌘ 点选放行给画布做累加或减法多选，绝不拦成标题编辑（引用旧 #11）。
+    if (event.shiftKey || event.ctrlKey || event.metaKey) return;
+    // 未选中的卡：单击仍归画布选中与拖动；选中后才单击直接进入标题编辑。
+    if (!selected) return;
+    event.stopPropagation();
+    // 正文原地编辑中点标题：先提交正文，再切到标题编辑，一次点击接上。
+    if (editor === "body") finishBodyEdit();
+    startTitleEdit();
+  };
+
+  // F2 由 App 递增 titleEditNonce 触发：和单击 / 双击共用同一条标题编辑入口。
+  useEffect(() => {
+    if (!data.titleEditNonce) return;
+    if (bodyOpenRef.current) finishBodyEdit();
+    startTitleEdit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.titleEditNonce]);
+
   const onBodyChange = (event) => {
     const value = event.target.value;
     bodyDraftRef.current = value;
@@ -353,9 +373,12 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
           ) : (
             <div
               className="card-title"
-              title="双击改标题"
+              title={selected ? "单击或双击改标题" : "双击改标题"}
+              onClick={onTitleClick}
               onDoubleClick={(event) => {
                 event.stopPropagation();
+                // 修饰键双击同样让位给多选，不进入标题编辑。
+                if (event.shiftKey || event.ctrlKey || event.metaKey) return;
                 startTitleEdit();
               }}
             >

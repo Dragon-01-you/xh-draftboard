@@ -405,6 +405,152 @@ export function placeNearSlot(canvasObj, spec = {}) {
   return { x: snap8(fallbackBase.x + 24 * stepX), y: snap8(fallbackBase.y), placement: dirs[0] };
 }
 
+/** 新卡落位安全区（屏幕像素）：底部工具坞约 48px 高 + 16px 底距，再留 40px 呼吸；顶边给浮岛控件留位。 */
+export const DOCK_SAFE_INSET = 104;
+export const TOP_SAFE_INSET = 72;
+export const SLOT_SIDE_INSET = 16;
+
+/** 把画布存储节点或 React Flow 节点统一成 AABB；缺尺寸的节点直接跳过。 */
+function nodeBoxOf(node) {
+  if (!node || typeof node !== "object") return null;
+  const pos = node.position && typeof node.position === "object" ? node.position : node;
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  const width = Number(node.width ?? node.style?.width ?? node.measured?.width);
+  const height = Number(node.height ?? node.style?.height ?? node.measured?.height);
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  return { x, y, width, height };
+}
+
+/**
+ * 在环里按 8px 栅格找空位：从锚点向四周一格格试，bounds 存在时只接受完全落在安全区内的候选。
+ * 先近后远，同距离再按先上后下、先左后右排，连续新建时落点自然分散。
+ */
+function scanOpenSlot(config) {
+  const { anchorX, anchorY, stepX, stepY, bounds, obstacles, width, height } = config;
+  const spanX = bounds ? Math.max(1, Math.ceil((bounds.maxX - bounds.minX) / stepX) + 1) : 24;
+  const spanY = bounds ? Math.max(1, Math.ceil((bounds.maxY - bounds.minY) / stepY) + 1) : 24;
+  const offsets = [];
+  for (let ky = -spanY; ky <= spanY; ky += 1) {
+    for (let kx = -spanX; kx <= spanX; kx += 1) {
+      offsets.push([kx, ky, Math.abs(kx) + Math.abs(ky), kx * kx + ky * ky]);
+    }
+  }
+  offsets.sort((a, b) => (
+    (a[2] - b[2]) || (a[3] - b[3]) || (a[1] - b[1]) || (a[0] - b[0])
+  ));
+  for (const [kx, ky] of offsets) {
+    const x = anchorX + kx * stepX;
+    const y = anchorY + ky * stepY;
+    if (bounds && (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY)) continue;
+    const candidate = { x, y, width, height };
+    if (obstacles.some((other) => rectsOverlap(candidate, other))) continue;
+    return { x, y };
+  }
+  return null;
+}
+
+/**
+ * 新建卡空位查找：在当前视口可见区里扣除底部 dock 与顶边安全区，避开所有已有节点（AABB + 间距），
+ * 返回 8px 栅格上的落点。preferred 是期望的卡片左上角流坐标（双击落点 / 右键落点 / 视口中心）；
+ * 没有可用视口时退回以 preferred（或 120, 120）为锚点的无边界查找。
+ */
+export function findOpenViewportSlot(spec = {}) {
+  const opts = spec && typeof spec === "object" ? spec : {};
+  const width = Math.max(120, Number(opts.width) || 320);
+  const height = Math.max(80, Number(opts.height) || 180);
+  const rawGap = opts.gap === undefined ? 16 : Number(opts.gap);
+  const gap = Math.max(8, Number.isFinite(rawGap) ? rawGap : 16);
+  const topInset = Math.max(0, Number.isFinite(Number(opts.topInset)) ? Number(opts.topInset) : TOP_SAFE_INSET);
+  const bottomInset = Math.max(0, Number.isFinite(Number(opts.bottomInset)) ? Number(opts.bottomInset) : DOCK_SAFE_INSET);
+  const sideInset = Math.max(0, Number.isFinite(Number(opts.sideInset)) ? Number(opts.sideInset) : SLOT_SIDE_INSET);
+  const rawNodes = Array.isArray(opts.nodes) ? opts.nodes : [];
+  // 障碍物外扩一个间距：候选卡片只要碰到外扩盒，就说明离已有节点不足 gap。
+  const obstacles = rawNodes.map(nodeBoxOf).filter(Boolean).map((box) => ({
+    x: box.x - gap,
+    y: box.y - gap,
+    width: box.width + gap * 2,
+    height: box.height + gap * 2,
+  }));
+  const rawPreferred = opts.preferred || opts.anchor || null;
+  const preferred = rawPreferred
+    && Number.isFinite(Number(rawPreferred.x))
+    && Number.isFinite(Number(rawPreferred.y))
+    ? { x: Number(rawPreferred.x), y: Number(rawPreferred.y) }
+    : null;
+  // 步长取向上 8px 对齐：保证相邻候选至少隔开 gap，绝不因四舍五入压到一起。
+  const stepX = ceil8(width + gap);
+  const stepY = ceil8(height + gap);
+  const rect = viewportWorldRect(opts.viewport);
+
+  if (!rect) {
+    const anchorX = snap8(preferred ? preferred.x : 120);
+    const anchorY = snap8(preferred ? preferred.y : 120);
+    const found = scanOpenSlot({
+      anchorX, anchorY, stepX, stepY, bounds: null, obstacles, width, height,
+    }) || { x: anchorX, y: anchorY };
+    return { x: found.x, y: found.y, usedViewport: false, fitSafe: false, safeRect: null };
+  }
+
+  const zoom = rect.zoom || 1;
+  const safeRect = {
+    left: ceil8(rect.left + sideInset / zoom),
+    top: ceil8(rect.top + topInset / zoom),
+    right: floor8(rect.right - sideInset / zoom),
+    bottom: floor8(rect.bottom - bottomInset / zoom),
+  };
+  const minX = safeRect.left;
+  const maxX = floor8(safeRect.right - width);
+  const minY = safeRect.top;
+  const maxY = floor8(safeRect.bottom - height);
+  const clampPreferred = (lowX, highX, lowY, highY) => {
+    const rawX = preferred ? preferred.x : (lowX + highX + width) / 2;
+    const rawY = preferred ? preferred.y : (lowY + highY + height) / 2;
+    return {
+      x: Math.min(highX, Math.max(lowX, snap8(rawX))),
+      y: Math.min(highY, Math.max(lowY, snap8(rawY))),
+    };
+  };
+
+  if (maxX >= minX && maxY >= minY) {
+    const anchor = clampPreferred(minX, maxX, minY, maxY);
+    const bounds = { minX, maxX, minY, maxY };
+    const found = scanOpenSlot({
+      anchorX: anchor.x, anchorY: anchor.y, stepX, stepY, bounds, obstacles, width, height,
+    });
+    if (found) {
+      return { x: found.x, y: found.y, usedViewport: true, fitSafe: true, safeRect };
+    }
+  }
+
+  // 视口里塞不下或安全区已被占满：退回整个可见矩形再找一次，仍不压已有节点。
+  const fullMinX = ceil8(rect.left);
+  const fullMaxX = floor8(rect.right - width);
+  const fullMinY = ceil8(rect.top);
+  const fullMaxY = floor8(rect.bottom - height);
+  if (fullMaxX >= fullMinX && fullMaxY >= fullMinY) {
+    const anchor = clampPreferred(fullMinX, fullMaxX, fullMinY, fullMaxY);
+    const bounds = { minX: fullMinX, maxX: fullMaxX, minY: fullMinY, maxY: fullMaxY };
+    const found = scanOpenSlot({
+      anchorX: anchor.x, anchorY: anchor.y, stepX, stepY, bounds, obstacles, width, height,
+    });
+    if (found) {
+      return { x: found.x, y: found.y, usedViewport: true, fitSafe: false, safeRect };
+    }
+    const loose = scanOpenSlot({
+      anchorX: anchor.x, anchorY: anchor.y, stepX, stepY, bounds: null, obstacles, width, height,
+    }) || anchor;
+    return { x: loose.x, y: loose.y, usedViewport: true, fitSafe: false, safeRect };
+  }
+
+  const anchorX = snap8(preferred ? preferred.x : rect.left + (rect.width - width) / 2);
+  const anchorY = snap8(preferred ? preferred.y : rect.top + (rect.height - height) / 2);
+  const loose = scanOpenSlot({
+    anchorX, anchorY, stepX, stepY, bounds: null, obstacles, width, height,
+  }) || { x: anchorX, y: anchorY };
+  return { x: loose.x, y: loose.y, usedViewport: true, fitSafe: false, safeRect };
+}
+
 /**
  * 一键等距排齐：把分组内的卡片按单列/双列整齐排布，并适度撑开分组高度。
  */

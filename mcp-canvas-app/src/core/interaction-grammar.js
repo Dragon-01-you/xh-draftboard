@@ -144,8 +144,8 @@ export const KEYBOARD_SHORTCUTS = Object.freeze([
   Object.freeze({
     id: "f2",
     keys: Object.freeze(["F2"]),
-    label: "重命名文件夹",
-    detail: "重命名选中的文件夹；没有选中时顺着最近碰过的文件夹进入改名。",
+    label: "重命名文件夹 / 卡片标题",
+    detail: "重命名选中的文件夹；选中单张卡片时直接进入该卡标题编辑（选中态也可直接单击或双击标题）；没有选中时顺着最近碰过的文件夹进入改名。",
   }),
   Object.freeze({
     id: "delete",

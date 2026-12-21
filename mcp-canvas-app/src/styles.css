@@ -562,8 +562,18 @@ html[data-theme="dark"] {
     inset 0 2px 0 var(--tint-band, transparent);
 }
 
-.card-head { display: flex; align-items: flex-start; gap: 8px; }
+/* 标题区压在缩放线（z-index: 6）与卡内覆盖层之上：选中态单击 / 双击标题可直接进入编辑。 */
+.card-head {
+  position: relative;
+  z-index: 7;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: auto;
+}
 .card-title {
+  position: relative;
+  z-index: 8;
   flex: 1;
   min-width: 0;
   font-size: 15.5px;
@@ -575,7 +585,10 @@ html[data-theme="dark"] {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+  pointer-events: auto;
 }
+/* 选中态标题光标明确为文本态：点一下就能直接改标题（引用旧 #11 / Issue #36）。 */
+.react-flow__node.selected .card-title { cursor: text; }
 /* 远景朗读态标题：平时不占位，缩到 .zoom-far 才居中登场。 */
 .card-title-far { display: none; }
 
@@ -661,6 +674,8 @@ html[data-theme="dark"] {
 }
 
 .card-body {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   overflow: hidden;
