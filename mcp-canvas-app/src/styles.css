@@ -8637,6 +8637,7 @@ html[data-theme="dark"] {
   pointer-events: none;
 }
 .sheet-media-error { font-size: var(--text-micro); color: var(--danger); }
+.sheet-media-hint { margin: 4px 0 0; font-size: var(--text-micro); line-height: 1.6; color: var(--ink-3); }
 
 .media-caption { display: flex; align-items: baseline; gap: 6px; }
 .media-caption-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

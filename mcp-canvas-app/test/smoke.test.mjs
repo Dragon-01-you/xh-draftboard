@@ -96,6 +96,7 @@ import {
   migrateRole,
   nextMinorVersion,
   normalizeAnnotation,
+  normalizeNode,
   normalizePermissionMode,
   parseCardVersion,
   planAddToStack,
@@ -123,6 +124,27 @@ import {
   splitSerial,
   stepKey,
 } from "../src/ui/library-model.js";
+import {
+  ACCEPTED_EXTENSIONS,
+  ASSET_DIR,
+  FORMAT_GROUPS,
+  IMPORT_BATCH_LIMIT,
+  IMPORTABLE_RE,
+  PDF_BATCH_LIMIT,
+  PDF_INLINE_LIMIT,
+  PDF_INLINE_LIMIT_MIB,
+  PDF_LIMIT,
+  PDF_LIMIT_MIB,
+  formatListDetailedText,
+  formatListText,
+  importGridPositions,
+  isObsidianRelativeFileRef,
+  isSupportedImportName,
+  kindOfExtension,
+  normalizeObsidianFileRef,
+  planImportBatch,
+  unsupportedFormatMessage,
+} from "../src/core/file-formats.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..", "server.mjs");
@@ -2853,7 +2875,7 @@ async function main() {
     assert.ok(estimateHeight("一行短句", 360) >= 120, "estimateHeight 跌破 120 下界");
     ok("reconcileMeta 完整保留 heightLocked；estimateHeight 上限 720、下界 120");
 
-    // 34.2 PDF 20 MiB 与代码文本 1 MiB 白名单：合法放行、超限与越界拒收。
+    // 34.2 PDF 32 MiB 与代码文本 1 MiB 白名单：合法放行、超限与越界拒收。
     const tinyPdf = "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
     const pdfImport = await client.callTool({
       name: "app_import_asset",
@@ -2916,10 +2938,10 @@ async function main() {
     assert.match(String(tooBigText.content[0].text), /1 MiB/);
 
     await fs.mkdir(path.join(root, "assets"), { recursive: true });
-    await fs.writeFile(path.join(root, "assets", "超限.pdf"), Buffer.alloc(20 * 1024 * 1024 + 8, 32));
+    await fs.writeFile(path.join(root, "assets", "超限.pdf"), Buffer.alloc(32 * 1024 * 1024 + 8, 32));
     const hugeRead = await client.callTool({ name: "app_read_vault_asset", arguments: { filePath: "assets/超限.pdf" } });
-    assert.equal(hugeRead.isError, true, "超过 20 MiB 的 PDF 没有被拦");
-    assert.match(String(hugeRead.content[0].text), /20 MiB/);
+    assert.equal(hugeRead.isError, true, "超过 32 MiB 的 PDF 没有被拦");
+    assert.match(String(hugeRead.content[0].text), /32 MiB/);
 
     const escapeRead = await client.callTool({ name: "app_read_vault_asset", arguments: { filePath: "../secret.txt" } });
     assert.equal(escapeRead.isError, true, "../ 越界没有在读取处被拦");
@@ -2968,6 +2990,7 @@ async function main() {
     const issueStoreSrc = await fs.readFile(path.join(HERE, "..", "src", "core", "canvas-store.js"), "utf8");
     const issueBridgeSrc = await fs.readFile(path.join(HERE, "..", "src", "mcp", "bridge.js"), "utf8");
     const issueServerSrc = await fs.readFile(SERVER, "utf8");
+    const issueFormatsSrc34 = await fs.readFile(path.join(HERE, "..", "src", "core", "file-formats.js"), "utf8");
 
     assert.ok(issueAppSrc.includes("const NARROW_MAX = 560"), "NARROW_MAX 没有统一到 560");
     assert.ok(issueAppSrc.includes("window.innerWidth <= NARROW_MAX"), "初始化 / 拖窗没有共用 560 判定");
@@ -2994,8 +3017,8 @@ async function main() {
     assert.ok(issueMediaSrc.includes("openSheet"), "MediaNode 双击没有接右侧读写栏");
     assert.ok(issueSheetSrc34.includes("onOpenVaultFile"), "SheetModal 没有接系统打开原文件");
     assert.ok(issueBridgeSrc.includes("app_open_vault_file"), "bridge 没接 app_open_vault_file");
-    assert.ok(issueServerSrc.includes("PDF_LIMIT") && issueServerSrc.includes('".pdf": "application/pdf"'), "服务端没有 PDF 白名单");
-    assert.ok(issueServerSrc.includes('".sql"') && issueServerSrc.includes('".log"'), "服务端文本 / 代码白名单不齐");
+    assert.ok(issueServerSrc.includes("PDF_LIMIT") && issueFormatsSrc34.includes('".pdf": "application/pdf"'), "服务端 / 格式清单没有 PDF 白名单");
+    assert.ok(issueFormatsSrc34.includes('".sql"') && issueFormatsSrc34.includes('".log"'), "文本 / 代码白名单不齐");
     assert.ok(issueHomeSrc.includes("onCreateCanvas"), "第 1 页没有新建画布入口");
     assert.ok(issueLibSrc.includes("onCreateCanvas"), "第 2 页没有新建画布入口");
 
@@ -4854,12 +4877,12 @@ async function main() {
     assert.ok(appSrc39.includes("IMPORTABLE_RE") && /mov/.test(appSrc39) && appSrc39.includes("importMediaFiles"), "拖入 / 粘贴没有覆盖短视频格式");
     assert.ok(appSrc39.includes('addEventListener("paste", onPaste)'), "画布没有接剪贴板粘贴事件");
     assert.ok(appSrc39.includes("onDrop") && appSrc39.includes("onDragOver"), "画布拖入事件不完整");
-    assert.ok(appSrc39.includes("PASTE_STEP") && appSrc39.includes("offset = i * PASTE_STEP"), "多文件没有错开坐标");
+    assert.ok(appSrc39.includes("PASTE_STEP") && appSrc39.includes("importGridPositions") && appSrc39.includes("planImportBatch"), "多文件没有按可见网格错开坐标");
     assert.ok(mediaSrc39.includes("file-card-name") && mediaSrc39.includes("file-card-note"), "文件卡缺文件名或原因说明");
     assert.ok(mediaSrc39.includes("OFFLINE_NOTE") && mediaSrc39.includes("IMG") && mediaSrc39.includes("VID") && mediaSrc39.includes("FILE"), "离线文件卡缺徽章或人话原因");
     assert.ok(bridgeSrc39.includes("httpMode") && bridgeSrc39.includes("standaloneEndpoints") && bridgeSrc39.includes("askAi"), "bridge 缺少独立 HTTP 模式或问 AI 通道");
     assert.ok(standaloneSrc39.includes("startStandaloneServer") && standaloneSrc39.includes("window.__XH_STANDALONE__"), "独立服务缺少导出或注入标记");
-    assert.ok(standaloneSrc39.includes("32 * 1024 * 1024") && standaloneSrc39.includes("/api/tool") && standaloneSrc39.includes("/api/ai"), "独立服务缺大负载上限或接口路由");
+    assert.ok(standaloneSrc39.includes("64 * 1024 * 1024") && standaloneSrc39.includes("/api/tool") && standaloneSrc39.includes("/api/ai"), "独立服务缺大负载上限或接口路由");
     assert.ok(askSrc39.includes("onAsk") && dockSrc39.includes("onAskAi") && cssSrc39.includes(".ask-bar"), "问 AI 浮条没有接入 Dock 与样式");
     assert.ok(packageJson39.includes('"standalone": "node standalone-server.mjs"'), "package.json 缺少 standalone 脚本");
 
@@ -11017,11 +11040,11 @@ async function main() {
 
       const rootMedia54 = mdCanvas54.files.find((file) => file.path.endsWith(".md") && (file.content || "").includes("id: n-media-root"));
       assert.ok(rootMedia54, "找不到根目录媒体卡");
-      assert.ok(/\]\((?:<)?assets\/图 1\.png(?:>)?\)/.test(rootMedia54.content), "根目录卡片应用 assets/<name> 相对链接");
+      assert.ok(rootMedia54.content.includes("](assets/图%201.png)"), "根目录卡片应用 assets/<name> 相对链接且空格编码为 %20");
       assert.equal(rootMedia54.content.includes("../assets/"), false);
       const folderMedia54 = mdCanvas54.files.find((file) => file.path.startsWith("主题夹-研究/") && file.path.endsWith(".md") && (file.content || "").includes("id: n-media-folder"));
       assert.ok(folderMedia54, "找不到文件夹内媒体卡");
-      assert.ok(/\]\((?:<)?\.\.\/assets\/图 2\.jpg(?:>)?\)/.test(folderMedia54.content), "文件夹内卡片应用 ../assets/<name> 相对链接");
+      assert.ok(folderMedia54.content.includes("](../assets/图%202.jpg)"), "文件夹内卡片应用 ../assets/<name> 相对链接且空格编码为 %20");
       const folderBlueprint54 = mdCanvas54.files.find((file) => file.path.startsWith("主题夹-研究/") && file.path.endsWith(".md") && (file.content || "").includes("id: n-blueprint"));
       assert.ok(folderBlueprint54);
       assert.ok(folderBlueprint54.content.includes("](../blueprints/研究蓝图.svg)"));
@@ -15935,6 +15958,344 @@ async function main() {
       assert.equal(pureWhiteRgb73.test(self73), false, "T19 断言自身出现纯白 rgb 写法");
       ok("T19 画布工具手感：画笔色板为主色 #BC5215 + 墨黑 + 4 档 Flexoki 低饱和色轮色 + 原青绿 #24837B，粗细三档（细笔 2/4/6、荧光笔 14/18/24）真实落笔；橡皮按接触位置挖掉命中折线段并拆分剩余连续段，一次按压一步撤销；连线端点可见 7px / 命中 22px、缩放边角可见 6px / 命中 24px，八个方向光标清晰；缩放统一 1.25 步进并按目标比例连点累加；零纯白、零禁用词");
     }
+
+    console.log("74) T21 文件格式清单、PDF 上限、最近 PDF 可见、Obsidian 路径与导出真实落盘");
+
+    // 74.1 唯一事实源：格式清单、单份 / 单批上限、不支持格式提示与批次规划。
+    assert.equal(ASSET_DIR, "assets", "T21 附件目录应为 assets");
+    assert.equal(PDF_LIMIT_MIB, 32, "T21 PDF 单份上限应为 32 MiB");
+    assert.equal(PDF_LIMIT, 32 * 1024 * 1024, "T21 PDF 字节上限对不上 32 MiB");
+    assert.equal(PDF_INLINE_LIMIT_MIB, 16, "T21 PDF 内嵌上限应为 16 MiB");
+    assert.equal(PDF_INLINE_LIMIT, 16 * 1024 * 1024, "T21 PDF 内嵌字节上限对不上 16 MiB");
+    assert.equal(PDF_BATCH_LIMIT, 20, "T21 单批 PDF 上限应为 20 份");
+    assert.equal(IMPORT_BATCH_LIMIT, 30, "T21 单批文件总数上限应为 30 份");
+    assert.equal(FORMAT_GROUPS.length, 4, "T21 支持格式应分为图片 / PDF / 短视频 / 文本与代码四类");
+    for (const [name, expected] of [
+      ["a.pdf", "pdf"], ["b.MD", "text"], ["c.markdown", "text"], ["d.sql", "text"],
+      ["e.png", "image"], ["f.mp4", "video"], ["g.log", "text"], ["h.yaml", "text"],
+    ]) {
+      assert.equal(isSupportedImportName(name), true, `T21 ${name} 应在支持清单里`);
+      assert.equal(kindOfExtension(`.${name.split(".").pop()}`), expected, `T21 ${name} 类别不对`);
+    }
+    assert.equal(isSupportedImportName("book.epub"), false, "T21 epub 不应被当成可导入格式");
+    assert.equal(kindOfExtension(".epub"), "", "T21 epub 不应有资源类别");
+    assert.equal(ACCEPTED_EXTENSIONS.includes(".epub"), false, "T21 文件选择器不应放行 epub");
+    assert.equal(ACCEPTED_EXTENSIONS.includes(".pdf") && ACCEPTED_EXTENSIONS.includes(".md") && ACCEPTED_EXTENSIONS.includes(".markdown") && ACCEPTED_EXTENSIONS.includes(".mp4"), true, "T21 文件选择器缺关键格式");
+    assert.equal(IMPORTABLE_RE.test("笔记.EPUB"), false, "T21 前端扩展名白名单不应放行 epub");
+    assert.equal(IMPORTABLE_RE.test("图.PNG"), true, "T21 前端扩展名白名单应放行大写 PNG");
+    assert.ok(formatListText().includes("PDF（PDF）") && formatListText().includes("文本与代码（MD / MARKDOWN"), "T21 支持格式清单文字不完整");
+    assert.ok(formatListDetailedText().includes("单份 ≤ 32 MiB · 单批 ≤ 20 份") && formatListDetailedText().includes("单份 ≤ 1 MiB"), "T21 支持格式详细清单缺上限说明");
+    const epubTip = unsupportedFormatMessage(["book.epub", "clip.mp3"]);
+    assert.ok(epubTip.startsWith("不支持的文件格式："), "T21 不支持格式提示开头不对");
+    assert.ok(epubTip.includes("book.epub（.epub 电子书）") && epubTip.includes("clip.mp3（.mp3 音频）"), "T21 不支持格式提示缺文件与类别");
+    assert.ok(epubTip.includes("当前支持：") && epubTip.includes("32 MiB") && epubTip.includes("20 份"), "T21 不支持格式提示缺支持清单或上限");
+    const epubOnly = planImportBatch([{ name: "book.epub" }]);
+    assert.equal(epubOnly.ok, false, "T21 只有 epub 时不应有可导入文件");
+    assert.equal(epubOnly.blocking, false, "T21 只有 epub 时不应整批阻断");
+    assert.deepEqual(epubOnly.unsupported, ["book.epub"], "T21 不支持列表不对");
+    assert.equal(epubOnly.accepted.length, 0, "T21 epub 不应进入可导入列表");
+    assert.ok(epubOnly.message.includes("不支持的文件格式") && epubOnly.message.includes("本次没有导入任何文件"), "T21 只有 epub 的提示不清楚");
+    const mixedBatch = planImportBatch([{ name: "图.png" }, { name: "book.epub" }]);
+    assert.equal(mixedBatch.ok, true, "T21 图片加 epub 应继续导入图片");
+    assert.equal(mixedBatch.blocking, false, "T21 混合批次不应整批阻断");
+    assert.equal(mixedBatch.accepted.length, 1, "T21 混合批次可导入数量不对");
+    assert.deepEqual(mixedBatch.unsupported, ["book.epub"], "T21 混合批次不支持列表不对");
+    assert.ok(mixedBatch.message.includes("已跳过不支持的 1 份，其余继续导入"), "T21 混合批次提示缺跳过说明");
+    const pdfs21 = Array.from({ length: 21 }, (_, i) => ({ name: `p${i}.pdf` }));
+    const tooManyPdf = planImportBatch(pdfs21);
+    assert.equal(tooManyPdf.ok, false, "T21 21 份 PDF 不应放行");
+    assert.equal(tooManyPdf.blocking, true, "T21 21 份 PDF 应整批阻断");
+    assert.equal(tooManyPdf.reason, "pdf-batch-limit", "T21 21 份 PDF 拒绝原因不对");
+    assert.equal(tooManyPdf.accepted.length, 0, "T21 21 份 PDF 应整批不写");
+    assert.ok(tooManyPdf.message.includes("21 份 PDF") && tooManyPdf.message.includes("20 份 PDF"), "T21 PDF 超批提示缺份数");
+    const pdfs20 = Array.from({ length: 20 }, (_, i) => ({ name: `p${i}.pdf` }));
+    const pdfs20plus10 = planImportBatch([...pdfs20, ...Array.from({ length: 10 }, (_, i) => ({ name: `i${i}.png` }))]);
+    assert.equal(pdfs20plus10.ok, true, "T21 20 份 PDF 加 10 张图应正好放行");
+    assert.equal(pdfs20plus10.accepted.length, 30, "T21 批次上限内数量不对");
+    assert.equal(pdfs20plus10.pdfCount, 20, "T21 PDF 份数统计不对");
+    const over30 = planImportBatch([...pdfs20, ...Array.from({ length: 11 }, (_, i) => ({ name: `y${i}.png` }))]);
+    assert.equal(over30.blocking, true, "T21 超过 30 份应整批阻断");
+    assert.equal(over30.reason, "batch-limit", "T21 超过 30 份拒绝原因不对");
+    assert.equal(over30.accepted.length, 0, "T21 超过 30 份应整批不写");
+    assert.ok(over30.message.includes("31 份文件") && over30.message.includes("30 份"), "T21 总批次超限提示缺份数");
+    ok("T21 格式清单唯一事实源：四类格式与上限、epub 立即提示、20 份 PDF / 30 份总数边界与整批拒绝均正确");
+
+    // 74.2 最近 PDF 可见：新的网格槽位两两间距都大于文件摞 48px 阈值，旧斜向错峰作为对照。
+    const gridPositions = importGridPositions(6, { x: 160, y: 160 });
+    assert.equal(gridPositions.length, 6, "T21 网格槽位数量不对");
+    assert.deepEqual(gridPositions[0], { x: 160, y: 160 }, "T21 网格槽位起点不对");
+    for (let i = 0; i < gridPositions.length; i += 1) {
+      for (let j = i + 1; j < gridPositions.length; j += 1) {
+        const dx = Math.abs(gridPositions[i].x - gridPositions[j].x);
+        const dy = Math.abs(gridPositions[i].y - gridPositions[j].y);
+        assert.equal(dx <= 48 && dy <= 48, false, "T21 网格槽位不应落进临时文件摞 48px 阈值");
+      }
+    }
+    const gridStacks = detectFileStacks(gridPositions.map((pos, i) => ({
+      id: `t21-grid-${i}`, type: "media", position: pos, data: { file: `assets/t21-${i}.pdf` },
+    })));
+    assert.equal(gridStacks.length, 0, "T21 多份 PDF 按网格铺开不应自动成摞藏住最近一份");
+    const oldOffsetStacks = detectFileStacks([0, 1, 2].map((i) => ({
+      id: `t21-old-${i}`, type: "media", position: { x: 100 + i * 32, y: 100 + i * 32 }, data: { file: `assets/old-${i}.pdf` },
+    })));
+    assert.equal(oldOffsetStacks.length, 1, "T21 对照：旧的 32px 斜向错峰应会触发临时文件摞");
+    ok("T21 最近 PDF 可见：6 份文件按网格铺开后间距全部大于 48px，不再触发自动成摞");
+
+    // 74.3 运行时：格式清单工具、epub 立即拒收并列出清单、图片落 assets 相对路径。
+    const fmtTool = await client.callTool({ name: "list_supported_formats", arguments: {} });
+    assert.equal(fmtTool.isError, undefined, "T21 list_supported_formats 调用失败");
+    const fmtData = fmtTool.structuredContent;
+    assert.equal(fmtData.attachmentDir, "assets", "T21 格式清单附件目录不对");
+    assert.equal(fmtData.formats.length, 4, "T21 格式清单类别数不对");
+    assert.equal(fmtData.formats.map((group) => group.id).join(","), "image,pdf,video,text", "T21 格式清单类别顺序不对");
+    assert.equal(fmtData.formats.find((group) => group.id === "pdf").extensions.includes(".pdf"), true, "T21 PDF 类别缺 .pdf");
+    assert.equal(fmtData.formats.find((group) => group.id === "text").extensions.includes(".log"), true, "T21 文本类别缺 .log");
+    assert.equal(fmtData.formats.find((group) => group.id === "text").extensions.includes(".markdown"), true, "T21 文本类别缺 .markdown");
+    assert.deepEqual(fmtData.batchLimits, { total: 30, pdf: 20 }, "T21 批次上限返回不对");
+    assert.equal(fmtData.pdfLimitMiB, 32, "T21 格式清单 PDF 单份上限不对");
+    assert.equal(fmtData.pdfInlineLimitMiB, 16, "T21 格式清单 PDF 内嵌上限不对");
+    assert.ok(fmtData.text.includes("32 MiB") && fmtData.text.includes("20 份"), "T21 格式清单文字缺上限");
+    const epubImport = await client.callTool({
+      name: "app_import_asset",
+      arguments: { filename: "book.epub", base64: Buffer.from("epub-demo").toString("base64"), appToken: APP_TOKEN },
+    });
+    assert.equal(epubImport.isError, true, "T21 拖入 epub 应被立即拒收");
+    const epubImportText = String(epubImport.content[0].text);
+    assert.ok(epubImportText.startsWith("不支持的文件格式："), "T21 epub 拒收提示开头不对");
+    assert.ok(epubImportText.includes("book.epub（.epub 电子书）") && epubImportText.includes("当前支持："), "T21 epub 拒收提示缺文件名或类别");
+    assert.ok(epubImportText.includes("PDF（PDF；单份 ≤ 32 MiB · 单批 ≤ 20 份）") && epubImportText.includes("TXT"), "T21 epub 拒收提示缺完整支持清单");
+    await assert.rejects(fs.access(path.join(root, "assets", "book.epub")), "T21 epub 不应该落盘");
+    const tinyPng21 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const pngImport21 = await client.callTool({
+      name: "app_import_asset",
+      arguments: { filename: "T21 空格 图.png", mimeType: "image/png", base64: tinyPng21.toString("base64"), appToken: APP_TOKEN },
+    });
+    assert.equal(pngImport21.isError, undefined, pngImport21.content && pngImport21.content[0] && pngImport21.content[0].text);
+    const pngData21 = pngImport21.structuredContent;
+    assert.equal(pngData21.attachmentDir, "assets", "T21 图片导入未回报 assets 附件目录");
+    assert.ok(pngData21.filePath.startsWith("assets/") && pngData21.filePath.endsWith(".png"), "T21 图片导入路径不应是 assets/<name>");
+    assert.equal(pngData21.filePath.includes("\\"), false, "T21 图片导入路径不应含反斜杠");
+    assert.equal(isObsidianRelativeFileRef(pngData21.filePath), true, "T21 图片导入路径应是 Obsidian 相对路径");
+    assert.deepEqual([...await fs.readFile(path.join(root, ...pngData21.filePath.split("/")))], [...tinyPng21], "T21 导入图片落盘字节不一致");
+    ok("T21 运行时格式清单与拒收：list_supported_formats 返回四类与批次上限，epub 立即拒收且不落盘，图片落 assets/ 相对路径");
+
+    // 74.4 PDF 大于 16 MiB 但未超过 32 MiB：允许读取，只回元信息并提示改用系统阅读器。
+    const bigPdfBytes21 = Buffer.alloc(17 * 1024 * 1024, 32);
+    bigPdfBytes21.write("%PDF-1.4\n", 0, "latin1");
+    await fs.writeFile(path.join(root, "assets", "T21-较大.pdf"), bigPdfBytes21);
+    const bigPdfRead21 = await client.callTool({ name: "app_read_vault_asset", arguments: { filePath: "assets/T21-较大.pdf" } });
+    assert.equal(bigPdfRead21.isError, undefined, bigPdfRead21.content && bigPdfRead21.content[0] && bigPdfRead21.content[0].text);
+    assert.equal(bigPdfRead21.structuredContent.kind, "pdf", "T21 较大 PDF 类别不对");
+    assert.equal(bigPdfRead21.structuredContent.inline, false, "T21 超过 16 MiB 的 PDF 不应内嵌 base64");
+    assert.equal(bigPdfRead21.structuredContent.dataUri, undefined, "T21 超过 16 MiB 的 PDF 不应返回 dataUri");
+    assert.ok(String(bigPdfRead21.structuredContent.note).includes("16 MiB"), "T21 较大 PDF 提示缺 16 MiB 阈值");
+    assert.ok(String(bigPdfRead21.content[0].text).includes("只返回元信息"), "T21 较大 PDF 文本提示缺只返回元信息");
+    ok("T21 PDF 分级：32 MiB 内且超过 16 MiB 的 PDF 可读取，不灌 base64，只回元信息与系统打开提示");
+
+    // 74.5 Obsidian 相对路径：统一正斜杠、去 ./ 与开头 /，拒绝盘符 / 反斜杠 / 上级目录。
+    assert.equal(normalizeObsidianFileRef("assets\\图 1.png"), "assets/图 1.png", "T21 反斜杠应归一为正斜杠");
+    assert.equal(normalizeObsidianFileRef("./assets/图 1.png"), "assets/图 1.png", "T21 开头 ./ 应去掉");
+    assert.equal(normalizeObsidianFileRef("/assets//子/图.png"), "assets/子/图.png", "T21 开头斜杠与重复斜杠应归一");
+    assert.equal(normalizeObsidianFileRef("https://example.com/a.png"), "https://example.com/a.png", "T21 外部链接应原样保留");
+    assert.equal(isObsidianRelativeFileRef("assets/图 1.png"), true, "T21 assets/图 1.png 应判定为 Obsidian 相对路径");
+    assert.equal(isObsidianRelativeFileRef("assets\\图 1.png"), false, "T21 反斜杠路径不应判定为 Obsidian 相对路径");
+    assert.equal(isObsidianRelativeFileRef("/assets/图.png"), false, "T21 开头斜杠不应判定为 Obsidian 相对路径");
+    assert.equal(isObsidianRelativeFileRef("../assets/图.png"), false, "T21 上级目录不应判定为 Obsidian 相对路径");
+    assert.equal(isObsidianRelativeFileRef("C:\\vault\\assets\\图.png"), false, "T21 盘符路径不应判定为 Obsidian 相对路径");
+    const normalizedNode21 = normalizeNode({ id: "t21-file-node", type: "file", x: 0, y: 0, width: 200, height: 120, file: "assets\\子\\图 1.png" });
+    assert.equal(normalizedNode21.file, "assets/子/图 1.png", "T21 normalizeNode 应统一文件节点路径");
+    const cleanedRefCanvas21 = cleanStandardCanvas({
+      nodes: [{ id: "t21-file-node-2", type: "file", x: 0, y: 0, width: 200, height: 120, file: "./assets/图 2.png" }],
+      edges: [],
+    });
+    assert.equal(cleanedRefCanvas21.nodes[0].file, "assets/图 2.png", "T21 cleanStandardCanvas 应输出 Obsidian 相对路径");
+    ok("T21 Obsidian 路径：反斜杠 / ./ / 开头斜杠统一归一为 assets 相对路径，越界与盘符路径被识别为非本地相对路径");
+
+    // 74.6 导出真实落盘：Markdown 包与结构化备份写入目标本地文件夹，逐字节核对并验证不覆盖、越权与可读失败原因。
+    const t21CanvasRel = "T21-导出测试.canvas";
+    const t21CanvasAbs = path.join(root, t21CanvasRel);
+    const t21ImgRel = "assets/T21 图 甲.png";
+    await fs.mkdir(path.join(root, "assets"), { recursive: true });
+    await fs.writeFile(path.join(root, ...t21ImgRel.split("/")), tinyPng21);
+    const t21Canvas = {
+      nodes: [
+        { id: "t21-card", type: "text", x: 0, y: 0, width: 320, height: 140, text: "### T21 导出卡\n\n- 带空格图片路径导出核对" },
+        { id: "t21-img", type: "file", x: 380, y: 0, width: 240, height: 180, file: t21ImgRel },
+      ],
+      edges: [],
+    };
+    const t21Meta = reconcileMeta(t21Canvas, createEmptyMeta());
+    await fs.writeFile(t21CanvasAbs, `${JSON.stringify(t21Canvas, null, 2)}\n`, "utf8");
+    await fs.writeFile(`${t21CanvasAbs}.meta.json`, `${JSON.stringify(t21Meta, null, 2)}\n`, "utf8");
+    const t21TargetAbs = path.join(root, "T21 目标 文件夹");
+    const mdLocal1 = await client.callTool({
+      name: "app_export_markdown",
+      arguments: {
+        canvasPath: t21CanvasRel, scope: "canvas", preview: false,
+        targetDir: t21TargetAbs, openAfter: true, appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(mdLocal1.isError, undefined, mdLocal1.content && mdLocal1.content[0] && mdLocal1.content[0].text);
+    const mdLocalData1 = mdLocal1.structuredContent;
+    assert.equal(mdLocalData1.written, true, "T21 Markdown 导出应回报已真实落盘");
+    assert.equal(mdLocalData1.preview, false, "T21 落盘导出不应标成 preview");
+    assert.equal(mdLocalData1.base64, "", "T21 落盘导出不再重复返回 base64");
+    assert.equal(mdLocalData1.opened, false, "T21 自动化环境不应弹出资源管理器");
+    assert.ok(String(mdLocalData1.openNote).includes("不自动弹出资源管理器"), "T21 openAfter 应说明当前环境不自动弹出");
+    assert.equal(path.dirname(mdLocalData1.outputDir), t21TargetAbs, "T21 Markdown 输出目录应在目标文件夹下");
+    assert.ok(path.basename(mdLocalData1.outputDir).startsWith("T21-导出测试-markdown"), "T21 Markdown 输出子目录名不对");
+    assert.ok(mdLocalData1.outputRel.startsWith("T21 目标 文件夹/"), "T21 outputRel 应是工作区相对路径");
+    assert.equal(mdLocalData1.writtenFiles.includes("README.md"), true, "T21 Markdown 导出缺 README.md");
+    assert.equal(mdLocalData1.writtenFiles.includes(t21ImgRel), true, "T21 Markdown 导出缺带空格图片资源");
+    assert.equal(mdLocalData1.fileCount, mdLocalData1.writtenFiles.length, "T21 fileCount 与落盘清单数量不一致");
+    assert.ok(mdLocalData1.totalBytes > 0, "T21 落盘字节总数应大于 0");
+    for (const rel of mdLocalData1.writtenFiles) {
+      const stat21 = await fs.stat(path.join(mdLocalData1.outputDir, ...rel.split("/")));
+      assert.equal(stat21.isFile(), true, `T21 导出文件没有真实落盘：${rel}`);
+    }
+    let imageLinkEncoded21 = false;
+    let readmeObsidian21 = false;
+    for (const rel of mdLocalData1.writtenFiles.filter((item) => item.endsWith(".md"))) {
+      const content21 = await fs.readFile(path.join(mdLocalData1.outputDir, ...rel.split("/")), "utf8");
+      if (content21.includes("assets/T21%20图%20甲.png")) imageLinkEncoded21 = true;
+      if (rel === "README.md" && content21.includes("Obsidian") && content21.includes("%20")) readmeObsidian21 = true;
+    }
+    assert.equal(imageLinkEncoded21, true, "T21 Markdown 相对链接应把空格编码成 %20 供 Obsidian 识别");
+    assert.equal(readmeObsidian21, true, "T21 README 应说明 Obsidian 打开与 %20 编码");
+    const exportedImg21 = await fs.readFile(path.join(mdLocalData1.outputDir, ...t21ImgRel.split("/")));
+    assert.deepEqual([...exportedImg21], [...tinyPng21], "T21 Markdown 导出图片字节不一致");
+    const mdLocal2 = await client.callTool({
+      name: "app_export_markdown",
+      arguments: {
+        canvasPath: t21CanvasRel, scope: "canvas", preview: false,
+        targetDir: t21TargetAbs, openAfter: false, appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(mdLocal2.isError, undefined, mdLocal2.content && mdLocal2.content[0] && mdLocal2.content[0].text);
+    assert.notEqual(mdLocal2.structuredContent.outputDir, mdLocalData1.outputDir, "T21 第二次导出应新建不同子目录，不覆盖旧导出");
+    assert.ok(path.basename(mdLocal2.structuredContent.outputDir).startsWith("T21-导出测试-markdown-2"), "T21 同名导出目录应自动加序号");
+    await fs.access(mdLocalData1.outputDir);
+    const mdLocalRel = await client.callTool({
+      name: "app_export_markdown",
+      arguments: {
+        canvasPath: t21CanvasRel, scope: "canvas", preview: false,
+        targetDir: "T21-相对导出", openAfter: false, appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(mdLocalRel.isError, undefined, mdLocalRel.content && mdLocalRel.content[0] && mdLocalRel.content[0].text);
+    assert.equal(path.dirname(mdLocalRel.structuredContent.outputDir), path.join(root, "T21-相对导出"), "T21 相对目标文件夹应按工作区根目录解析");
+    assert.ok(mdLocalRel.structuredContent.outputRel.startsWith("T21-相对导出/"), "T21 相对导出 outputRel 不对");
+    const backupLocal = await client.callTool({
+      name: "app_export_backup",
+      arguments: {
+        canvasPath: t21CanvasRel, preview: false,
+        targetDir: t21TargetAbs, openAfter: false, appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(backupLocal.isError, undefined, backupLocal.content && backupLocal.content[0] && backupLocal.content[0].text);
+    const backupLocalData = backupLocal.structuredContent;
+    assert.equal(backupLocalData.written, true, "T21 结构化备份应回报已真实落盘");
+    assert.equal(backupLocalData.base64, "", "T21 结构化备份落盘后不再重复返回 base64");
+    for (const rel of ["T21-导出测试.canvas", "T21-导出测试.canvas.meta.json", "backup-manifest.json", t21ImgRel]) {
+      assert.equal(backupLocalData.writtenFiles.includes(rel), true, `T21 结构化备份落盘清单缺 ${rel}`);
+      const stat21 = await fs.stat(path.join(backupLocalData.outputDir, ...rel.split("/")));
+      assert.equal(stat21.isFile(), true, `T21 结构化备份未真实落盘：${rel}`);
+    }
+    const backupCanvasOnDisk21 = JSON.parse(await fs.readFile(path.join(backupLocalData.outputDir, "T21-导出测试.canvas"), "utf8"));
+    assert.deepEqual(backupCanvasOnDisk21, t21Canvas, "T21 结构化备份画布内容不一致");
+    const backupImg21 = await fs.readFile(path.join(backupLocalData.outputDir, ...t21ImgRel.split("/")));
+    assert.deepEqual([...backupImg21], [...tinyPng21], "T21 结构化备份图片字节不一致");
+    const backupManifest21 = JSON.parse(await fs.readFile(path.join(backupLocalData.outputDir, "backup-manifest.json"), "utf8"));
+    assert.equal(backupManifest21.assets.some((item) => item.path === t21ImgRel), true, "T21 备份校验清单缺带空格图片");
+    const noTokenExport21 = await client.callTool({
+      name: "app_export_markdown",
+      arguments: {
+        canvasPath: t21CanvasRel, scope: "canvas", preview: false,
+        targetDir: path.join(root, "T21-无凭证"), openAfter: false,
+      },
+    });
+    assert.equal(noTokenExport21.isError, true, "T21 带 targetDir 但没有宿主凭证应被拒");
+    assert.ok(String(noTokenExport21.content[0].text).includes("宿主凭证"), "T21 无凭证拒收提示缺宿主凭证说明");
+    await assert.rejects(fs.access(path.join(root, "T21-无凭证")), "T21 无凭证不应创建目标文件夹");
+    const blockedFile21 = path.join(root, "T21-目标是文件.txt");
+    await fs.writeFile(blockedFile21, "not a folder", "utf8");
+    const badTarget21 = await client.callTool({
+      name: "app_export_markdown",
+      arguments: {
+        canvasPath: t21CanvasRel, scope: "canvas", preview: false,
+        targetDir: blockedFile21, openAfter: false, appToken: APP_TOKEN,
+      },
+    });
+    assert.equal(badTarget21.isError, true, "T21 targetDir 指向文件时应报错");
+    const badTargetText21 = String(badTarget21.content[0].text);
+    assert.ok(badTargetText21.includes("无法写入目标文件夹") && badTargetText21.includes("不是文件夹"), "T21 targetDir 指向文件的失败原因不清楚");
+    const previewTarget21 = await client.callTool({
+      name: "app_export_backup",
+      arguments: { canvasPath: t21CanvasRel, preview: true, targetDir: t21TargetAbs, appToken: APP_TOKEN },
+    });
+    assert.equal(previewTarget21.isError, true, "T21 preview=true 与 targetDir 同时传入应被拒");
+    assert.ok(String(previewTarget21.content[0].text).includes("preview=true 只预览不写盘"), "T21 preview 与 targetDir 冲突提示不清楚");
+    ok("T21 真实落盘：Markdown 包与结构化备份写入目标本地文件夹逐字节一致，相对链接 %20 可识别，二次导出不覆盖，无凭证 / 目标为文件 / preview 冲突均给可读拒绝");
+
+    // 74.7 界面与桥接静态接线：本地文件夹选择、工作区 exports 通道、格式清单提示。
+    const exportSrc21 = await fs.readFile(path.join(HERE, "..", "src", "ui", "ExportPanel.jsx"), "utf8");
+    const appSrc21 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+    const bridgeSrc21 = await fs.readFile(path.join(HERE, "..", "src", "mcp", "bridge.js"), "utf8");
+    const helpSrc21 = await fs.readFile(path.join(HERE, "..", "src", "ui", "ShortcutHelp.jsx"), "utf8");
+    const sheetSrc21 = await fs.readFile(path.join(HERE, "..", "src", "ui", "SheetModal.jsx"), "utf8");
+    const serverSrc21 = await fs.readFile(SERVER, "utf8");
+    const standaloneSrc21 = await fs.readFile(STANDALONE, "utf8");
+    const formatsSrc21 = await fs.readFile(path.join(HERE, "..", "src", "core", "file-formats.js"), "utf8");
+    const exportBundleSrc21 = await fs.readFile(path.join(HERE, "..", "src", "core", "export-bundle.js"), "utf8");
+    const cssSrc21 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+    assert.ok(exportSrc21.includes("window.showDirectoryPicker") && exportSrc21.includes("parseZip(base64ToBytes") && exportSrc21.includes('targetDir: "exports"') && exportSrc21.includes("openAfter: true"), "T21 ExportPanel 缺本地文件夹选择或工作区 exports 落盘通道");
+    assert.ok(exportSrc21.includes("选择本地文件夹并写入") && exportSrc21.includes("存到工作区 exports/ 并打开") && exportSrc21.includes("readableFolderError"), "T21 ExportPanel 缺按钮文案或可读失败原因");
+    assert.ok(appSrc21.includes("planImportBatch") && appSrc21.includes("importGridPositions") && appSrc21.includes("unsupportedFormatMessage"), "T21 App 缺格式规划、网格排布或不支持格式提示");
+    assert.equal(appSrc21.includes("offset = i * PASTE_STEP"), false, "T21 App 不应回到旧的 32px 斜向导入错峰");
+    assert.ok(bridgeSrc21.includes('"app_export_markdown"') && bridgeSrc21.includes('"app_export_backup"'), "T21 bridge 的 TOKEN_TOOLS 未包含两个导出工具");
+    assert.ok(helpSrc21.includes("可导入的文件格式") && helpSrc21.includes("formatListDetailedText") && helpSrc21.includes("epub"), "T21 ShortcutHelp 缺格式清单说明");
+    assert.ok(sheetSrc21.includes("sheet-media-hint") && sheetSrc21.includes("formatListText"), "T21 SheetModal 缺支持格式提示");
+    assert.ok(serverSrc21.includes('"list_supported_formats"') && serverSrc21.includes("writePlanFilesToFolder") && serverSrc21.includes("PDF_LIMIT_MIB"), "T21 server 缺格式清单工具、落盘辅助或新 PDF 上限引用");
+    assert.ok(standaloneSrc21.includes("64 * 1024 * 1024"), "T21 standalone 请求体上限没有放宽到 64 MiB");
+    assert.ok(formatsSrc21.includes('".epub": "电子书"') && formatsSrc21.includes("PDF_BATCH_LIMIT"), "T21 格式模块缺 epub 说明或 PDF 批次上限");
+    assert.ok(exportBundleSrc21.includes("%20") && exportBundleSrc21.includes("Obsidian"), "T21 导出模块缺 Obsidian 链接编码或说明");
+    assert.ok(cssSrc21.includes(".sheet-media-hint"), "T21 styles.css 缺替换区格式提示样式");
+    ok("T21 静态接线：本地文件夹选择 / 工作区 exports 落盘 / 桥接凭证工具 / 格式清单提示 / 64 MiB 请求体上限全部到位");
+
+    // 74.8 静态红线：T21 相关改动文件、构建产物与 T21 断言自身零纯白、零禁用词。
+    const pureWhiteHex21 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+    const pureWhiteRgb21 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+    const banned21 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+    const distSrc21 = await fs.readFile(path.join(HERE, "..", "dist", "app.html"), "utf8");
+    const distClean21 = distSrc21.replace(/--xy-(?:node-boxshadow-hover|attribution-background-color)-default:\s*[^;]+;/g, "");
+    const storeSrc21 = await fs.readFile(path.join(HERE, "..", "src", "core", "canvas-store.js"), "utf8");
+    for (const [name21, text21] of [
+      ["file-formats.js", formatsSrc21],
+      ["server.mjs", serverSrc21],
+      ["standalone-server.mjs", standaloneSrc21],
+      ["bridge.js", bridgeSrc21],
+      ["canvas-store.js", storeSrc21],
+      ["export-bundle.js", exportBundleSrc21],
+      ["App.jsx", appSrc21],
+      ["SheetModal.jsx", sheetSrc21],
+      ["ShortcutHelp.jsx", helpSrc21],
+      ["ExportPanel.jsx", exportSrc21],
+      ["styles.css", cssSrc21],
+      ["dist/app.html", distClean21],
+    ]) {
+      assert.equal(pureWhiteHex21.test(text21), false, `T21 ${name21} 出现纯白字面量`);
+      assert.equal(pureWhiteRgb21.test(text21), false, `T21 ${name21} 出现纯白 rgb 写法`);
+      for (const word21 of banned21) assert.equal(text21.includes(word21), false, `T21 ${name21} 命中禁用词`);
+    }
+    const selfSrc21 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+    const selfStart21 = selfSrc21.indexOf('console.log("74) T21');
+    const selfEnd21 = selfSrc21.indexOf("console.log(`\\n全部", selfStart21);
+    assert.ok(selfStart21 > 0 && selfEnd21 > selfStart21, "T21 smoke.test.mjs 第 74 节定位失败");
+    const self21 = selfSrc21.slice(selfStart21, selfEnd21);
+    for (const word21 of banned21) assert.equal(self21.includes(word21), false, "T21 断言自身命中禁用词");
+    assert.equal(pureWhiteHex21.test(self21), false, "T21 断言自身出现纯白字面量");
+    assert.equal(pureWhiteRgb21.test(self21), false, "T21 断言自身出现纯白 rgb 写法");
+    ok("T21 静态红线：12 个改动 / 新增文件与构建产物、T21 断言自身均零纯白、零禁用词");
 
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {

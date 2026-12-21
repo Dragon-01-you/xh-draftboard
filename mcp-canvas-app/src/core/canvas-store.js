@@ -8,6 +8,7 @@ import { isWheelColor } from "./color-wheel.js";
 import { normalizeFolderIcon } from "./folder-icons.js";
 import { normalizePlaceholderFields } from "./placeholder-fields.js";
 import { sanitizeFoldGeometry } from "./group-fold.js";
+import { normalizeObsidianFileRef } from "./file-formats.js";
 
 /** 官方节点键（JSON Canvas 1.0）。 */
 export const STANDARD_NODE_KEYS = Object.freeze([
@@ -137,7 +138,7 @@ export function normalizeNode(raw) {
   if (str(raw.color)) node.color = str(raw.color);
   if (type === "text") node.text = str(raw.text);
   if (type === "file") {
-    node.file = str(raw.file);
+    node.file = normalizeObsidianFileRef(raw.file);
     if (str(raw.subpath)) node.subpath = str(raw.subpath);
   }
   if (type === "link") node.url = str(raw.url);

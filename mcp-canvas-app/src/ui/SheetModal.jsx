@@ -9,14 +9,13 @@ import {
   planBlueprintPreview,
 } from "../core/blueprint.js";
 import { cardCaptionOf, cardTitleOf } from "../core/canvas-store.js";
+import { REPLACE_ACCEPT, formatListText } from "../core/file-formats.js";
 
 /** 右侧读写栏能读的代码与日志后缀：双击这类文件卡直接滑出右侧栏。 */
 const TEXT_RE = /\.(md|markdown|txt|sql|json|csv|py|js|mjs|jsx|ts|tsx|html|css|log|ya?ml)$/i;
 const PDF_RE = /\.pdf$/i;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const VIDEO_RE = /\.(mp4|webm|mov)$/i;
-/** 替换媒体文件时的本机选择范围，与 app_import_asset 白名单保持一致。 */
-const REPLACE_ACCEPT = ".png,.jpg,.jpeg,.webp,.gif,.svg,.mp4,.webm,.mov,.pdf,.md,.markdown,.txt,.sql,.json,.csv,.py,.js,.mjs,.jsx,.ts,.tsx,.html,.css,.log,.yaml,.yml";
 
 /** 右侧栏宽度：默认 44%，可拖左边分隔条在 32%–78% 之间连续调宽；< 720px 自动铺满。 */
 const DRAWER_MIN = 32;
@@ -1019,6 +1018,7 @@ export function SheetModal({
                 </button>
                 {mediaError ? <span className="sheet-media-error" role="alert">{mediaError}</span> : null}
               </div>
+              <p className="sheet-media-hint">支持格式：{formatListText()}</p>
             </section>
           ) : null}
 

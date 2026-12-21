@@ -95,20 +95,33 @@ import {
   planStructuredBackup,
   toBase64,
 } from "./src/core/export-bundle.js";
+import {
+  ASSET_DIR,
+  IMAGE_LIMIT,
+  VIDEO_LIMIT,
+  IMPORT_TEXT_LIMIT,
+  PDF_LIMIT,
+  PDF_LIMIT_MIB,
+  PDF_INLINE_LIMIT,
+  PDF_INLINE_LIMIT_MIB,
+  IMAGE_MIME,
+  TEXT_MIME,
+  PDF_MIME,
+  VIDEO_MIME,
+  kindOfExtension,
+  mimeOfExtension,
+  formatListDetailedText,
+  unsupportedFormatMessage,
+  normalizeObsidianFileRef,
+  FORMAT_GROUPS,
+} from "./src/core/file-formats.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_HTML_PATH = path.join(HERE, "dist", "app.html");
 const APP_URI = "ui://canvas-mvp/app.html";
 const DEFAULT_CANVAS = "01-实战测试画布.canvas";
-const IMAGE_LIMIT = 4 * 1024 * 1024;
-const VIDEO_LIMIT = 15 * 1024 * 1024;
-const IMPORT_TEXT_LIMIT = 1 * 1024 * 1024;
-const PDF_LIMIT = 20 * 1024 * 1024;
-/** 超过这个大小的 PDF 不在纸面窗里内联，只回元信息，请用系统阅读器打开。 */
-const PDF_INLINE_LIMIT = 10 * 1024 * 1024;
 const TEXT_LIMIT = 100000;
 const INLINE_DATA_LIMIT = 700000;
-const ASSET_DIR = "assets";
 
 /** 知识卡历史快照的侧车目录：与主卡同目录，只增不删。 */
 const CARD_VERSIONS_DIR = ".card.versions";
@@ -184,35 +197,6 @@ const SEMANTIC_STRENGTH = Object.freeze({
   note: "dashed",
   ref: "dashed",
 });
-
-const IMAGE_MIME = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-};
-const TEXT_MIME = {
-  ".md": "text/markdown",
-  ".txt": "text/plain",
-  ".sql": "text/plain",
-  ".json": "application/json",
-  ".csv": "text/csv",
-  ".py": "text/x-python",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".jsx": "text/plain",
-  ".ts": "text/plain",
-  ".tsx": "text/plain",
-  ".html": "text/html",
-  ".css": "text/css",
-  ".log": "text/plain",
-  ".yaml": "text/yaml",
-  ".yml": "text/yaml",
-};
-const PDF_MIME = { ".pdf": "application/pdf" };
-const VIDEO_MIME = { ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime" };
 
 function parseArgs(argv) {
   const out = { root: "", log: "" };
@@ -386,17 +370,13 @@ function relOf(target) {
   return path.relative(VAULT_ROOT, target).split(path.sep).join("/");
 }
 
-/** 按扩展名判资源类别：image / pdf / text / video，其余返回空串。 */
+/** 按扩展名判资源类别：image / pdf / text / video，其余返回空串（清单见 file-formats.js）。 */
 function kindOfExt(ext) {
-  if (IMAGE_MIME[ext]) return "image";
-  if (PDF_MIME[ext]) return "pdf";
-  if (TEXT_MIME[ext]) return "text";
-  if (VIDEO_MIME[ext]) return "video";
-  return "";
+  return kindOfExtension(ext);
 }
 
 function mimeOf(ext) {
-  return IMAGE_MIME[ext] || PDF_MIME[ext] || TEXT_MIME[ext] || VIDEO_MIME[ext] || "application/octet-stream";
+  return mimeOfExtension(ext);
 }
 
 function mbLabel(bytes) {
@@ -1982,7 +1962,7 @@ registerAppTool(
 
       if (PDF_MIME[ext]) {
         if (stat.size > PDF_LIMIT) {
-          return fail(`PDF 超过 20 MiB 上限（当前 ${(stat.size / 1024 / 1024).toFixed(1)} MiB），请直接用系统阅读器打开`);
+          return fail(`PDF 超过 ${PDF_LIMIT_MIB} MiB 上限（当前 ${(stat.size / 1024 / 1024).toFixed(1)} MiB），请直接用系统阅读器打开`);
         }
         // 大 PDF 不往界面里灌 base64：只回元信息，让纸面窗提示改用系统打开。
         if (stat.size > PDF_INLINE_LIMIT) {
@@ -1994,7 +1974,7 @@ registerAppTool(
               mimeType: "application/pdf",
               bytes: stat.size,
               inline: false,
-              note: "这份 PDF 超过 10 MiB，点「用系统打开」交给本机阅读器更稳。",
+              note: `这份 PDF 超过 ${PDF_INLINE_LIMIT_MIB} MiB，点「用系统打开」交给本机阅读器更稳。`,
             },
           };
         }
@@ -2067,6 +2047,32 @@ server.registerTool(
   },
 );
 
+server.registerTool(
+  "list_supported_formats",
+  {
+    title: "列出支持的文件格式与上限",
+    description: "只读返回当前支持拖入 / 导入的文件格式清单、单份大小上限与单批份数上限；不支持的扩展名会在导入时立即给出提示。",
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  },
+  async () => ({
+    content: [textBlock(`支持格式：${formatListDetailedText()}。单批最多 30 份文件、其中 PDF 最多 20 份；附件统一落在 ${ASSET_DIR}/。`)],
+    structuredContent: {
+      text: formatListDetailedText(),
+      attachmentDir: ASSET_DIR,
+      formats: FORMAT_GROUPS.map((group) => ({
+        id: group.id,
+        label: group.label,
+        extensions: [...group.extensions],
+        limit: group.limit,
+      })),
+      batchLimits: { total: 30, pdf: 20 },
+      pdfLimitMiB: PDF_LIMIT_MIB,
+      pdfInlineLimitMiB: PDF_INLINE_LIMIT_MIB,
+    },
+  }),
+);
+
 registerAppTool(
   server,
   "app_import_asset",
@@ -2091,7 +2097,7 @@ registerAppTool(
       const ext = path.extname(base).toLowerCase();
       const kind = kindOfExt(ext);
       if (!kind) {
-        return fail(`不支持的文件格式：${ext || "无扩展名"}。可拖入图片 .png/.jpg/.jpeg/.webp/.gif/.svg、PDF .pdf、文本与代码 .md/.txt/.sql/.json/.csv/.py/.js/.mjs/.jsx/.ts/.tsx/.html/.css/.log/.yaml/.yml、短视频 .mp4/.webm/.mov`);
+        return fail(unsupportedFormatMessage(base));
       }
       const rawBase64 = typeof (args && args.base64) === "string" ? args.base64 : "";
       if (!rawBase64) return fail("缺少文件内容（base64 为空）");
@@ -2103,7 +2109,8 @@ registerAppTool(
       const limit = limitByKind[kind] || IMAGE_LIMIT;
       if (buf.length > limit) {
         const label = labelByKind[kind] || "文件";
-        return fail(`${label}超过 ${mbLabel(limit)} 上限（当前 ${(buf.length / 1024 / 1024).toFixed(2)} MiB），请压缩或换小文件`);
+        const extra = kind === "pdf" ? "；PDF 单批最多同时导入 20 份，请分批拖入" : "";
+        return fail(`${label}超过 ${mbLabel(limit)} 上限（当前 ${(buf.length / 1024 / 1024).toFixed(2)} MiB）${extra}，请压缩或换小文件`);
       }
 
       const dir = path.join(VAULT_ROOT, ASSET_DIR);
@@ -2122,8 +2129,14 @@ registerAppTool(
       await resolveInsideVaultRealPath(target);
       await fs.writeFile(target, buf);
 
-      const filePath = relOf(target);
-      const structured = { filePath, kind, bytes: buf.length, mimeType: mimeOf(ext) };
+      const filePath = normalizeObsidianFileRef(relOf(target));
+      const structured = {
+        filePath,
+        kind,
+        bytes: buf.length,
+        mimeType: mimeOf(ext),
+        attachmentDir: ASSET_DIR,
+      };
       // T10-2：图片顺手把真实宽高回给前端，占位卡原地替换时直接按原图比例更新节点尺寸。
       if (kind === "image") {
         const dims = imageSizeOf(buf, ext);
@@ -5292,24 +5305,179 @@ server.registerTool(
   },
 );
 
+// —— T21：导出 / 备份写入目标本地文件夹（真实落盘 + 可读失败原因） ——
+
+/** 把 Node 文件系统错误翻译成用户能看懂的一句中文原因。 */
+function readableFsError(err) {
+  const code = err && err.code ? String(err.code) : "";
+  if (code === "EACCES" || code === "EPERM") return "没有写入权限（请换一个有权限的文件夹）";
+  if (code === "ENOENT") return "路径不存在或盘符不可用";
+  if (code === "ENOSPC") return "磁盘空间不足";
+  if (code === "EROFS") return "目标位置是只读的";
+  if (code === "ENOTDIR") return "路径中有同名文件挡住了文件夹";
+  if (code === "EEXIST") return "同名文件夹已存在且无法新建子目录";
+  if (code === "EBUSY") return "目标文件夹正被其他程序占用";
+  if (code === "EINVAL" || code === "ENAMETOOLONG") return "路径或文件名不合法";
+  return (err && err.message) ? String(err.message) : "未知文件系统错误";
+}
+
+/**
+ * 解析目标本地文件夹：绝对路径直接使用；相对路径按工作区根目录解析且不得越出工作区。
+ * 用户主目录简写 ~ 会展开为当前系统用户目录。
+ */
+function resolveExportTargetDir(input) {
+  const raw = String(input ?? "").trim();
+  if (!raw) throw new Error("目标文件夹路径为空：请填写本地文件夹路径（工作区内相对路径如 exports，或本机绝对路径）");
+  if (raw.includes("\0")) throw new Error("目标文件夹路径包含非法空字符");
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  let expanded = raw;
+  if (home && (raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\"))) {
+    expanded = path.join(home, raw === "~" ? "" : raw.slice(2));
+  }
+  const abs = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(VAULT_ROOT, expanded);
+  if (!path.isAbsolute(expanded)) {
+    const rel = path.relative(VAULT_ROOT, abs);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`相对目标文件夹不能越出工作区：${raw}（要写到别处请填绝对路径）`);
+    }
+  }
+  return { abs, display: raw };
+}
+
+function safeExportDirName(name) {
+  const cleaned = String(name || "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
+    .replace(/[. ]+$/g, "")
+    .trim();
+  return cleaned || "export";
+}
+
+/** 在目标文件夹内找一个不重名的子目录（xxx、xxx-2、xxx-3…），不覆盖旧导出。 */
+async function createFreshExportSubdir(baseAbs, desiredName) {
+  const rootName = safeExportDirName(desiredName);
+  for (let index = 1; index <= 999; index += 1) {
+    const candidateName = index === 1 ? rootName : `${rootName}-${index}`;
+    const candidate = path.join(baseAbs, candidateName);
+    try {
+      await fs.mkdir(candidate);
+      return candidate;
+    } catch (err) {
+      if (err && err.code === "EEXIST") continue;
+      throw err;
+    }
+  }
+  throw new Error(`同名导出目录过多，无法创建「${rootName}」的新副本`);
+}
+
+/** 把导出计划里的文件逐个写进目标文件夹下的独立子目录，并回传真实落盘清单。 */
+async function writePlanFilesToFolder(plan, options = {}) {
+  const target = resolveExportTargetDir(options.targetDir);
+  let baseStat;
+  try {
+    baseStat = await statSafe(target.abs);
+  } catch (err) {
+    throw new Error(`无法访问目标文件夹「${target.display}」：${readableFsError(err)}`);
+  }
+  if (baseStat && !baseStat.isDirectory()) {
+    throw new Error(`无法写入目标文件夹「${target.display}」：目标路径不是文件夹`);
+  }
+  if (!baseStat) {
+    try {
+      await fs.mkdir(target.abs, { recursive: true });
+    } catch (err) {
+      throw new Error(`无法创建目标文件夹「${target.display}」：${readableFsError(err)}`);
+    }
+  }
+  let outputDir = "";
+  const writtenFiles = [];
+  let totalBytes = 0;
+  try {
+    outputDir = await createFreshExportSubdir(target.abs, options.folderName || "export");
+    for (const file of Array.isArray(plan.files) ? plan.files : []) {
+      const rel = String(file && file.path ? file.path : "").replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!rel) throw new Error("导出条目缺少相对路径");
+      if (rel.split("/").some((part) => part === ".." || part === ".")) {
+        throw new Error(`导出条目路径不安全：${rel}`);
+      }
+      const dest = path.resolve(outputDir, rel);
+      const inside = path.relative(outputDir, dest);
+      if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) {
+        throw new Error(`导出条目越出输出目录：${rel}`);
+      }
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      if (file.bytes !== undefined && file.bytes !== null) {
+        const buf = Buffer.from(file.bytes);
+        await fs.writeFile(dest, buf);
+        totalBytes += buf.length;
+      } else {
+        const text = String(file.content ?? "");
+        await fs.writeFile(dest, text, "utf8");
+        totalBytes += Buffer.byteLength(text, "utf8");
+      }
+      writtenFiles.push(rel);
+    }
+  } catch (err) {
+    if (outputDir) await fs.rm(outputDir, { recursive: true, force: true }).catch(() => {});
+    if (err && err.message && (err.message.includes("导出条目") || err.message.includes("无法写入目标文件夹"))) throw err;
+    throw new Error(`写入目标文件夹「${target.display}」失败：${readableFsError(err)}；已清理未完成的输出目录，原文件未动`);
+  }
+  let opened = false;
+  let openNote = "";
+  if (options.openAfter) {
+    if (process.platform === "win32" && process.env.XH_NO_SPAWN !== "1") {
+      try {
+        const child = spawn("explorer.exe", [outputDir], { detached: true, stdio: "ignore" });
+        child.unref();
+        opened = true;
+      } catch {
+        openNote = "文件已写入，但自动打开资源管理器失败，请按 outputDir 手动打开";
+      }
+    } else {
+      openNote = "文件已写入；当前环境不自动弹出资源管理器，请按 outputDir 手动打开";
+    }
+  }
+  const relToVault = path.relative(VAULT_ROOT, outputDir);
+  const outputRel = relToVault && !relToVault.startsWith("..") && !path.isAbsolute(relToVault)
+    ? relToVault.split(path.sep).join("/")
+    : "";
+  return {
+    targetDir: target.abs,
+    displayTargetDir: target.display,
+    outputDir,
+    outputRel,
+    writtenFiles,
+    fileCount: writtenFiles.length,
+    totalBytes,
+    opened,
+    openNote,
+  };
+}
+
 registerAppTool(
   server,
   "app_export_markdown",
   {
-    title: "导出 Markdown 包（预览与下载）",
-    description: "按整个画布 / 当前文件夹 / 选中卡片规划 Markdown 包：先返回文件树预览、摘要与缺资源清单；preview 为 false 时额外返回标准 ZIP 的 base64（真实资产字节随包）。",
+    title: "导出 Markdown 包（预览 / 下载 / 写本地文件夹）",
+    description: "按整个画布 / 当前文件夹 / 选中卡片规划 Markdown 包：先返回文件树预览、摘要与缺资源清单；preview 为 false 时返回标准 ZIP 的 base64（真实资产字节随包）；填写 targetDir 时把同样的文件真实写入该目标本地文件夹下的独立子目录（不覆盖旧导出），失败返回可读原因。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，缺省用当前画布"),
       scope: z.string().optional().describe("canvas（整个画布）/ folder（当前文件夹）/ selection（选中卡片）"),
       folderId: z.string().optional().describe("scope=folder 时的文件夹代表节点 id"),
       selectedIds: z.array(z.string()).optional().describe("scope=selection 时选中的节点 id 列表"),
       preview: z.boolean().optional().describe("true 只返回预览（文件树、摘要、缺资源）；默认 false 同时打包 ZIP"),
+      targetDir: z.string().optional().describe("本地目标文件夹：绝对路径，或相对工作区根目录（如 exports）；填写后真实写入该文件夹下的新子目录"),
+      openAfter: z.boolean().optional().describe("targetDir 写入成功后是否用系统文件管理器打开输出目录（Windows 生效；自动化环境只回路径）"),
       appToken: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
   async (args) => {
     try {
+      const targetDirRaw = typeof (args && args.targetDir) === "string" ? args.targetDir.trim() : "";
+      if (targetDirRaw) assertHostToken(args, "app_export_markdown");
+      if (targetDirRaw && args && args.preview) {
+        return fail("preview=true 只预览不写盘；要写入目标文件夹请设 preview=false");
+      }
       const target = await resolveCanvasPathReal(args && args.canvasPath);
       const data = await readCanvas(target);
       if (!data.exists) return fail(`画布不存在：${relOf(target)}`);
@@ -5325,7 +5493,7 @@ registerAppTool(
         canvasName: path.basename(target).replace(/\.canvas$/i, ""),
       });
       const preview = Boolean(args && args.preview);
-      const zipBytes = preview ? null : buildZipFromPlan(plan);
+      const zipBytes = preview || targetDirRaw ? null : buildZipFromPlan(plan);
       const filesMeta = plan.files.map((file) => ({
         path: file.path,
         size: file.bytes !== undefined ? file.bytes.length : Buffer.byteLength(String(file.content || ""), "utf8"),
@@ -5335,6 +5503,29 @@ registerAppTool(
       const note = plan.missingAssets.length
         ? `；缺少资源 ${plan.missingAssets.length} 项（已写入 missingAssets 与 README）`
         : "";
+      if (targetDirRaw) {
+        const written = await writePlanFilesToFolder(plan, {
+          targetDir: targetDirRaw,
+          folderName: `${plan.summary.canvasName}-markdown`,
+          openAfter: Boolean(args && args.openAfter),
+        });
+        return {
+          content: [textBlock(`已写入本地文件夹 ${written.outputDir}（${written.fileCount} 个文件，${written.totalBytes} 字节）${written.openNote ? `；${written.openNote}` : ""}；Markdown 包：${plan.summary.text}${note}`)],
+          structuredContent: {
+            preview: false,
+            written: true,
+            ...written,
+            fileName,
+            mimeType: "application/zip",
+            tree: plan.tree,
+            files: filesMeta,
+            missingAssets: plan.missingAssets,
+            summary: plan.summary,
+            sizeBytes: written.totalBytes,
+            base64: "",
+          },
+        };
+      }
       return {
         content: [textBlock(preview
           ? `Markdown 包预览：${plan.summary.text}${note}`
@@ -5361,17 +5552,24 @@ registerAppTool(
   server,
   "app_export_backup",
   {
-    title: "导出结构化备份（预览与下载）",
-    description: "规划结构化备份包：官方 JSON Canvas 1.0 + 完整 .meta.json + 真实 assets 字节 + 可选成长日志 + backup-manifest.json 校验清单；默认打包 ZIP 返回 base64，preview=true 只看文件树与摘要。",
+    title: "导出结构化备份（预览 / 下载 / 写本地文件夹）",
+    description: "规划结构化备份包：官方 JSON Canvas 1.0 + 完整 .meta.json + 真实 assets 字节 + 可选成长日志 + backup-manifest.json 校验清单；默认打包 ZIP 返回 base64，preview=true 只看文件树与摘要；填写 targetDir 时把同样的文件真实写入目标本地文件夹下的独立子目录（不覆盖旧导出），失败返回可读原因。",
     inputSchema: {
       canvasPath: z.string().optional().describe("画布路径，缺省用当前画布"),
       preview: z.boolean().optional().describe("true 只返回预览；默认 false 同时打包 ZIP"),
+      targetDir: z.string().optional().describe("本地目标文件夹：绝对路径，或相对工作区根目录（如 exports）；填写后真实写入该文件夹下的新子目录"),
+      openAfter: z.boolean().optional().describe("targetDir 写入成功后是否用系统文件管理器打开输出目录（Windows 生效；自动化环境只回路径）"),
       appToken: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
   async (args) => {
     try {
+      const targetDirRaw = typeof (args && args.targetDir) === "string" ? args.targetDir.trim() : "";
+      if (targetDirRaw) assertHostToken(args, "app_export_backup");
+      if (targetDirRaw && args && args.preview) {
+        return fail("preview=true 只预览不写盘；要写入目标文件夹请设 preview=false");
+      }
       const target = await resolveCanvasPathReal(args && args.canvasPath);
       const data = await readCanvas(target);
       if (!data.exists) return fail(`画布不存在：${relOf(target)}`);
@@ -5383,7 +5581,7 @@ registerAppTool(
         growthLog,
       });
       const preview = Boolean(args && args.preview);
-      const zipBytes = preview ? null : buildZipFromPlan(plan);
+      const zipBytes = preview || targetDirRaw ? null : buildZipFromPlan(plan);
       const filesMeta = plan.files.map((file) => ({
         path: file.path,
         size: file.bytes !== undefined ? file.bytes.length : Buffer.byteLength(String(file.content || ""), "utf8"),
@@ -5391,6 +5589,30 @@ registerAppTool(
       }));
       const fileName = `${plan.summary.canvasName}-backup.zip`;
       const note = plan.missingAssets.length ? `；缺少资源 ${plan.missingAssets.length} 项` : "";
+      if (targetDirRaw) {
+        const written = await writePlanFilesToFolder(plan, {
+          targetDir: targetDirRaw,
+          folderName: `${plan.summary.canvasName}-backup`,
+          openAfter: Boolean(args && args.openAfter),
+        });
+        return {
+          content: [textBlock(`已写入本地文件夹 ${written.outputDir}（${written.fileCount} 个文件，${written.totalBytes} 字节）${written.openNote ? `；${written.openNote}` : ""}；结构化备份：${plan.summary.text}${note}`)],
+          structuredContent: {
+            preview: false,
+            written: true,
+            ...written,
+            fileName,
+            mimeType: "application/zip",
+            tree: plan.tree,
+            files: filesMeta,
+            missingAssets: plan.missingAssets,
+            summary: plan.summary,
+            manifest: plan.manifest,
+            sizeBytes: written.totalBytes,
+            base64: "",
+          },
+        };
+      }
       return {
         content: [textBlock(preview
           ? `结构化备份预览：${plan.summary.text}${note}`

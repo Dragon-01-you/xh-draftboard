@@ -129,6 +129,12 @@ import {
   skipHarnessGate,
   switchHarnessMode,
 } from "../core/harness-shell.js";
+import {
+  IMPORTABLE_RE,
+  importGridPositions,
+  planImportBatch,
+  unsupportedFormatMessage,
+} from "../core/file-formats.js";
 
 const NODE_TYPES = {
   card: CardNode,
@@ -145,8 +151,7 @@ const NARROW_MAX = 560;
 const BG_PATTERN_KEY = "cmv-bg-pattern";
 const VIEWPORT_KEY_PREFIX = "cmv-viewport:";
 const PASTE_STEP = 32;
-/** 能直接拖进工作区 assets/ 的文件：图片、短视频、PDF、文本与数据。 */
-const IMPORTABLE_RE = /\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|pdf|md|markdown|txt|sql|json|csv|py|js|mjs|jsx|ts|tsx|html|css|log|ya?ml)$/i;
+/** 能直接拖进工作区 assets/ 的文件白名单与批次上限统一在 file-formats.js（Node 服务端与界面同源）。 */
 const MIME_EXT = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -1774,7 +1779,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     }
     const name = String(file.name || "");
     if (!IMPORTABLE_RE.test(name)) {
-      notify(`这个文件类型不支持替换：${name || "未命名文件"}`);
+      notify(`这个文件不能替换当前卡片：${unsupportedFormatMessage([name])}`);
       return { ok: false, reason: "unsupported" };
     }
     try {
@@ -3311,22 +3316,26 @@ function clearInhale(stackId) {
     }
   }
 
-  /** 多文件拖入 / 粘贴统一入口：按 32px 斜向错开落点，绝不把几张叠在同一像素上。 */
+  /**
+   * 多文件拖入 / 粘贴统一入口：先过格式与批次上限（file-formats.js），
+   * 再按可见网格槽位落点，行距列距都大于临时文件摞阈值，避免刚拖进来的 PDF 被成摞藏住。
+   */
   async function importMediaFiles(files, startPos, options = {}) {
     const list = Array.from(files || []).filter(Boolean);
     if (!list.length) return [];
-    const accepted = [];
-    for (const file of list) {
-      const name = String(file.name || "");
-      if (IMPORTABLE_RE.test(name)) accepted.push(file);
-      else notify(`跳过不支持的文件：${name || "未命名"}`);
+    const plan = planImportBatch(list);
+    if (plan.blocking) {
+      notify(plan.message);
+      return [];
     }
+    if (plan.message) notify(plan.message);
+    const accepted = plan.accepted;
     if (!accepted.length) return [];
     const origin = startPos || { x: 160, y: 160 };
+    const slots = importGridPositions(accepted.length, origin);
     const created = [];
     for (let i = 0; i < accepted.length; i += 1) {
-      const offset = i * PASTE_STEP;
-      const made = await importDropped(accepted[i], { x: origin.x + offset, y: origin.y + offset }, options);
+      const made = await importDropped(accepted[i], slots[i], options);
       if (made && made.id) created.push(made);
     }
     return created;
@@ -3435,8 +3444,8 @@ function clearInhale(stackId) {
       notify(`已把占位卡原地换成真图 ${imported.filePath.split("/").pop() || imported.filePath}（位置与连线不变，可撤销）`);
       if (images.length > 1) {
         const origin = {
-          x: (Number(latest.position?.x) || 0) + 32,
-          y: (Number(latest.position?.y) || 0) + 32,
+          x: (Number(latest.position?.x) || 0) + 384,
+          y: (Number(latest.position?.y) || 0),
         };
         importMediaFiles(images.slice(1), origin);
       }
@@ -4926,21 +4935,17 @@ function clearInhale(stackId) {
           if (file) files.push(file);
         }
       }
-      const media = files.filter((file) => {
-        const name = String((file && file.name) || "");
-        return IMPORTABLE_RE.test(name) || /^(image|video)\//i.test(String((file && file.type) || ""));
-      });
-      if (media.length) {
+      if (files.length) {
         event.preventDefault();
         pasteHandledAtRef.current = Date.now();
-        const named = media.map((file, index) => nameClipboardFile(file, index));
+        const named = files.map((file, index) => nameClipboardFile(file, index));
         // T10-2：当前选中「待补真图」占位卡时，粘贴图片原地替换它；否则照旧贴在视口中心。
         const selectedPlaceholder = nodesRef.current.find((item) => {
           if (!item || !item.selected) return false;
           const entry = (metaRef.current.nodesMeta || {})[item.id];
           return Boolean(entry && entry.placeholder === true);
         });
-        if (selectedPlaceholder) {
+        if (selectedPlaceholder && named.some((file) => isImageFileName(String((file && file.name) || "")) || /^image\//i.test(String((file && file.type) || "")))) {
           replacePlaceholderWithFiles(selectedPlaceholder.id, named);
           return;
         }

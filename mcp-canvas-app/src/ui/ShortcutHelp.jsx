@@ -4,6 +4,7 @@ import {
   KEYBOARD_SHORTCUTS,
   MOUSE_ACTIONS,
 } from "../core/interaction-grammar.js";
+import { formatListDetailedText, IMPORT_BATCH_LIMIT, PDF_BATCH_LIMIT } from "../core/file-formats.js";
 
 /**
  * V13 键鼠帮助：从左下 ? 圆钮或键盘 ? 打开，Esc 关闭，Tab 在面板内可达。
@@ -126,6 +127,14 @@ export function ShortcutHelp({ open = false, onClose }) {
               </li>
             ))}
           </ul>
+        </section>
+
+        <section className="shortcut-help-section" aria-label="可导入的文件格式">
+          <h3 className="shortcut-help-subtitle">可导入的文件格式</h3>
+          <p className="shortcut-help-lead">{formatListDetailedText()}。</p>
+          <p className="shortcut-help-lead">
+            单次最多同时导入 {IMPORT_BATCH_LIMIT} 份文件，其中 PDF 最多 {PDF_BATCH_LIMIT} 份；epub 等不支持的格式在拖入或粘贴时会立即提示并跳过。
+          </p>
         </section>
 
         <section className="shortcut-help-section" aria-label="Esc 逐层退出顺序">
