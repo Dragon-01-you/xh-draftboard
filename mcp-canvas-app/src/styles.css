@@ -6656,6 +6656,21 @@ html[data-theme="dark"] {
   transition: transform var(--dur-capsule) var(--ease-viscous);
 }
 .stack-shell.ff-fan .ff-fan-arrow { transform: rotate(180deg); }
+/* 掰开态把顶部圆钮与提示切成暖橙单点，和收拢态一眼分清。 */
+.stack-shell.ff-fan .ff-fan-btn {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--paper);
+  box-shadow: 0 0 0 2px var(--accent-line), 0 2px 8px rgba(16, 15, 15, 0.14);
+}
+.stack-shell.ff-fan .stack-hint { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  .ff-fan-btn,
+  .ff-fan-arrow,
+  .ff-fan-card {
+    transition: none;
+  }
+}
 
 /* 成员卡缩略从夹口向上扇形掰开：最多 4 张，260ms 空间令牌 + 90ms 接触令牌错峰。 */
 .ff-fan-layer {

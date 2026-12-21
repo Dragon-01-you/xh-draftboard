@@ -3,7 +3,7 @@
  * 只做纯数据换算，不碰 DOM、不碰磁盘。
  */
 
-import { cleanStandardCanvas, createEmptyMeta, isStackEntry, migrateRole } from "../core/canvas-store.js";
+import { cleanFolderTitle, cleanStandardCanvas, createEmptyMeta, folderTitleFromText, isStackEntry, migrateRole } from "../core/canvas-store.js";
 import { isBlueprintNode } from "../core/blueprint.js";
 import { computeFolderCollapsedSize } from "../core/folder-spatial.js";
 import { normalizePlaceholderFields } from "../core/placeholder-fields.js";
@@ -139,19 +139,37 @@ export function tintKeyOf(color) {
  * 没有 # 标题的纯正文卡也拿得到标题，远景因此不会出现空白方块。
  * maxChars 传 0 表示不截断，给近景整行显示用。
  */
-export function titleOf(text, maxChars = 26) {
-  const first = String(text || "")
-    .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean);
-  const clean = String(first || "")
-    .replace(/^#+\s*/, "")
-    .replace(/^[-*+]\s+/, "")
+const CARD_RULE_LINE = /^([-*_])(?:\s*\1){2,}$/;
+
+/** 卡片标题单行清洗：剥掉 Markdown 标记；只剩星号 / 符号的残片不算标题。 */
+function markdownLineOf(line) {
+  let text = String(line ?? "").trim();
+  text = text
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
     .replace(/^>\s*/, "")
     .replace(/`/g, "")
-    .replace(/\*\*/g, "")
-    .replace(/\s+/g, " ")
+    .replace(/\*\*|__|~~/g, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
     .trim();
+  text = text
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .trim();
+  return text.replace(/\s+/g, " ").trim();
+}
+
+export function titleOf(text, maxChars = 26) {
+  let clean = "";
+  for (const rawLine of String(text || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || CARD_RULE_LINE.test(trimmed)) continue;
+    const candidate = markdownLineOf(trimmed);
+    if (!candidate || /^[\s*_~`-]+$/.test(candidate)) continue;
+    clean = candidate;
+    break;
+  }
   if (!clean) return "";
   const limit = Number(maxChars);
   if (!Number.isFinite(limit) || limit <= 0) return clean;
@@ -169,15 +187,11 @@ export function bodyLinesOf(text, skipFirst = true) {
 
 /** 中景用的那句核心摘要：标题之外的首行有效正文，没有就回退空串。 */
 export function firstSummaryLineOf(text, skipFirst = true) {
-  const first = bodyLinesOf(text, skipFirst).map((line) => line.trim()).find(Boolean);
-  return String(first || "")
-    .replace(/^#+\s*/, "")
-    .replace(/^[-*+]\s+/, "")
-    .replace(/^>\s*/, "")
-    .replace(/`/g, "")
-    .replace(/\*\*/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const first = bodyLinesOf(text, skipFirst)
+    .map((line) => line.trim())
+    .find((line) => line && !CARD_RULE_LINE.test(line));
+  const cleaned = markdownLineOf(first || "");
+  return /^[\s*_~`-]+$/.test(cleaned) ? "" : cleaned;
 }
 
 /** 卡面高度的上下界：下界留一行标题，上界一屏能读完，超过就交给卡内滚动。 */
@@ -351,7 +365,7 @@ export function toFlowNodes(canvas, meta) {
     if (!isStackEntry({ nodesMeta }, node.id)) continue;
     stacks.push({
       id: node.id,
-      title: String(entry.stackTitle || titleOf(node.text || node.label || "") || "未命名文件夹"),
+      title: cleanFolderTitle(entry.stackTitle) || folderTitleFromText(node.text || node.label || "") || "未命名文件夹",
       collapsed: entry.collapsed !== false,
       memberIds: (Array.isArray(entry.memberIds) ? entry.memberIds : []).filter((id) => id !== node.id),
       fanLayout: entry.fanLayout === "list" ? "list" : "grid",
@@ -761,7 +775,7 @@ export function toCanvas(nodes, edges) {
         width: Number.isFinite(nativeWidth) && nativeWidth > 0 ? Math.round(nativeWidth) : base.width,
         height: Number.isFinite(nativeHeight) && nativeHeight > 0 ? Math.round(nativeHeight) : base.height,
         type: "text",
-        text: String(node.data?.stackTitle || "未命名文件夹"),
+        text: cleanFolderTitle(node.data?.stackTitle) || "未命名文件夹",
       });
     } else {
       official.push({ ...base, type: "text", text: String(node.data?.text || "") });

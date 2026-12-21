@@ -3,6 +3,7 @@ import { ColorWheel } from "./ColorWheel.jsx";
 import { ColorDots } from "./CardNode.jsx";
 import { tintKeyOf } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
+import { cleanFolderTitle } from "../core/canvas-store.js";
 import {
   describeFolderColorSelection,
   readSelectedFolders,
@@ -91,7 +92,7 @@ export function ContextCapsule({
   const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
   const multi = selectedNodes.length >= 2;
   const folderTitle = folders.length === 1
-    ? String(folders[0].data?.stackTitle || "未命名文件夹")
+    ? (cleanFolderTitle(folders[0].data?.stackTitle) || "未命名文件夹")
     : "";
   const labelText = info.canColor
     ? (folders.length === 1 ? folderTitle : `已选 ${selectedNodes.length} 项`)

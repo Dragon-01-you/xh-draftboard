@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { cleanFolderTitle } from "../core/canvas-store.js";
 import { titleOf } from "./canvas-model.js";
 import {
   FOLDER_SNAP_RADIUS,
@@ -213,7 +214,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
     () => order.map((id) => nodeById.get(id)).filter(Boolean),
     [order, nodeById],
   );
-  const title = String(entry.stackTitle || titleOf(orderedMembers[0]?.data?.text || "") || "未命名文件夹");
+  const title = cleanFolderTitle(entry.stackTitle) || titleOf(orderedMembers[0]?.data?.text || "") || "未命名文件夹";
 
   const stageRef = useRef(null);
   const paperRef = useRef(null);
@@ -308,6 +309,12 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
 
   const close = () => {
     if (typeof api.collapseStack === "function") api.collapseStack();
+  };
+
+  // 重命名与双击标题共用：先收拢内部画布，再让文件夹本体进入原地改名态。
+  const startRename = () => {
+    close();
+    if (typeof api.beginRenameStack === "function") api.beginRenameStack(stackId);
   };
 
   // 内部舞台按面板实际宽高重新排槽位：不写盘、不动原生坐标。
@@ -515,7 +522,16 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
         <header className="stack-sheet-head">
           <div className="stack-sheet-title-block">
             <span className="stack-kicker">文件夹 · 内部吸附画布</span>
-            <h3 className="stack-sheet-title">{title}</h3>
+            <h3
+              className="stack-sheet-title"
+              title="双击就地改名"
+              onDoubleClick={(event) => {
+                event.stopPropagation();
+                startRename();
+              }}
+            >
+              {title}
+            </h3>
           </div>
           <span className="stack-sheet-count">{orderedMembers.length} 项</span>
           {adaptive.compactGrid ? (
@@ -534,10 +550,7 @@ export function StackSheet({ stackId, meta, nodes, narrow, highlightedMemberId =
             className="text-btn ff-stage-rename"
             aria-label="重命名文件夹"
             title="收起内部画布并就地改名：回车或失焦确认，Esc 还原旧名"
-            onClick={() => {
-              close();
-              if (typeof api.beginRenameStack === "function") api.beginRenameStack(stackId);
-            }}
+            onClick={startRename}
           >
             重命名
           </button>
