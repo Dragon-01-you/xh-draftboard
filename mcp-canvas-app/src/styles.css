@@ -281,8 +281,25 @@ html[data-theme="dark"] {
   opacity: 0;
   transition: opacity var(--dur-contact) var(--ease-viscous);
 }
+/* T19：可见圆点仍 7px，伪元素把隐形命中热区放大到 22px，并给出清晰的十字光标反馈。 */
+.react-flow__handle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: transparent;
+  pointer-events: auto;
+}
+.flow-wrap .react-flow__handle,
+.flow-wrap .react-flow__handle.connectionindicator { cursor: crosshair; }
+.flow-wrap .react-flow__edgeupdater { cursor: crosshair; }
 @media (hover: hover) and (pointer: fine) {
   .react-flow__node:hover .react-flow__handle { opacity: 0.55; }
+  .flow-wrap .react-flow__handle:hover { opacity: 1; }
 }
 .react-flow__handle.connectingfrom, .react-flow__handle.connectingto { opacity: 0.9; background: var(--orange); }
 .react-flow__connection-path { stroke: var(--orange); stroke-width: 1.2px; stroke-dasharray: 4 4; }
@@ -3508,6 +3525,25 @@ html[data-theme="dark"] {
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--paper);
 }
+/* T19：可见方块仍 6px，伪元素把隐形命中热区放大到 24px；八个边角各自给出对应方向的光标。 */
+.react-flow__resize-control.handle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  background: transparent;
+}
+.react-flow__resize-control.handle.left { cursor: ew-resize; }
+.react-flow__resize-control.handle.right { cursor: ew-resize; }
+.react-flow__resize-control.handle.top { cursor: ns-resize; }
+.react-flow__resize-control.handle.bottom { cursor: ns-resize; }
+.react-flow__resize-control.handle.top.left,
+.react-flow__resize-control.handle.bottom.right { cursor: nwse-resize; }
+.react-flow__resize-control.handle.top.right,
+.react-flow__resize-control.handle.bottom.left { cursor: nesw-resize; }
 
 /* 手拉定过高度的卡：正文超出就卡内滚动，不把字裁没。 */
 .card-node[data-height-locked="true"] .card-body {
@@ -4880,7 +4916,7 @@ html[data-theme="dark"] {
 .pen-overlay[data-tool="eraser"] { cursor: cell; }
 .pen-stroke { pointer-events: none; }
 
-/* —— 画笔三色小圆点：紧贴工具坞上方浮出，实色底不叠磨砂 —— */
+/* —— 画笔浮条：Flexoki 低饱和色板 + 主色，右侧三档粗细紧贴工具坞上方浮出，实色底不叠磨砂 —— */
 .pen-palette {
   position: absolute;
   left: 50%;
@@ -4889,6 +4925,7 @@ html[data-theme="dark"] {
   display: flex;
   align-items: center;
   gap: 7px;
+  max-width: calc(100vw - 24px);
   padding: 6px 10px;
   white-space: nowrap;
   background: var(--overlay);
@@ -4897,7 +4934,13 @@ html[data-theme="dark"] {
   box-shadow: var(--shadow-float);
   z-index: 21;
 }
+.pen-swatches,
+.pen-sizes { display: flex; align-items: center; gap: 6px; }
+.pen-sizes { gap: 3px; }
+.pen-sep { flex: none; width: 1px; height: 16px; background: var(--hairline); }
 .pen-dot {
+  position: relative;
+  flex: none;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -4906,7 +4949,30 @@ html[data-theme="dark"] {
   cursor: pointer;
 }
 .pen-dot[data-active="true"] { box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px #BC5215; }
+.pen-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+  cursor: pointer;
+  transition: color var(--dur-blend) var(--ease-viscous), background var(--dur-blend) var(--ease-viscous), border-color var(--dur-blend) var(--ease-viscous);
+}
+.pen-size[data-active="true"] { color: var(--ink); border-color: var(--hairline); background: var(--paper-muted); }
+.pen-size-line { display: inline-block; width: 12px; border-radius: 999px; background: currentColor; opacity: 0.85; }
+@media (hover: hover) and (pointer: fine) {
+  .pen-size:hover { color: var(--ink); background: var(--hairline-soft); }
+}
 .pen-tip { margin-left: 2px; font-size: var(--text-micro); color: var(--ink-3); }
+@media (max-width: 560px) {
+  .pen-palette { gap: 5px; padding: 5px 8px; }
+  .pen-tip { display: none; }
+}
 
 /* —— 检索命中来源标签：来自「文件夹名」 —— */
 .canvas-search-hit { display: flex; align-items: center; gap: 8px; }
