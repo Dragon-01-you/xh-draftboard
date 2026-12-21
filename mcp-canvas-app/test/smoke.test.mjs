@@ -32,6 +32,7 @@ import {
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
 import {
   findOpenViewportSlot,
+  viewportShowsAnyNode,
   viewportWorldRect,
 } from "../src/core/layout.js";
 import { isConflictCopyPath } from "../src/core/conflict-policy.js";
@@ -97,6 +98,7 @@ import {
   planUnstack,
   pruneGhostStackNodes,
   reconcileMeta,
+  sanitizeViewport,
 } from "../src/core/canvas-store.js";
 import {
   arcGeometry,
@@ -13220,6 +13222,188 @@ async function main() {
         assert.equal(pureWhiteRgb61.test(src61), false, `${name61} 出现纯白 rgb 写法`);
       }
       ok("T06 昼夜单一状态源：theme.js 统一读写根节点 / 存储 / Flexoki 变量并广播 xh-theme-change、订阅可退订、跨标签页 storage 同步；玄关、标本库、画布与导览全部接入同一套状态，无局部脱节；light → dark → light 往返单次调用即刻生效，零纯白零禁用词");
+    }
+
+    console.log("62) T07 旧标签页重载后节点可见性（Issue #39，覆盖 M-19 / N-011）");
+    {
+      const appDir62 = path.join(HERE, "..");
+      const read62 = (rel) => fs.readFile(path.join(appDir62, rel), "utf8");
+      const appSrc62 = await read62("src/ui/App.jsx");
+      const modelSrc62 = await read62("src/ui/canvas-model.js");
+      const storeSrc62 = await read62("src/core/canvas-store.js");
+      const layoutSrc62 = await read62("src/core/layout.js");
+      const cssSrc62 = await read62("src/styles.css");
+      const distSrc62 = await read62("dist/app.html");
+
+      // 62.1 根因一：首帧节点必须有顶层宽高，不能等 ResizeObserver 量完才 visible
+      const canvas62 = {
+        nodes: [
+          { id: "c1", type: "text", x: 120, y: 80, width: 360, height: 220, text: "### 正文卡\n\n正文" },
+          { id: "g1", type: "group", x: 0, y: 0, width: 900, height: 640, label: "分组" },
+          { id: "f1", type: "file", x: 600, y: 20, width: 420, height: 300, file: "assets/a.png" },
+          { id: "s1", type: "text", x: 700, y: 500, width: 900, height: 700, text: "### 文件夹代表\n\n旧尺寸" },
+          { id: "m1", type: "text", x: 1200, y: 520, width: 300, height: 180, text: "### 成员一" },
+          { id: "m2", type: "text", x: 1240, y: 720, width: 300, height: 180, text: "### 成员二" },
+        ],
+        edges: [],
+      };
+      const meta62 = {
+        ...createEmptyMeta(),
+        nodesMeta: {
+          c1: { role: "claim" },
+          g1: {},
+          f1: {},
+          s1: { role: "stack", container: "folder", stackTitle: "收起的文件夹", memberIds: ["m1", "m2"], collapsed: true, folderIcon: "" },
+          m1: { role: "fact" },
+          m2: { role: "fact" },
+        },
+      };
+      const flow62 = toFlowNodes(canvas62, meta62);
+      const byId62 = new Map(flow62.map((n) => [n.id, n]));
+      assert.equal(flow62.length, 6, "夹具应产出 6 个 flow 节点");
+      for (const id62 of ["c1", "g1", "f1", "s1", "m1", "m2"]) {
+        const fn62 = byId62.get(id62);
+        assert.ok(fn62, `缺少 flow 节点 ${id62}`);
+        assert.ok(Number.isFinite(fn62.width) && fn62.width > 0, `${id62} 缺顶层 width，首帧会卡在 visibility: hidden`);
+        assert.ok(Number.isFinite(fn62.height) && fn62.height > 0, `${id62} 缺顶层 height，首帧会卡在 visibility: hidden`);
+        assert.equal(fn62.style.width, fn62.width, `${id62} 顶层 width 与 style.width 不一致`);
+        assert.equal(fn62.style.height, fn62.height, `${id62} 顶层 height 与 style.height 不一致`);
+      }
+      assert.equal(byId62.get("c1").width, 360);
+      assert.equal(byId62.get("c1").height, 220);
+      assert.equal(byId62.get("g1").type, "frame");
+      assert.equal(byId62.get("g1").width, 900);
+      assert.equal(byId62.get("f1").type, "media");
+      assert.equal(byId62.get("f1").width, 420);
+      const stack62 = byId62.get("s1");
+      assert.equal(stack62.type, "stack");
+      assert.equal(stack62.width, stack62.data.adaptiveWidth, "stack 顶层 width 没跟上自适应收拢尺寸");
+      assert.equal(stack62.height, stack62.data.adaptiveHeight, "stack 顶层 height 没跟上自适应收拢尺寸");
+      assert.equal(stack62.style.width, stack62.data.adaptiveWidth);
+      assert.equal(stack62.style.height, stack62.data.adaptiveHeight);
+      assert.notEqual(stack62.width, 900, "stack 顶层 width 仍用盘面旧尺寸，会反过来压掉自适应尺寸");
+      assert.notEqual(stack62.height, 700, "stack 顶层 height 仍用盘面旧尺寸，会反过来压掉自适应尺寸");
+      const badDimFlow62 = toFlowNodes(
+        { nodes: [{ id: "nd1", type: "text", x: 0, y: 0, width: 0, height: -8, text: "### 缺尺寸" }], edges: [] },
+        createEmptyMeta(),
+      );
+      assert.equal(badDimFlow62[0].width, undefined, "非法宽度不应写成顶层 width，应交给测量接管");
+      assert.equal(badDimFlow62[0].height, undefined, "非法高度不应写成顶层 height，应交给测量接管");
+      assert.ok(modelSrc62.includes("width: dim(node.width)"), "canvas-model.js 未给普通节点写顶层 width");
+      assert.ok(modelSrc62.includes("height: dim(node.height)"), "canvas-model.js 未给普通节点写顶层 height");
+
+      // 62.2 根因二：视口合法性兜底 + 可见性判定
+      assert.equal(sanitizeViewport(null), null);
+      assert.equal(sanitizeViewport({}), null);
+      assert.equal(sanitizeViewport({ x: Number.NaN, y: 0, zoom: 1 }), null, "非有限 x 应判无效");
+      assert.equal(sanitizeViewport({ x: 0, y: 0, zoom: 0 }), null, "零缩放应判无效");
+      assert.equal(sanitizeViewport({ x: 0, y: 0, zoom: -1 }), null, "负缩放应判无效");
+      assert.equal(sanitizeViewport({ x: -999999, y: -999999, zoom: 0.12 }), null, "离谱平移应判无效并回退全览");
+      assert.equal(sanitizeViewport({ x: 1e12, y: 0, zoom: 1 }), null, "超大平移应判无效");
+      assert.equal(sanitizeViewport({ x: 120, y: -80, zoom: 5 }).zoom, 2, "过大缩放未夹回上限 2");
+      assert.equal(sanitizeViewport({ x: 120, y: -80, zoom: 0.001 }).zoom, 0.12, "过小缩放未夹回下限 0.12");
+      assert.equal(sanitizeViewport({ x: 12, y: 34, zoom: 0.5 }).x, 12);
+      assert.equal(sanitizeViewport({ x: 0, y: 0, zoom: 0.1 }, { minZoom: 0.2, maxZoom: 1.5 }).zoom, 0.2, "未遵守自定义缩放下限");
+      assert.equal(sanitizeViewport({ x: 0, y: 0, zoom: 9 }, { minZoom: 0.2, maxZoom: 1.5 }).zoom, 1.5, "未遵守自定义缩放上限");
+      const sanitizedHeavy62 = sanitizeViewport({ x: -240, y: -120, zoom: 0.05 });
+      assert.equal(sanitizedHeavy62.zoom, 0.12, "越界缩放未夹回 0.12");
+
+      const nodeA62 = { id: "a", position: { x: 6000, y: 300 }, width: 320, height: 200, hidden: false };
+      const nodeHidden62 = { id: "b", position: { x: 6000, y: 300 }, width: 320, height: 200, hidden: true };
+      assert.equal(viewportShowsAnyNode({ x: -1066.4436594022623, y: 146.84154310544997, zoom: 0.2086443095498723, w: 1258, h: 702 }, [nodeA62], null), true, "真实保存视口应能看到节点");
+      assert.equal(viewportShowsAnyNode({ x: -1066.4436594022623, y: 146.84154310544997, zoom: 0.2086443095498723 }, [nodeA62], { w: 1258, h: 702 }), true, "缺 w/h 时应按容器尺寸判定");
+      assert.equal(viewportShowsAnyNode({ x: -999999, y: -999999, zoom: 0.12, w: 1258, h: 702 }, [nodeA62], null), false, "过期异常视口应判为看不到任何节点");
+      assert.equal(viewportShowsAnyNode({ x: 999999, y: 999999, zoom: 0.5, w: 1258, h: 702 }, [nodeA62], null), false, "反方向异常视口应判为看不到任何节点");
+      assert.equal(viewportShowsAnyNode({ ...sanitizedHeavy62, w: 1258, h: 702 }, [nodeA62], null), false, "缩放被夹回后仍落空的视口应判为看不到节点");
+      assert.equal(viewportShowsAnyNode({ x: -1066.44, y: 146.84, zoom: 0.2086, w: 1258, h: 702 }, [nodeHidden62], null), false, "隐藏节点不应算作可见");
+      assert.equal(viewportShowsAnyNode({ x: -1066.44, y: 146.84, zoom: 0.2086 }, [nodeA62], null), false, "容器尺寸缺失时不能误判可见");
+      assert.equal(viewportShowsAnyNode({ x: -1066.44, y: 146.84, zoom: 0.2086, w: 1258, h: 702 }, [], null), false, "空画布不应误判可见");
+      // 真实重载视口：把夹具节点平移到真实画布常用的右下方世界坐标再判定
+      const realFlow62 = flow62.map((node62, index62) => ({
+        ...node62,
+        position: { x: 6000 + index62 * 420, y: 300 + (index62 % 2) * 260 },
+      }));
+      assert.equal(viewportShowsAnyNode({ x: -1066.4436594022623, y: 146.84154310544997, zoom: 0.2086443095498723, w: 1258, h: 702 }, realFlow62, null), true, "合法视口应能看到真实坐标上的节点");
+      assert.equal(viewportShowsAnyNode({ x: -999999, y: -999999, zoom: 0.12, w: 1258, h: 702 }, realFlow62, null), false, "极端视口在真实节点流上应判不可见");
+
+      // 62.3 根因三：不按视口裁剪 + 首帧相机重试 / 可见性唤醒 / applyLoad 接线
+      assert.ok(appSrc62.includes("onlyRenderVisibleElements={false}"), "ReactFlow 未显式关闭 onlyRenderVisibleElements");
+      assert.equal((appSrc62.match(/onlyRenderVisibleElements/g) || []).length, 1, "onlyRenderVisibleElements 出现多次或写法不受控");
+      assert.equal(/onlyRenderVisibleElements=\{true\}|onlyRenderVisibleElements(?!=\{false\})/.test(appSrc62), false, "onlyRenderVisibleElements 仍被裸开");
+      assert.ok(appSrc62.includes("fitView={false}"), "fitView 仍应由控制器接管，防止 ReactFlow 首帧自带取景抢跑");
+      assert.ok(appSrc62.includes("sanitizeViewport(readSavedViewport(nextDoc.canvasPath) || nextMeta.viewport)"), "applyLoad 未对 savedViewport 过合法性兜底");
+      assert.ok(appSrc62.includes("function cancelPendingCamera()"), "缺取消待办相机的出口");
+      assert.ok(appSrc62.includes("function trySettlePendingCamera()"), "缺首帧相机落位函数");
+      assert.ok(/function requestFit\(delay = 90\) \{[\s\S]*?pendingCameraRef\.current = \{ kind: "fit" \};[\s\S]*?scheduleCameraSettle\(delay\);/.test(appSrc62), "requestFit 未登记待办相机并调度落位");
+      assert.ok(/function restoreViewport\(viewport, delay = 90\) \{[\s\S]*?const safe = sanitizeViewport\(viewport\);[\s\S]*?if \(!safe\) \{[\s\S]*?requestFit\(delay\);[\s\S]*?pendingCameraRef\.current = \{ kind: "restore", viewport: safe \};/.test(appSrc62), "restoreViewport 未做合法性兜底或未登记待办还原");
+      assert.ok(appSrc62.includes("viewportShowsAnyNode(safe, visibleNodes, { w: viewW, h: viewH })"), "还原前缺可见性交集校验");
+      assert.ok(appSrc62.includes('pendingCameraRef.current = { kind: "fit" };'), "可见性校验不通过时未降级回全览");
+      assert.ok(appSrc62.includes('if (typeof document !== "undefined" && document.hidden) return;'), "后台标签页里仍会抢先落位相机");
+      assert.ok(appSrc62.includes("if (!inst || viewW <= 0 || viewH <= 0)"), "容器尺寸未就绪时未重试");
+      assert.ok(appSrc62.includes('result && typeof result.then === "function"'), "未识别 fitView 返回的 Promise<boolean>");
+      assert.ok(appSrc62.includes("if (!settled) {"), "fitView resolve(false) 时没有重试分支");
+      assert.ok(appSrc62.includes("cameraAttemptRef.current >= 20"), "相机重试缺次数上限");
+      assert.ok(appSrc62.includes("scheduleCameraSettle(160)"), "相机重试缺延时调度");
+      assert.ok(appSrc62.includes("window.requestAnimationFrame(run)"), "唤醒后未等测量回填帧");
+      for (const evt62 of ["visibilitychange", "pageshow", "focus", "resize"]) {
+        assert.ok(appSrc62.includes(`addEventListener("${evt62}", wakePendingCamera)`), `唤醒监听缺 ${evt62}`);
+        assert.ok(appSrc62.includes(`removeEventListener("${evt62}", wakePendingCamera)`), `卸载清理缺 ${evt62}`);
+      }
+      assert.ok((appSrc62.match(/cancelPendingCamera\(\)/g) || []).length >= 8, "显式操作相机前未统一取消旧的待办相机");
+      assert.ok(/function applyLoad\(result, options = \{\}\) \{\s*cancelPendingCamera\(\);/.test(appSrc62), "applyLoad 开头未清掉上一轮的待办相机");
+      assert.ok(/function applyLocal\(canvasObj, metaObj, canvasPath\) \{\s*cancelPendingCamera\(\);/.test(appSrc62), "applyLocal 未清掉待办相机");
+      assert.ok(/function fitAll\(\) \{\s*cancelPendingCamera\(\);/.test(appSrc62), "fitAll 未清掉待办相机");
+      assert.ok(/function resetZoom\(\) \{\s*cancelPendingCamera\(\);/.test(appSrc62), "resetZoom 未清掉待办相机");
+      assert.ok(appSrc62.includes("const safe = sanitizeViewport(raw);"), "readSavedViewport 未做合法性校验");
+      assert.equal(appSrc62.includes("zoom: Math.min(2, Math.max(0.12, zoom))"), false, "readSavedViewport 仍私自手写缩放夹取而不走统一校验");
+      assert.ok(appSrc62.includes("function readSavedViewport("), "readSavedViewport 缺失");
+      assert.ok(appSrc62.includes("localStorage.getItem(VIEWPORT_KEY_PREFIX + canvasPath)"), "localStorage 视口读取键被改动");
+
+      // 62.4 CSS 无卡死隐藏规则 + dist 与源码同步
+      const cssRules62 = cssSrc62.replace(/\/\*[\s\S]*?\*\//g, "");
+      const hiddenRules62 = [...cssRules62.matchAll(/([^{}]+)\{([^{}]*visibility\s*:\s*hidden[^{}]*)\}/g)];
+      assert.ok(hiddenRules62.length >= 1, "样式表里找不到任何 visibility: hidden（夹具失效）");
+      for (const rule62 of hiddenRules62) {
+        assert.ok(rule62[1].includes(".ff-drag-ghost"), `发现非拖拽幽灵的 visibility: hidden 规则：${rule62[1].trim().slice(0, 80)}`);
+      }
+      for (const sel62 of [".react-flow__node", ".react-flow__viewport", ".flow-wrap"]) {
+        for (const rule62 of hiddenRules62) {
+          assert.equal(rule62[1].includes(sel62), false, `${sel62} 上出现常驻 visibility: hidden`);
+        }
+        const blockRe62 = new RegExp(`(^|[}\\s])${sel62.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{}]*\\{[^{}]*\\}`, "m");
+        const block62 = (cssRules62.match(blockRe62) || [""])[0];
+        assert.equal(/visibility\s*:\s*hidden/.test(block62), false, `${sel62} 规则块内出现 visibility: hidden`);
+        assert.equal(/(^|[;{])\s*opacity\s*:\s*0(?:\.0+)?\s*(;|})/.test(block62), false, `${sel62} 规则块内出现常驻 opacity: 0`);
+      }
+      const distHidden62 = [...distSrc62.matchAll(/([^{}<>]+)\{([^{}]*visibility\s*:\s*hidden[^{}]*)\}/g)];
+      assert.ok(distHidden62.length >= 1, "构建产物里找不到拖拽幽灵隐藏规则（夹具失效）");
+      for (const rule62 of distHidden62) {
+        assert.ok(rule62[1].includes(".ff-drag-ghost"), `dist/app.html 出现非拖拽幽灵的 visibility: hidden：${rule62[1].trim().slice(0, 80)}`);
+      }
+      assert.equal(/\.react-flow__node[^{}]*\{[^{}]*visibility\s*:\s*hidden/.test(distSrc62), false, "dist/app.html 给 .react-flow__node 写了常驻 visibility: hidden");
+      assert.equal(/\.react-flow__viewport[^{}]*\{[^{}]*visibility\s*:\s*hidden/.test(distSrc62), false, "dist/app.html 给 .react-flow__viewport 写了常驻 visibility: hidden");
+      assert.ok(distSrc62.includes("onlyRenderVisibleElements:!1"), "dist/app.html 未打进 onlyRenderVisibleElements={false} 的修复（请重新 npm run build）");
+      assert.equal(distSrc62.includes("onlyRenderVisibleElements:!0"), false, "dist/app.html 仍是旧的裁剪开启状态");
+      assert.ok(distSrc62.includes("visibilitychange"), "dist/app.html 未包含可见性唤醒逻辑");
+      assert.ok(distSrc62.includes("pageshow"), "dist/app.html 未包含 pageshow 唤醒逻辑");
+
+      // 62.5 静态红线：零纯白、零禁用词
+      const banned62 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const pureWhiteHex62 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb62 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      for (const [name62, src62] of [
+        ["App.jsx", appSrc62],
+        ["canvas-model.js", modelSrc62],
+        ["canvas-store.js", storeSrc62],
+        ["layout.js", layoutSrc62],
+        ["styles.css", cssSrc62],
+      ]) {
+        for (const word62 of banned62) assert.equal(src62.includes(word62), false, `${name62} 命中禁用词`);
+        assert.equal(pureWhiteHex62.test(src62), false, `${name62} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb62.test(src62), false, `${name62} 出现纯白 rgb 写法`);
+      }
+
+      ok("T07 旧标签页重载节点可见性：toFlowNodes 普通 / 分组 / 媒体 / 收拢文件夹全部带一致的顶层宽高（首帧即 visible）；sanitizeViewport 夹缩放判离谱平移、viewportShowsAnyNode 在真实与极端视口上正确判定并忽略隐藏节点；ReactFlow 显式关闭 onlyRenderVisibleElements，requestFit / restoreViewport 走待办相机 + Promise(false) 重试 + visibilitychange / pageshow / focus / resize 双帧唤醒，非法或落空视口降级全览；fitAll / resetZoom 等主动操作会取消待办；样式与构建产物只剩拖拽幽灵一条瞬态 visibility: hidden；零纯白零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

@@ -763,6 +763,30 @@ export function normalizeViewport(raw) {
   };
 }
 
+/** 画布真实可用的缩放上下限：与 ReactFlow 的 minZoom / maxZoom 对齐。 */
+export const VIEWPORT_ZOOM_MIN = 0.12;
+export const VIEWPORT_ZOOM_MAX = 2;
+/** 合法平移量的上限（屏幕像素）：超过这个量级只可能是过期 / 损坏数据，不当作可还原视口。 */
+export const VIEWPORT_TRANSLATE_LIMIT = 200000;
+
+/**
+ * 视口合法性兜底（重载还原前必过）：在 normalizeViewport 基础上把缩放夹进可用档位，
+ * 并把离谱平移判为 null，让调用方回退全览；避免过期 localStorage / 侧车视口把全部节点甩到屏外。
+ */
+export function sanitizeViewport(raw, options = {}) {
+  const vp = normalizeViewport(raw);
+  if (!vp) return null;
+  const rawMin = Number(options.minZoom);
+  const rawMax = Number(options.maxZoom);
+  const minZoom = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : VIEWPORT_ZOOM_MIN;
+  const maxZoom = Number.isFinite(rawMax) && rawMax >= minZoom ? rawMax : VIEWPORT_ZOOM_MAX;
+  if (Math.abs(vp.x) > VIEWPORT_TRANSLATE_LIMIT || Math.abs(vp.y) > VIEWPORT_TRANSLATE_LIMIT) return null;
+  return {
+    ...vp,
+    zoom: Math.min(maxZoom, Math.max(minZoom, vp.zoom)),
+  };
+}
+
 /** 选中节点 ID 列表归一：去空白、去重，只留字符串；不是数组返回 null。 */
 export function normalizeSelection(raw) {
   if (!Array.isArray(raw)) return null;

@@ -345,9 +345,14 @@ export function toFlowNodes(canvas, meta) {
   const mapped = (canvas.nodes || []).map((node) => {
     const entry = nodesMeta[node.id] || {};
     const proposal = byId.get(node.id) || null;
+    // v12 首帧可见性：把宽高同时写到节点顶层与 style。只写 style 时节点要等首次测量完成才可见，
+    // 旧标签页在后台重载、ResizeObserver 回调被浏览器挂起时会停在 visibility: hidden。
+    const dim = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : undefined);
     const common = {
       id: node.id,
       position: { x: node.x, y: node.y },
+      width: dim(node.width),
+      height: dim(node.height),
       style: { width: node.width, height: node.height },
       selected: false,
       hidden: false,
@@ -359,6 +364,8 @@ export function toFlowNodes(canvas, meta) {
       const size = computeFolderCollapsedSize(memberIds.length);
       return {
         ...common,
+        width: dim(size.width),
+        height: dim(size.height),
         style: { ...common.style, width: size.width, height: size.height },
         type: "stack",
         draggable: true,
