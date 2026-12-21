@@ -1,13 +1,13 @@
 # XH-思维稿桌 · xh-draftboard
 
-> 本地优先的 AI 思考画布：标准 JSON Canvas 1.0（Obsidian 原生可开）+ 本地 MCP 服务唯一写者（`server.mjs`，含 Prompts & Resources）+ 浏览器独立模式与回环 `127.0.0.1:8787/mcp`（`npm run standalone`，Bearer 令牌保护）+ 两档写入权限（自动 / 需确认）与改前审批 + 四角轻壳（`Esc` 逐层退出 / `?` 键鼠表）+ 空间文件夹（圆钮掰卡 / 内部 4 槽位磁吸 / 三档自适应 / 双圈 18 色调色圆球）+ 长文原地单一编辑面 + 蓝图三样张与消毒 + 零依赖 Markdown/备份 ZIP 导出恢复 + 可选 `problem-harness` 外挂壳（`L1–L4` 学会验收）+ Flexoki 双模与 `SailingToc` 交互导览。177 组冒烟断言，单文件 `dist/app.html`（1260.5 KiB，gzip 355.6 KiB，零外链）。
+> 本地优先的 AI 思考画布：标准 JSON Canvas 1.0（Obsidian 原生可开）+ 本地 MCP 服务唯一写者（`server.mjs`，含 Prompts & Resources）+ 浏览器独立模式与回环 `127.0.0.1:8787/mcp`（`npm run standalone`，Bearer 令牌保护）+ 两档写入权限（自动 / 需确认）与改前审批 + 四角轻壳（`Esc` 逐层退出 / `?` 键鼠表）+ 空间文件夹（圆钮掰卡 / 内部 4 槽位磁吸 / 三档自适应 / 双圈 18 色调色圆球）+ 长文原地单一编辑面 + 蓝图三样张与消毒 + 零依赖 Markdown/备份 ZIP 导出恢复 + 可选 `problem-harness` 外挂壳（`L1–L4` 学会验收）+ Flexoki 双模与 `SailingToc` 交互导览。231 组冒烟断言，29 个运行时工具（`listTools` 实测），单文件 `dist/app.html`（1318.5 KiB，gzip 372.4 KiB，零外链）。
 
 ## 核心文档
 
 - [README](https://github.com/Dragon-01-you/xh-draftboard#readme): 完整介绍、安装、快速开始与已实现特性
 - [Spec v2.0](https://github.com/Dragon-01-you/xh-draftboard/blob/main/docs/spec/xh-draftboard-spec-v2.0.md): V2 架构、安全权限、交互与视觉定稿规格
 - [更新日志](https://github.com/Dragon-01-you/xh-draftboard/blob/main/CHANGELOG.md): 改动记录与实测结果
-- [工作原理](https://github.com/Dragon-01-you/xh-draftboard#工作原理): 三层架构与三档写入权限
+- [工作原理](https://github.com/Dragon-01-you/xh-draftboard#工作原理): 三层架构、两档写入权限（`auto` / `confirm`）与 `actor` 边界
 - [常见问题](https://github.com/Dragon-01-you/xh-draftboard#常见问题): 高频疑问与边界
 - [对比同类项目](https://github.com/Dragon-01-you/xh-draftboard#对比同类项目): 与 Obsidian Canvas / Heptabase / Miro 的差异
 
@@ -16,7 +16,7 @@
 - [POSITIONING.md](https://github.com/Dragon-01-you/xh-draftboard/blob/main/POSITIONING.md): 定位、竞争替代品、四真四伪自检
 - [MESSAGE.md](https://github.com/Dragon-01-you/xh-draftboard/blob/main/MESSAGE.md): 一句话、三支柱、六条异议回应
 - [教学画布样例 05-工程思维写作.canvas](https://github.com/Dragon-01-you/xh-draftboard/blob/main/test-vault/05-%E5%B7%A5%E7%A8%8B%E6%80%9D%E7%BB%B4%E5%86%99%E4%BD%9C.canvas): 真实 JSON Canvas 1.0 画布（4 张 SVG 蓝图 + 6 张卡 + 4 条连线）
-- [知识卡片目录](https://github.com/Dragon-01-you/xh-draftboard/tree/main/test-vault/skills): 4 张默认 `.card.md`，带 trigger 与适用边界
+- [知识卡片目录](https://github.com/Dragon-01-you/xh-draftboard/tree/main/test-vault/skills): 5 张默认 `.card.md`，带 trigger 与适用边界
 - [package.json](https://github.com/Dragon-01-you/xh-draftboard/blob/main/mcp-canvas-app/package.json): 依赖、脚本与版本（v1.2.0）
 
 ## 引用与许可

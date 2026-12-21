@@ -26,7 +26,7 @@ jobs:
         working-directory: mcp-canvas-app
         run: npm ci
 
-      - name: Smoke tests (75 assertions)
+      - name: Smoke tests (231 assertions)
         working-directory: mcp-canvas-app
         run: npm test
 
