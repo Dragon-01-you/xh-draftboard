@@ -15730,6 +15730,212 @@ async function main() {
       ok("T15 静态红线：改动源文件、构建产物与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
     }
 
+    console.log("73) T19：画布工具手感（Issue #51，覆盖 F-009 / F-010 / F-011 / F-012 / F-015）");
+    {
+      const appDir73 = path.join(HERE, "..");
+      const uiDir73 = path.join(appDir73, "src", "ui");
+      const coreDir73 = path.join(appDir73, "src", "core");
+      const [app73, dock73, css73, card73, toolsSrc73, dist73] = await Promise.all([
+        fs.readFile(path.join(uiDir73, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir73, "Dock.jsx"), "utf8"),
+        fs.readFile(path.join(appDir73, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(uiDir73, "CardNode.jsx"), "utf8"),
+        fs.readFile(path.join(coreDir73, "canvas-tools.js"), "utf8"),
+        fs.readFile(path.join(appDir73, "dist", "app.html"), "utf8"),
+      ]);
+      const tools73 = await import("../src/core/canvas-tools.js");
+      const wheel73 = await import("../src/core/color-wheel.js");
+
+      // 73.1 画笔色板：主色赤陶橙 + Flexoki 低饱和色轮同源色，墨黑跟随主题墨色变量。
+      assert.equal(tools73.PEN_ACCENT_COLOR, "#BC5215", "T19 画笔主色应为界面暖橙");
+      assert.equal(tools73.DEFAULT_PEN_COLOR, tools73.PEN_ACCENT_COLOR, "T19 默认画笔色应为主色");
+      assert.ok(tools73.PEN_COLORS.length >= 6, "T19 画笔色板至少应包含主色与 5 档低饱和色");
+      assert.equal(tools73.PEN_COLORS[0].value, "#BC5215", "T19 主色应排在色板首位");
+      const paletteValues73 = tools73.PEN_COLORS.map((item) => item.value);
+      assert.equal(new Set(paletteValues73).size, paletteValues73.length, "T19 画笔色板不应有重复色值");
+      const paletteFixed73 = new Set([tools73.PEN_ACCENT_COLOR, "#24837B"]);
+      for (const item73 of tools73.PEN_COLORS) {
+        assert.ok(item73.key && item73.label && item73.value, "T19 画笔色板条目字段不全");
+        if (item73.value.startsWith("#") && !paletteFixed73.has(item73.value)) {
+          assert.equal(wheel73.isWheelColor(item73.value), true, `T19 画笔色 ${item73.value} 应来自 Flexoki 低饱和色轮`);
+        }
+      }
+      assert.equal(paletteValues73.includes("var(--ink)"), true, "T19 墨黑应跟随主题墨色变量");
+      assert.equal(tools73.isPenColor("#123456"), false, "T19 色板外色值不应通过校验");
+      assert.equal(tools73.normalizePenColor("#123456"), "#BC5215", "T19 非法画笔色应回落主色");
+      assert.equal(tools73.normalizePenColor("#7D9276"), "#7D9276", "T19 色板内色值应原样保留");
+
+      // 73.2 画笔粗细三档：细 / 中 / 粗对应真实线宽，荧光笔更粗且不超过落盘上限 24。
+      assert.equal(tools73.DEFAULT_PEN_SIZE, "s", "T19 默认粗细应保持细档");
+      assert.deepEqual(tools73.PEN_SIZES.map((size73) => size73.key), ["s", "m", "l"], "T19 粗细档位应为细 / 中 / 粗");
+      const penWidths73 = tools73.PEN_SIZES.map((size73) => tools73.strokeWidthFor("pen", size73.key));
+      const highWidths73 = tools73.PEN_SIZES.map((size73) => tools73.strokeWidthFor("highlighter", size73.key));
+      assert.deepEqual(penWidths73, [2, 4, 6], "T19 细笔三档线宽应为 2 / 4 / 6");
+      assert.deepEqual(highWidths73, [14, 18, 24], "T19 荧光笔三档线宽应为 14 / 18 / 24");
+      assert.ok(penWidths73[0] < penWidths73[1] && penWidths73[1] < penWidths73[2], "T19 细笔线宽应逐档变粗");
+      assert.ok(highWidths73.every((width73) => width73 <= 24), "T19 荧光笔线宽不得超过落盘上限 24");
+      assert.equal(tools73.strokeWidthFor("pen", "unknown"), 2, "T19 未知粗细档应回落到细档");
+      assert.ok(dock73.includes("penSize") && dock73.includes("onPenSize") && dock73.includes("PEN_SIZES") && dock73.includes("strokeWidthFor"), "T19 Dock 缺粗细档位接线");
+      assert.ok(dock73.includes('className="pen-swatches"') && dock73.includes('className="pen-sizes"') && dock73.includes('className="pen-size"'), "T19 Dock 缺色板 / 粗细分组结构");
+      assert.ok(dock73.includes("data-active={penSize === size.key}") && dock73.includes("aria-pressed={penSize === size.key}"), "T19 粗细按钮缺选中态与可访问语义");
+      assert.ok(app73.includes("const [penSize, setPenSize] = useState(DEFAULT_PEN_SIZE)"), "T19 App 缺画笔粗细状态");
+      assert.ok(app73.includes("width: strokeWidthFor(tool, penSizeRef.current)"), "T19 落笔线宽应由工具与粗细档计算");
+      const dockUse73 = app73.slice(app73.indexOf("<Dock"), app73.indexOf("/>", app73.indexOf("<Dock")));
+      assert.ok(dockUse73.includes("penSize={penSize}") && dockUse73.includes("onPenSize={setPenSize}"), "T19 App 未把粗细状态与回调接到 Dock");
+      assert.ok(css73.includes(".pen-swatches") && css73.includes(".pen-sizes") && css73.includes(".pen-size-line"), "T19 画笔浮条缺色板 / 粗细样式");
+
+      // 73.3 橡皮局部擦除纯函数：命中线段挖掉，剩余连续段拆成独立折线，整段擦完才移除。
+      assert.equal(tools73.pointSegmentDistance(5, 5, 0, 0, 10, 0), 5, "T19 点到线段距离应为垂距");
+      const untouched73 = tools73.splitStrokeByErase([[0, 0], [10, 0], [20, 0]], { x: 50, y: 50 }, 3);
+      assert.equal(untouched73.hit, false, "T19 远离笔画时不应命中");
+      assert.equal(untouched73.pieces.length, 1, "T19 未命中时应原样返回一段");
+      assert.deepEqual(untouched73.pieces[0], [[0, 0], [10, 0], [20, 0]], "T19 未命中时折线点序不应改变");
+      const mid73 = tools73.splitStrokeByErase([[0, 0], [10, 0], [20, 0], [30, 0], [40, 0]], { x: 20, y: 1 }, 3);
+      assert.equal(mid73.hit, true, "T19 擦中笔画中部应命中");
+      assert.equal(mid73.pieces.length, 2, "T19 中间擦中应拆成两段");
+      assert.deepEqual(mid73.pieces[0], [[0, 0], [10, 0]], "T19 拆分前半段应停在命中线段之前");
+      assert.deepEqual(mid73.pieces[1], [[30, 0], [40, 0]], "T19 拆分后半段应从命中线段之后接起");
+      const end73 = tools73.splitStrokeByErase([[0, 0], [10, 0], [20, 0], [30, 0]], { x: 0, y: 0 }, 2);
+      assert.equal(end73.hit, true, "T19 擦中笔画端点应命中");
+      assert.equal(end73.pieces.length, 1, "T19 只擦掉一端时应剩一段");
+      assert.deepEqual(end73.pieces[0], [[10, 0], [20, 0], [30, 0]], "T19 只擦掉一端时剩余点应完整保留");
+      const all73 = tools73.splitStrokeByErase([[0, 0], [10, 0]], { x: 5, y: 0 }, 3);
+      assert.equal(all73.hit, true, "T19 整段命中应命中");
+      assert.equal(all73.pieces.length, 0, "T19 整段命中应擦完");
+      const vert73 = tools73.splitStrokeByErase([[0, 0], [0, 10], [0, 20], [0, 30]], { x: 1, y: 15 }, 2);
+      assert.equal(vert73.pieces.length, 2, "T19 竖向笔画中部擦中应拆成两段");
+      assert.deepEqual(vert73.pieces[0], [[0, 0], [0, 10]], "T19 竖向拆分上段不对");
+      assert.deepEqual(vert73.pieces[1], [[0, 20], [0, 30]], "T19 竖向拆分下段不对");
+
+      // 73.4 橡皮整组标注：拆分续 id、保留样式、跳过文件夹内笔画、叠半个线宽。
+      const annotations73 = [
+        { id: "a73-split", tool: "pen", color: "#BC5215", width: 2, opacity: 1, points: [[0, 0], [10, 0], [20, 0], [30, 0], [40, 0]] },
+        { id: "a73-stack", tool: "pen", color: "#5F7488", width: 2, opacity: 1, stackId: "f73", points: [[0, 0], [10, 0], [20, 0], [30, 0], [40, 0]] },
+        { id: "a73-gone", tool: "pen", color: "#7D9276", width: 2, opacity: 1, points: [[100, 0], [110, 0]] },
+      ];
+      let seq73 = 0;
+      const erased73 = tools73.eraseAnnotationsAt(annotations73, { x: 20, y: 0 }, 3, () => `split-${seq73 += 1}`);
+      assert.equal(erased73.changed, true, "T19 擦中标注应报告已改动");
+      assert.equal(erased73.split, 1, "T19 中部擦中应记一次拆分");
+      assert.equal(erased73.removed, 0, "T19 尚有余段时不应移除整条标注");
+      const splitPieces73 = erased73.annotations.filter((ann73) => ann73.id === "a73-split" || String(ann73.id).startsWith("split-"));
+      assert.equal(splitPieces73.length, 2, "T19 拆分后应保留两段独立标注");
+      assert.equal(splitPieces73[0].id, "a73-split", "T19 首段应沿用原 id");
+      assert.equal(splitPieces73[1].id, "split-1", "T19 后续片段应发新 id");
+      assert.deepEqual(splitPieces73[0].points, [[0, 0], [10, 0]], "T19 首段点序不对");
+      assert.deepEqual(splitPieces73[1].points, [[30, 0], [40, 0]], "T19 次段点序不对");
+      for (const piece73 of splitPieces73) {
+        assert.equal(piece73.color, "#BC5215", "T19 拆分片段应保留原色");
+        assert.equal(piece73.width, 2, "T19 拆分片段应保留原线宽");
+        assert.equal(piece73.opacity, 1, "T19 拆分片段应保留原透明度");
+        assert.equal(piece73.tool, "pen", "T19 拆分片段应保留原工具");
+      }
+      const stackKept73 = erased73.annotations.find((ann73) => ann73.id === "a73-stack");
+      assert.ok(stackKept73 && stackKept73.points.length === 5, "T19 文件夹里的笔画不应被橡皮擦到");
+      const erasedWhole73 = tools73.eraseAnnotationsAt(annotations73, { x: 105, y: 0 }, 3, () => "unused");
+      assert.equal(erasedWhole73.removed, 1, "T19 整段擦完应移除一条标注");
+      assert.equal(erasedWhole73.annotations.some((ann73) => ann73.id === "a73-gone"), false, "T19 整段擦完的标注不应残留");
+      assert.equal(annotations73[0].points.length, 5, "T19 纯函数不应改动传入的原标注");
+      const thin73 = { id: "thin", tool: "pen", color: "#BC5215", width: 2, opacity: 1, points: [[0, 0], [40, 0]] };
+      const high73 = { id: "high", tool: "highlighter", color: "#BC5215", width: 24, opacity: 0.34, points: [[0, 0], [40, 0]] };
+      const nearEdge73 = tools73.eraseAnnotationsAt([thin73, high73], { x: 20, y: 9 }, 5, () => "x");
+      assert.equal(nearEdge73.annotations.some((ann73) => ann73.id === "thin"), true, "T19 细笔在 9px 外不应被擦");
+      assert.equal(nearEdge73.annotations.some((ann73) => ann73.id === "high"), false, "T19 粗荧光笔边缘 9px 内应被擦到");
+      const eraseFn73 = app73.slice(app73.indexOf("function eraseStrokesAt("), app73.indexOf("function onPenPointerDown("));
+      assert.ok(eraseFn73.includes("eraseAnnotationsAt(") && eraseFn73.includes("ERASER_TOLERANCE_PX / zoom"), "T19 App 橡皮应接入局部擦除纯函数");
+      assert.equal(app73.includes("annotations.filter((ann) => !hitIds.has(ann.id))"), false, "T19 App 不应再整笔过滤删除笔画");
+      assert.ok(eraseFn73.includes("eraseGestureRef") && app73.includes("eraseGestureRef.current = { pushed: false }") && eraseFn73.includes("gesture.pushed"), "T19 一次橡皮按压只压一步撤销");
+      assert.ok(eraseFn73.includes("() => newId()"), "T19 拆分片段应沿用 newId 生成新 id");
+
+      // 73.5 隐形热区与光标：只放大命中范围，可见圆点 7px / 可见缩放方块 6px 保持不变。
+      assert.deepEqual(
+        { handleVisual: tools73.HANDLE_VISUAL_PX, handleHit: tools73.HANDLE_HIT_PX, resizeVisual: tools73.RESIZE_HANDLE_VISUAL_PX, resizeHit: tools73.RESIZE_HIT_PX, reconnect: tools73.EDGE_RECONNECT_RADIUS, connect: tools73.CONNECTION_SNAP_RADIUS },
+        { handleVisual: 7, handleHit: 22, resizeVisual: 6, resizeHit: 24, reconnect: 14, connect: 24 },
+        "T19 热区常量数值不对",
+      );
+      const handleRule73 = (css73.match(/\.react-flow__handle\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(handleRule73.includes("width: 7px;") && handleRule73.includes("height: 7px;"), "T19 连线端点可见圆点应保持 7px");
+      const handleAfter73 = (css73.match(/\.react-flow__handle::after\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(handleAfter73.includes("width: 22px;") && handleAfter73.includes("height: 22px;") && handleAfter73.includes("background: transparent;"), "T19 连线端点隐形热区应放大到 22px 且透明");
+      assert.ok(handleAfter73.includes("position: absolute;") && handleAfter73.includes("pointer-events: auto;"), "T19 连线端点热区伪元素需绝对定位并接管点击");
+      assert.ok(/\.flow-wrap \.react-flow__handle,\s*\.flow-wrap \.react-flow__handle\.connectionindicator\s*\{\s*cursor:\s*crosshair;\s*\}/.test(css73), "T19 连线端点应有十字光标反馈");
+      assert.ok(/\.flow-wrap \.react-flow__edgeupdater\s*\{\s*cursor:\s*crosshair;\s*\}/.test(css73), "T19 连线端点重接热区应有十字光标反馈");
+      const resizeRule73 = (css73.match(/\.react-flow__resize-control\.handle\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(resizeRule73.includes("width: 6px;") && resizeRule73.includes("height: 6px;"), "T19 缩放边角可见方块应保持 6px");
+      const resizeAfter73 = (css73.match(/\.react-flow__resize-control\.handle::after\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(resizeAfter73.includes("width: 24px;") && resizeAfter73.includes("height: 24px;") && resizeAfter73.includes("background: transparent;"), "T19 缩放边角隐形热区应放大到 24px 且透明");
+      for (const cursor73 of ["ew-resize", "ns-resize", "nwse-resize", "nesw-resize"]) {
+        assert.ok(css73.includes(`cursor: ${cursor73};`), `T19 缩放边角缺 ${cursor73} 光标`);
+      }
+      assert.ok(/\.react-flow__resize-control\.handle\.left\s*\{\s*cursor:\s*ew-resize;\s*\}/.test(css73) && /\.react-flow__resize-control\.handle\.top\s*\{\s*cursor:\s*ns-resize;\s*\}/.test(css73), "T19 缩放边角左右 / 上下光标不对");
+      assert.ok(/\.react-flow__resize-control\.handle\.top\.left,\s*\.react-flow__resize-control\.handle\.bottom\.right\s*\{\s*cursor:\s*nwse-resize;\s*\}/.test(css73) && /\.react-flow__resize-control\.handle\.top\.right,\s*\.react-flow__resize-control\.handle\.bottom\.left\s*\{\s*cursor:\s*nesw-resize;\s*\}/.test(css73), "T19 缩放边角对角光标不对");
+      assert.ok(card73.includes('handleClassName="card-resize-handle"') && card73.includes('lineClassName="card-resize-line"'), "T19 CardNode 缩放边角类名不应被改掉");
+      assert.ok(app73.includes("connectionRadius={CONNECTION_SNAP_RADIUS}") && app73.includes("reconnectRadius={EDGE_RECONNECT_RADIUS}"), "T19 ReactFlow 接线应放宽连线 / 重接的判定半径");
+
+      // 73.6 缩放步进统一：同一枚 1.25 常量两头共用，连点按目标比例累加，上下限夹紧。
+      assert.equal(tools73.ZOOM_STEP, 1.25, "T19 缩放步进常量应为 1.25");
+      assert.equal(tools73.stepZoom(1, 1), 1.25, "T19 100% 放大一步应为 125%");
+      assert.equal(tools73.stepZoom(1, -1), 0.8, "T19 100% 缩小一步应为 80%");
+      assert.equal(tools73.stepZoom(1.25, -1), 1, "T19 放大一步再缩小一步应回到原比例");
+      assert.equal(tools73.stepZoom(1.56, 1), 1.95, "T19 连续放大第二步应为 195%");
+      assert.equal(tools73.stepZoom(1.95, 1), 2, "T19 放大应夹在上限 2 倍");
+      assert.equal(tools73.stepZoom(2, 1), 2, "T19 到达上限后继续放大应保持 2 倍");
+      assert.equal(tools73.stepZoom(0.2, -1), 0.2, "T19 桌面端缩放下限应为 0.2");
+      assert.equal(tools73.stepZoom(0.15, -1, tools73.zoomBoundsFor(true)), 0.12, "T19 窄栏缩放下限应为 0.12");
+      assert.deepEqual(tools73.zoomBoundsFor(false), { min: 0.2, max: 2 }, "T19 桌面缩放边界不对");
+      assert.deepEqual(tools73.zoomBoundsFor(true), { min: 0.12, max: 2 }, "T19 窄栏缩放边界不对");
+      let z73 = 1;
+      for (const expect73 of [1.25, 1.56, 1.95, 2]) {
+        z73 = tools73.stepZoom(z73, 1);
+        assert.equal(z73, expect73, `T19 连续放大应到达 ${expect73}`);
+      }
+      let back73 = 2;
+      for (let i = 0; i < 20; i += 1) back73 = tools73.stepZoom(back73, -1);
+      assert.equal(back73, 0.2, "T19 连续缩小应稳定落到 0.2");
+      const zoomFn73 = app73.slice(app73.indexOf("function zoomBy("), app73.indexOf("function requestHome("));
+      assert.ok(zoomFn73.includes("stepZoom(base, direction, zoomBoundsFor(narrow))"), "T19 zoomBy 应走统一步进纯函数");
+      assert.ok(zoomFn73.includes("previousTarget") && zoomFn73.includes("zoomTargetRef.current = next"), "T19 连点缩放应以上一次目标比例为基点累加");
+      assert.ok(zoomFn73.includes("motionDuration(220)"), "T19 单步缩放应走相机统一减动效包装 motionDuration(220)");
+      assert.ok(app73.includes("onZoomIn={() => zoomBy(1)}") && app73.includes("onZoomOut={() => zoomBy(-1)}"), "T19 放大 / 缩小应共用同一 zoomBy 方向参数");
+      assert.equal(app73.includes("zoomBy(1.25)") || app73.includes("zoomBy(0.8)"), false, "T19 App 不应保留旧的 1.25 / 0.8 双入口");
+      const cancelFn73 = app73.slice(app73.indexOf("function cancelPendingCamera("), app73.indexOf("function scheduleCameraSettle("));
+      assert.ok(cancelFn73.includes("zoomTargetRef.current = null"), "T19 其他取景操作应清掉缩放目标");
+      const zoomFnStart73 = app73.indexOf("function zoomBy(");
+      assert.ok(app73.indexOf("const previousTarget = zoomTargetRef.current;", zoomFnStart73) < app73.indexOf("cancelPendingCamera();", zoomFnStart73), "T19 zoomBy 应先记住上次目标再清理相机待办");
+
+      // 73.7 构建产物包含新样式与新接线。
+      assert.ok(dist73.includes(".pen-size") && dist73.includes(".pen-swatches") && dist73.includes(".pen-sizes"), "T19 构建产物应包含画笔色板与粗细样式");
+      assert.ok(/\.react-flow__handle:after\{[^}]*width:22px/.test(dist73), "T19 构建产物应包含连线端点隐形热区");
+      assert.ok(/\.react-flow__resize-control\.handle:after\{[^}]*width:24px/.test(dist73), "T19 构建产物应包含缩放边角隐形热区");
+
+      // 73.8 静态红线：改动文件、构建产物与 T19 断言自身零纯白、零禁用词。
+      const pureWhiteHex73 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb73 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned73 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const distClean73 = dist73.replace(/--xy-(?:node-boxshadow-hover|attribution-background-color)-default:\s*[^;]+;/g, "");
+      for (const [name73, text73] of [
+        ["canvas-tools.js", toolsSrc73],
+        ["App.jsx", app73],
+        ["Dock.jsx", dock73],
+        ["styles.css", css73],
+        ["CardNode.jsx", card73],
+        ["dist/app.html", distClean73],
+      ]) {
+        assert.equal(pureWhiteHex73.test(text73), false, `T19 ${name73} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb73.test(text73), false, `T19 ${name73} 出现纯白 rgb 写法`);
+        for (const word73 of banned73) assert.equal(text73.includes(word73), false, `T19 ${name73} 命中禁用词`);
+      }
+      const selfSrc73 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart73 = selfSrc73.indexOf('console.log("73) T19');
+      const selfEnd73 = selfSrc73.indexOf("console.log(`\\n全部", selfStart73);
+      assert.ok(selfStart73 > 0 && selfEnd73 > selfStart73, "T19 smoke.test.mjs 第 73 节定位失败");
+      const self73 = selfSrc73.slice(selfStart73, selfEnd73);
+      for (const word73 of banned73) assert.equal(self73.includes(word73), false, "T19 断言自身命中禁用词");
+      assert.equal(pureWhiteHex73.test(self73), false, "T19 断言自身出现纯白字面量");
+      assert.equal(pureWhiteRgb73.test(self73), false, "T19 断言自身出现纯白 rgb 写法");
+      ok("T19 画布工具手感：画笔色板为主色 #BC5215 + 墨黑 + 4 档 Flexoki 低饱和色轮色 + 原青绿 #24837B，粗细三档（细笔 2/4/6、荧光笔 14/18/24）真实落笔；橡皮按接触位置挖掉命中折线段并拆分剩余连续段，一次按压一步撤销；连线端点可见 7px / 命中 22px、缩放边角可见 6px / 命中 24px，八个方向光标清晰；缩放统一 1.25 步进并按目标比例连点累加；零纯白、零禁用词");
+    }
+
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {
     await client.close().catch(() => {});

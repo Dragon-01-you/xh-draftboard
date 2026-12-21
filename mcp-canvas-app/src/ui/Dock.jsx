@@ -1,3 +1,12 @@
+// 画笔色值统一从 canvas-tools.js 取：主色 #BC5215、青绿 #24837B、墨黑与其他色轮低饱和色都在 PEN_COLORS 里。
+import {
+  DEFAULT_PEN_COLOR,
+  DEFAULT_PEN_SIZE,
+  PEN_COLORS,
+  PEN_SIZES,
+  strokeWidthFor,
+} from "../core/canvas-tools.js";
+
 function Icon({ children }) {
   return (
     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -15,22 +24,18 @@ const ICONS = {
   ask: <Icon><path d="M9 3.2v3.4M9 11.4v3.4M3.2 9h3.4M11.4 9h3.4M5.1 5.1l2 2M10.9 10.9l2 2M12.9 5.1l-2 2M7.1 10.9l-2 2" /></Icon>,
 };
 
-/** 三色笔色：墨黑取自纸墨变量，强调橙是界面唯一重色，苔青作冷调平衡；绝不用纯白。 */
-const PEN_COLORS = [
-  { key: "ink", value: "var(--ink)", label: "墨黑" },
-  { key: "orange", value: "#BC5215", label: "强调橙" },
-  { key: "teal", value: "#24837B", label: "苔青" },
-];
-
 /**
  * 底部工具坞：只放画布工具（选择 / 平移 / 三种画笔 / 问 AI / 暗线侦探）。
  * T16：新建、缩放、全览、撤销重做已收口到右下角唯一主入口，工具坞不再重复堆一套。
+ * T19：画笔浮条支持 Flexoki 低饱和色板 + 主色，以及三档粗细调节。
  */
 export function Dock({
   tool,
   onTool,
-  penColor = "#BC5215",
+  penColor = DEFAULT_PEN_COLOR,
   onPenColor,
+  penSize = DEFAULT_PEN_SIZE,
+  onPenSize,
   detectiveOpen,
   onToggleDetective,
   onAskAi,
@@ -51,25 +56,51 @@ export function Dock({
       <button type="button" className="dock-btn" data-active={tool === "highlighter"} title="荧光笔：半透明加粗划线，Esc 回选择" aria-label="荧光笔" onClick={() => onTool("highlighter")}>
         {ICONS.highlighter}
       </button>
-      <button type="button" className="dock-btn" data-active={tool === "eraser"} title="橡皮：按住划过笔画整笔擦除，Esc 回选择" aria-label="橡皮" onClick={() => onTool("eraser")}>
+      <button type="button" className="dock-btn" data-active={tool === "eraser"} title="橡皮：按住划过笔画局部擦除，Esc 回选择" aria-label="橡皮" onClick={() => onTool("eraser")}>
         {ICONS.eraser}
       </button>
       {penActive ? (
-        <div className="pen-palette" role="group" aria-label="画笔颜色">
-          {PEN_COLORS.map((color) => (
-            <button
-              key={color.key}
-              type="button"
-              className="pen-dot"
-              data-active={penColor === color.value}
-              style={{ background: color.value }}
-              title={color.label}
-              aria-label={color.label}
-              onClick={() => {
-                if (typeof onPenColor === "function") onPenColor(color.value);
-              }}
-            />
-          ))}
+        <div className="pen-palette" role="group" aria-label="画笔颜色与粗细">
+          <span className="pen-swatches" role="group" aria-label="画笔颜色">
+            {PEN_COLORS.map((color) => (
+              <button
+                key={color.key}
+                type="button"
+                className="pen-dot"
+                data-active={penColor === color.value}
+                style={{ background: color.value }}
+                title={color.label}
+                aria-label={color.label}
+                aria-pressed={penColor === color.value}
+                onClick={() => {
+                  if (typeof onPenColor === "function") onPenColor(color.value);
+                }}
+              />
+            ))}
+          </span>
+          <span className="pen-sep" aria-hidden="true" />
+          <span className="pen-sizes" role="group" aria-label="画笔粗细">
+            {PEN_SIZES.map((size) => {
+              const width = strokeWidthFor(tool, size.key);
+              return (
+                <button
+                  key={size.key}
+                  type="button"
+                  className="pen-size"
+                  data-active={penSize === size.key}
+                  title={`${size.label}：${width}px`}
+                  aria-label={`画笔粗细：${size.label}`}
+                  aria-pressed={penSize === size.key}
+                  onClick={() => {
+                    if (typeof onPenSize === "function") onPenSize(size.key);
+                  }}
+                >
+                  <span className="pen-size-line" style={{ height: `${Math.min(8, Math.max(2, Math.round(width * (tool === "highlighter" ? 0.34 : 0.9))))}px` }} aria-hidden="true" />
+                  {size.label}
+                </button>
+              );
+            })}
+          </span>
           <span className="pen-tip">按住拖动画，Esc 回选择</span>
         </div>
       ) : null}

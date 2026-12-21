@@ -40,6 +40,18 @@ import {
 } from "../core/canvas-store.js";
 import { FOLDER_ICONS, folderIconById, normalizeFolderIcon } from "../core/folder-icons.js";
 import {
+  DEFAULT_PEN_COLOR,
+  DEFAULT_PEN_SIZE,
+  EDGE_RECONNECT_RADIUS,
+  ERASER_TOLERANCE_PX,
+  CONNECTION_SNAP_RADIUS,
+  eraseAnnotationsAt,
+  normalizePenColor,
+  stepZoom,
+  strokeWidthFor,
+  zoomBoundsFor,
+} from "../core/canvas-tools.js";
+import {
   CARD_HEIGHT_MAX,
   CARD_HEIGHT_MIN,
   applyStackMeta,
@@ -536,8 +548,9 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   const [confirmDeleteStack, setConfirmDeleteStack] = useState(null);
   // 搜索命中文件夹内部成员时，浮纸面滚动到对应那张并加一道柔和橙框。
   const [highlightedMemberId, setHighlightedMemberId] = useState("");
-  // 自由画笔：工具态在 key 前缀之外单列，颜色三选一；视口同步给 SVG 叠加层。
-  const [penColor, setPenColor] = useState("#BC5215");
+  // 自由画笔：工具态在 key 前缀之外单列，颜色取 Flexoki 低饱和色板 + 主色，粗细三档；视口同步给 SVG 叠加层。
+  const [penColor, setPenColor] = useState(DEFAULT_PEN_COLOR);
+  const [penSize, setPenSize] = useState(DEFAULT_PEN_SIZE);
   const [penViewport, setPenViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const [penDraft, setPenDraft] = useState(null);
   // 拖动卡片时指针悬停的文件夹：合法落点 / 非法原因分开记，互斥，松手或拖离即清。
@@ -608,8 +621,13 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   // 手绘笔画进行中的草稿与橡皮按压状态：用 ref 给指针事件实时读写。
   const penDraftRef = useRef(null);
   const erasingRef = useRef(false);
+  // 一次橡皮按压 = 一步撤销：首段擦中时压一次历史，同一次滑动内不再重复压。
+  const eraseGestureRef = useRef(null);
   const penOverlayRef = useRef(null);
   const penColorRef = useRef(penColor);
+  const penSizeRef = useRef(penSize);
+  // 连续点击缩放时以上一次的目标比例为基点累加，不读取过渡中间的半截比例。
+  const zoomTargetRef = useRef(null);
   // 独立模式上报实时视口/选中态的防抖定时器（非独立模式不启用）。
   const uiStateTimer = useRef(null);
   const colorConfirmTimer = useRef(null);
@@ -638,6 +656,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   modeRef.current = mode;
   toolRef.current = tool;
   penColorRef.current = penColor;
+  penSizeRef.current = penSize;
   searchQueryRef.current = searchQuery;
   searchIndexRef.current = searchIndex;
   expandedStackIdRef.current = expandedStackId;
@@ -1083,6 +1102,7 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   function cancelPendingCamera() {
     pendingCameraRef.current = null;
     cameraAttemptRef.current = 0;
+    zoomTargetRef.current = null;
     if (cameraTimerRef.current) {
       clearTimeout(cameraTimerRef.current);
       cameraTimerRef.current = null;
@@ -1211,16 +1231,28 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     settleCamera(result);
   }
 
-  /** 右下角缩放胶囊的放大 / 缩小：每步 1.25 倍，夹在画布缩放下限与 2 倍之间，只走相机过渡。 */
-  function zoomBy(factor) {
+  /**
+   * 右下角缩放胶囊的放大 / 缩小：统一按同一枚步进（×1.25 / ÷1.25）走，夹在画布缩放下限与 2 倍之间。
+   * 连点时以上一次的目标比例为基点继续累加，不读过渡中间的半截比例，点击跟手且每步变化清晰。
+   */
+  function zoomBy(direction) {
     const inst = fitRef.current;
     if (!inst || typeof inst.zoomTo !== "function") return;
+    const previousTarget = zoomTargetRef.current;
     cancelPendingCamera();
     const current = typeof inst.getZoom === "function" ? Number(inst.getZoom()) || 1 : 1;
-    const minZoom = narrow ? 0.12 : 0.2;
-    const next = Math.min(2, Math.max(minZoom, Math.round(current * factor * 100) / 100));
-    if (Math.abs(next - current) < 0.001) return;
-    settleCamera(inst.zoomTo(next, { duration: motionDuration(220) }));
+    const base = Number.isFinite(previousTarget) ? previousTarget : current;
+    const next = stepZoom(base, direction, zoomBoundsFor(narrow));
+    if (Math.abs(next - base) < 0.001) return;
+    zoomTargetRef.current = next;
+    const result = inst.zoomTo(next, { duration: motionDuration(220) });
+    const finish = () => {
+      if (zoomTargetRef.current === next) zoomTargetRef.current = null;
+      syncZoomFromFlow();
+      syncZoomAfterPaint();
+    };
+    if (result && typeof result.then === "function") result.then(finish, finish);
+    else finish();
   }
 
   /**
@@ -4360,46 +4392,26 @@ function clearInhale(stackId) {
       .join(" ");
   }
 
-  function pointSegDist(px, py, ax, ay, bx, by) {
-    const dx = bx - ax;
-    const dy = by - ay;
-    const len2 = dx * dx + dy * dy;
-    let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
-    t = Math.max(0, Math.min(1, t));
-    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-  }
-
-  function strokeHitTest(points, pt, tolerance) {
-    const list = Array.isArray(points) ? points : [];
-    if (!list.length) return false;
-    if (list.length === 1) return Math.hypot(pt.x - list[0][0], pt.y - list[0][1]) <= tolerance;
-    for (let i = 0; i < list.length - 1; i += 1) {
-      const a = list[i];
-      const b = list[i + 1];
-      if (pointSegDist(pt.x, pt.y, a[0], a[1], b[0], b[1]) <= tolerance) return true;
-    }
-    return false;
-  }
-
-  /** 橡皮：指针经过的可见笔画（不在文件夹里的）按 14/zoom 容差整笔擦除。 */
+  /**
+   * 橡皮：指针经过的可见笔画（不在文件夹里的）按 14/zoom 加半个线宽做局部擦除。
+   * 命中的折线段被挖掉，剩余连续段拆成独立笔画；一次按压只压一步撤销，整段擦完才移除。
+   */
   function eraseStrokesAt(pt) {
     const zoom = viewportRef.current.zoom || 1;
-    const tolerance = 14 / zoom;
+    const tolerance = ERASER_TOLERANCE_PX / zoom;
     const annotations = Array.isArray(metaRef.current.annotations) ? metaRef.current.annotations : [];
-    const hitIds = new Set();
-    for (const ann of annotations) {
-      if (!ann || ann.stackId) continue;
-      if (strokeHitTest(ann.points, pt, tolerance)) hitIds.add(ann.id);
+    const result = eraseAnnotationsAt(annotations, pt, tolerance, () => newId());
+    if (!result.changed) return false;
+    const gesture = eraseGestureRef.current;
+    if (!gesture || !gesture.pushed) {
+      pushHistory();
+      if (gesture) gesture.pushed = true;
     }
-    if (!hitIds.size) return;
-    pushHistory();
-    const nextMeta = {
-      ...metaRef.current,
-      annotations: annotations.filter((ann) => !hitIds.has(ann.id)),
-    };
+    const nextMeta = { ...metaRef.current, annotations: result.annotations };
     metaRef.current = nextMeta;
     setMeta(nextMeta);
     markDirty();
+    return true;
   }
 
   function onPenPointerDown(event) {
@@ -4417,14 +4429,15 @@ function clearInhale(stackId) {
     }
     if (tool === "eraser") {
       erasingRef.current = true;
+      eraseGestureRef.current = { pushed: false };
       eraseStrokesAt(pt);
       return;
     }
     const isHighlighter = tool === "highlighter";
     const draft = {
       tool,
-      color: penColorRef.current || "#BC5215",
-      width: isHighlighter ? 14 : 2,
+      color: normalizePenColor(penColorRef.current || DEFAULT_PEN_COLOR),
+      width: strokeWidthFor(tool, penSizeRef.current),
       opacity: isHighlighter ? 0.34 : 1,
       points: [[pt.x, pt.y]],
     };
@@ -4453,6 +4466,7 @@ function clearInhale(stackId) {
 
   function finishPenStroke() {
     erasingRef.current = false;
+    eraseGestureRef.current = null;
     const draft = penDraftRef.current;
     penDraftRef.current = null;
     setPenDraft(null);
@@ -4847,6 +4861,7 @@ function clearInhale(stackId) {
       if (toolRef.current === "pen" || toolRef.current === "highlighter" || toolRef.current === "eraser") {
         penDraftRef.current = null;
         erasingRef.current = false;
+        eraseGestureRef.current = null;
         setPenDraft(null);
         setTool("select");
         return;
@@ -4987,6 +5002,7 @@ function clearInhale(stackId) {
     if (tool === "pen" || tool === "highlighter") return;
     penDraftRef.current = null;
     erasingRef.current = false;
+    eraseGestureRef.current = null;
     setPenDraft((prev) => (prev ? null : prev));
   }, [tool]);
 
@@ -5541,6 +5557,9 @@ function clearInhale(stackId) {
           onConnect={onConnect}
           onReconnect={onReconnect}
           edgesReconnectable
+          // 连线端点可见圆点保持 7px，隐形命中热区由 CSS 放大到 22px；这两项只放宽“拖到附近就算接上”的判定半径。
+          connectionRadius={CONNECTION_SNAP_RADIUS}
+          reconnectRadius={EDGE_RECONNECT_RADIUS}
           onNodeDragStart={handleNodeDragStart}
           onNodeDrag={handleNodeDrag}
           onNodeDragStop={handleNodeDragStop}
@@ -5845,8 +5864,8 @@ function clearInhale(stackId) {
 
       <BottomRight
         zoomPct={zoomPct}
-        onZoomIn={() => zoomBy(1.25)}
-        onZoomOut={() => zoomBy(0.8)}
+        onZoomIn={() => zoomBy(1)}
+        onZoomOut={() => zoomBy(-1)}
         onFit={fitAll}
         onResetZoom={resetZoom}
         canUndo={undoRef.current.length > 0}
@@ -5916,7 +5935,9 @@ function clearInhale(stackId) {
         tool={tool}
         onTool={setTool}
         penColor={penColor}
-        onPenColor={setPenColor}
+        onPenColor={(value) => setPenColor(normalizePenColor(value))}
+        penSize={penSize}
+        onPenSize={setPenSize}
         detectiveOpen={showDetective}
         onToggleDetective={() => setShowDetective((open) => !open)}
         onAskAi={() => openAskAi()}
