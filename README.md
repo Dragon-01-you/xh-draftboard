@@ -37,7 +37,7 @@
 
 ## 核心特性（Spec v2.0 已实现并验收）
 
-- **全站统一 Flexoki 亮 / 暗双模配色**：玄关、知识卡片标本库、思考画布、右侧滑入栏与导览页共享同一套 Flexoki 暖墨纸色板（全仓零 `#FFFFFF` 纯白），玄关暗墨暖橙 `Skill` 文件夹与主题匣同一视觉秩序，另提供 `src/ui/theme-config.js` 支持未来自定义颜色与默认字体覆写。
+- **全站统一 Flexoki 亮 / 暗双模配色**：玄关、知识卡片标本库、思考画布、右侧滑入栏与导览页共享同一套 Flexoki 暖墨纸色板（全仓零纯白字面量），玄关暗墨暖橙 `Skill` 文件夹与主题匣同一视觉秩序，另提供 `src/ui/theme-config.js` 支持未来自定义颜色与默认字体覆写。
 - **零依赖「帆船滚动目录（`SailingToc`）」交互导览**：点击玄关 `00 · 导览 ↗` 即可交互体验拖放素材、画笔圈注、分组收成文件夹、拖出成员、穿透搜索与知识卡片收口，也可切换 16 节航线演示（含 64×64 线描帆船、半隐式 Euler 弹簧、同一长章节上下双向转向与减动效直跳）。
 - **右侧可调宽滑入读写栏 + 大文件分段只读**：双击长文本、代码、PDF 或原理蓝图，从右侧平滑滑出读写栏（左半边画布全程可见且可平移缩放，窄屏自动铺满），保存编辑后卡片宽高严格锁定不撑高；15 万字大长文件原样入库，支持分页只读与「系统打开原文件」。
 - **多媒体拖入 + 分组一键收成文件夹 + 指针拖出**：图片（`.png/.jpg/.webp/.gif/.svg`）、短视频（`.mp4/.webm/.mov`）、PDF 与长文本可直接拖入或粘贴进画布或折叠文件夹；分组支持整组拖拽与一键「收成文件夹」（含框内图像与笔画）；点开文件夹可用鼠标直接把缩略成员拖回画布落点。
@@ -84,18 +84,20 @@
 ### 三步上手
 
 ```bash
-# 1. 安装依赖，跑通全部 199 组冒烟断言
+# 1. 安装依赖，跑通全部 231 组冒烟断言
 cd mcp-canvas-app
 npm ci
 npm test
 
 # 2A. 浏览器独立模式（最直观：起本地桥，自动接入真实读写与本地测试库）
 npm run standalone
+# 带参数时用 -- 透传给脚本（详见下方「浏览器独立模式与参数透传」）
+npm run standalone -- --root ../test-vault --port 5180
 
 # 2B. 或作为本地 MCP 服务接入 AI 宿主（画布唯一写者）
 node server.mjs --root ../test-vault
 
-# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1301.4 KiB / gzip 367.8 KiB，零外链）
+# 3. 重新构建单文件画布（可选；产物 dist/app.html 约 1318.5 KiB / gzip 372.4 KiB，零外链）
 npm run build
 ```
 
@@ -125,17 +127,47 @@ git clone https://github.com/Dragon-01-you/xh-draftboard.git && cd xh-draftboard
 
 ### MCP 能力清单（Tools / Resources / Prompts）
 
-- **Tools（24 个）**：`canvas_state`、`apply_layout_ops`（21 op 强校验）、`search_canvas`、`extension_read` / `extension_write`、`open_canvas` 等；
+运行时实测（`server.mjs` 的 `listTools` 与独立模式启动日志一致）：**29 个工具、3 个资源、3 个提示词**。
+
+- **Tools（29 个）**：`canvas_state`、`apply_layout_ops`（22 种强类型 op 校验）、`search_canvas`、`extension_read` / `extension_write`、`open_canvas`、`list_supported_formats`、`app_export_markdown` / `app_export_backup` / `app_restore_backup` 等；
 - **Resources（3 个）**：`ui://canvas-mvp/app.html`（单文件工作台）、`xh-draftboard://glossary`（术语与 5 角色说明）、`xh-draftboard://playbook`（默认可替换总控规程）；
 - **Prompts（3 个）**：`clarify_problem`（先澄清再给方案）、`summarize_canvas`（只读总结当前画布与卡点）、`review_proposals`（核对需确认提案差异）。
 
-`--root` 指向你的画布目录，不给就默认用仓库里的 `test-vault/`。本地独立体验推荐直接跑 `npm run standalone`（底层仍复用同一 `server.mjs` 单写者保障）；直接双击打开 `dist/app.html` 则以离线预览方式工作：
+`--root` 指向你的画布目录，不给就默认用仓库里的 `test-vault/`。本地独立体验推荐直接跑 `npm run standalone`（底层仍复用同一 `server.mjs` 单写者保障）；直接双击打开 `dist/app.html` 则以离线预览方式工作。
+
+### 浏览器独立模式与参数透传
+
+`npm run standalone` 默认以仓库 `test-vault/` 为工作区、监听 `127.0.0.1:8787`。需要指定参数时，用 npm 的 `--` 把后续参数原样透传给 `standalone-server.mjs`：
 
 ```bash
-# 指定自定义工作区目录与端口在浏览器中独立使用
+# 经 npm 透传参数（注意中间的 --）
+npm run standalone -- --root /absolute/path/to/your-vault --port 5180 --host 127.0.0.1 --log /absolute/path/to/watch-log.jsonl
+
+# 或不经 npm 直接运行（无需写 --）
 cd mcp-canvas-app
-node standalone-server.mjs --root /absolute/path/to/your-vault --port 5180
+node standalone-server.mjs --root /absolute/path/to/your-vault --port 5180 --host 127.0.0.1 --log /absolute/path/to/watch-log.jsonl
 ```
+
+- `--root`：工作区目录，缺省为仓库 `test-vault/`；
+- `--port`：监听端口，缺省 `8787`，传 `0` 由系统分配空闲端口；
+- `--host`：监听地址，缺省 `127.0.0.1`；
+- `--log`：侦探日志路径，缺省 `.scratch/detective/watch-log.jsonl`。
+
+启动日志会打印实际访问地址、工作区与运行时工具数（当前为 `工具 29 个`）。
+
+### Windows 运行、换行与测试口径
+
+- **换行符**：仓库源码、样式、测试与文档以 LF（`\n`）为准，`smoke.test.mjs` 有按行精确匹配的断言。Windows 上请让编辑器保持 LF，可用 `git config core.autocrlf input` 避免 Git 把工作副本转成 CRLF；若文件已被转成 CRLF，先切回 LF 再跑测试。
+- **临时目录**：`npm test` 全程在系统临时目录运行，不会碰 `test-vault/`。Windows 下如系统 `TEMP` / `TMP` 不可写或空间不足，运行前把两者指向可写目录，例如 PowerShell：
+
+  ```powershell
+  $env:TEMP = "D:\path\to\tmp"; $env:TMP = $env:TEMP
+  cd mcp-canvas-app
+  npm test
+  ```
+
+  跑完可清理该临时目录内的残留文件。
+- **路径与系统打开**：`server.mjs` 在 Windows 下会先去掉长路径前缀并抹平盘符大小写，再做真实路径校验；`app_open_vault_file` / `app_open_vault_folder` 在 Windows 调用系统默认程序或资源管理器，其他系统只返回路径、不自动弹窗。
 
 ## 工作原理
 
@@ -154,13 +186,18 @@ flowchart LR
 | 极薄总控 | 会话前检、按词匹配、模糊度路由、外部模型边界 | `DEFAULT-AGENT-PLAYBOOK.md` |
 | 可替换知识卡片 | 每张带 `trigger` 与「解决什么 / 我的理解 / 怎么做 / 适用边界」 | `test-vault/skills/*.card.md` |
 
-**三档写入权限**（顶部胶囊随时切换）：
+**两档写入权限**（`permissionMode`，在界面顶栏切换）：
 
-| 档位 | 手写 / 锁定节点 | 改、移、删旧卡 | 空白区新增 |
+| 档位 | 机器人（`actor: "ai"`）改写 / 移动 / 删除已有卡 | 机器人新增 | 说明 |
 |---|---|---|---|
-| 完全开放 | 可改，可一键撤销 | 直接落位 | 直接落位 |
-| 智能保护（默认） | 禁碰 | 先预览审批 | 放行，可撤销（AI 自建未人改草稿可改） |
-| 逐步拦截 | 禁碰 | 每步先确认 | 每步先确认 |
+| `auto`（自动） | 锁定节点与问题卡（`role: "problem"`）禁碰；其余非锁定、非问题卡可直接写，改动仍可一键撤销 | 放行（软预算只告警、不阻断） | 机器人仍不能解锁、切权限档、拍板、否掉分支、自批提案，也不能锁定人类已有节点 |
+| `confirm`（需确认，默认） | 人类创建、人类改过（`humanEdited: true`）或没有 AI 来源标记的卡只写进受审提案，等本人点「印入」；AI 自建、未锁定且未经人类编辑的草稿卡可直接修订与移动 | 放行（同样受软预算告警约束） | 界面 `app_save_canvas` 由带宿主凭证的人类通道直接保存；外部 MCP 机器人始终受本档限制 |
+
+**`actor` 取值与权限边界**：
+
+- `actor` 只接受 `"human"` 与 `"ai"` 两个值，默认 `"ai"`，出现在 `apply_layout_ops`、`patch_canvas_nodes`、`patch_canvas_edges`、`apply_six_zone_template` 的入参里。只有同时带上与本次启动一致的宿主凭证 `appToken`（由界面注入）时，`actor: "human"` 才会被承认；其余调用一律物理按 `"ai"`（机器人）处理，外通道自报 `"human"` 无效。
+- 机器人任何权限档下都不能：改写 / 移动 / 删除 / 收拢问题卡（`problem`）、碰已锁定节点（`locked: true`）、解锁、切换权限档、替人拍板或否掉分支、自批提案、锁定不是自己本轮新建的节点。
+- 旧档位名称只在读入迁移层出现：`open` → `auto`，`smart_guard` / `step_intercept` → `confirm`；缺失或非法值一律回落 `confirm`。
 
 **冲突策略（`mtimeMs`）**：
 
@@ -177,9 +214,9 @@ flowchart LR
 | `standalone-server.mjs` | 本地 HTTP 桥接与资产直传，复用 `server.mjs` 单写者 |
 | React 18 + `@xyflow/react` | 无限画布、节点、连线、语义缩放与多选 |
 | `SailingTocEngine`（零第三方依赖） | 原生物理弹簧 + SVG 航线与帆船交互导览 |
-| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1301.4 KiB / gzip 367.8 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
+| `esbuild` | 打包成单文件 `dist/app.html`（零外链、零 `<iframe>`，当前 1318.5 KiB / gzip 372.4 KiB；软建议 raw <= 1.5 MiB / gzip <= 400 KiB） |
 | JSON Canvas 1.0 | 画布文件格式，Obsidian 原生兼容 |
-| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，199 组断言全程在临时目录运行 |
+| 冒烟断言脚本 | `mcp-canvas-app/test/smoke.test.mjs`，231 组断言全程在临时目录运行 |
 
 ## 对比同类项目
 
@@ -200,7 +237,7 @@ flowchart LR
 - 4 张内联 SVG 矢量蓝图（总图 / 案例板 / 改写板 / 自检表）+ 6 张卡片 + 4 条带标签的连线 + 1 个分组框；
 - 11 个节点、1 张待拍板前沿卡、1 张范文长文卡（双击在右侧滑入读写栏读全文）；
 - 夜间模式下自动将铺底白矩形替换为语义纸色变量，零刺眼白块；
-- 另有 `test-vault/skills/` 下的 4 张默认知识卡片（模糊需求澄清 / 双向钢人论证 / 报错三层纠偏 / 撤助重做与收口）。
+- 另有 `test-vault/skills/` 下的 5 张默认知识卡片（模糊需求澄清 / 双向钢人论证 / 报错三层纠偏 / 撤助重做与收口 / 双轴视觉排布）。
 
 ## Obsidian 原生打开的视觉退化边界
 
@@ -226,7 +263,7 @@ flowchart LR
 <details>
 <summary>AI 真的会改我的东西吗？</summary>
 
-默认「智能保护」：人类内容、人类修改过的卡片与已锁定节点禁碰；改、移、删旧卡必须先预览审批；空白区新增与 AI 自建未锁定草稿放行且可撤销。每次写入都带 `expectedMtimeMs`，文件被外部改过时按通道分流：外部 MCP / 机器人通道整批拒绝并返回错误（提示先重新调用 `canvas_state` 取最新 `mtimeMs` 后重试），主画布和 `.conflict-*.canvas` 副本都不写、不生成任何文件；界面通道（`app_save_canvas`）绝不覆盖主画布，默认探测不落盘，并在界面弹出冲突提示三选一——「保留磁盘新版」重载磁盘最新内容并保持主画布路径、「另存我的副本」显式另存一份带毫秒时间戳的 `.conflict-*.canvas` 但当前画布仍指向主画布、「取消」收起提示并保留当前编辑器内容与主画布路径。玄关总览与画布清单默认排除 `*.conflict-*.canvas` 与 `*.conflict.canvas` 冲突副本。
+默认「需确认」档（`confirm`）：机器人改写或移动人类创建、人类改过（`humanEdited: true`）或没有 AI 来源标记的卡时，只写进待审提案，等本人点「印入」；锁定节点与问题卡禁碰，AI 自建未锁定草稿可修订。每次写入都带 `expectedMtimeMs`，文件被外部改过时按通道分流：外部 MCP / 机器人通道整批拒绝并返回错误（提示先重新调用 `canvas_state` 取最新 `mtimeMs` 后重试），主画布和 `.conflict-*.canvas` 副本都不写、不生成任何文件；界面通道（`app_save_canvas`）绝不覆盖主画布，默认探测不落盘，并在界面弹出冲突提示三选一——「保留磁盘新版」重载磁盘最新内容并保持主画布路径、「另存我的副本」显式另存一份带毫秒时间戳的 `.conflict-*.canvas` 但当前画布仍指向主画布、「取消」收起提示并保留当前编辑器内容与主画布路径。玄关总览与画布清单默认排除 `*.conflict-*.canvas` 与 `*.conflict.canvas` 冲突副本。
 </details>
 
 <details>
@@ -251,7 +288,7 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 
 - [x] 本地 MCP 服务 + 双轨存储（`.canvas` + `.canvas.meta.json`）+ 按文件互斥锁
 - [x] 两档权限（自动 / 需确认）/ 节点与 `problem` 保护 / 改前审批 / 冲突拒写与主画布保护 / 真实路径防穿越
-- [x] 回环 `127.0.0.1:8787/mcp`（Bearer 令牌）+ 强类型 21 op 校验 + `at`/`near` 避让 + `search_canvas` + `extension_read/write`
+- [x] 回环 `127.0.0.1:8787/mcp`（Bearer 令牌）+ 强类型 22 种 op 校验 + `at`/`near` 避让 + `search_canvas` + `extension_read/write`
 - [x] 文件夹顶部圆钮掰卡预览 vs 内部 4 槽位磁吸画布、临时文件摞不进入、拖放幽灵吸入、新建空夹/分组可逆/三动作分离
 - [x] 长文笔记原地单一编辑面 + 可选 `problem-harness` 外挂壳 + 文件夹双圈 18 色调色圆球与最小底部胶囊
 - [x] React + `@xyflow/react` 单文件画布（零外链、零 `<iframe>`、<= 2 MiB）
@@ -261,13 +298,13 @@ XH = 芯火（作者代号），draftboard = 稿桌。仓库名 `xh-draftboard`�
 - [x] 统一拖拽文件夹、分组一键收成文件夹、指针拖出、自由画笔图层与穿透 `Ctrl+F` 搜索
 - [x] 全站 Flexoki 亮 / 暗双模配色（`theme-config.js`）+ 4 文件 `SailingToc` 交互导览 + 中英双语界面
 - [x] 原理蓝图远景清晰标题 + 暗夜白底语义化替换 + `Shift` 多选与锁定防误删
-- [x] CI：Node 20 / 22 矩阵 + 199 组冒烟断言
+- [x] CI：Node 20 / 22 矩阵 + 231 组冒烟断言
 - [ ] V2：跨文件子白板导航与更丰富的主题字体自定义面板
 - [ ] 一键安装的分发方式（npm / 预编译发布包）
 
 ## 参与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（199 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。改完代码先在 `mcp-canvas-app/` 里跑 `npm run build && npm test`（231 组断言，全部在临时目录跑，不会碰 `test-vault/`）。
 
 ## 已知限制
 

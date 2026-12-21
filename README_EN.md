@@ -37,7 +37,7 @@ An infinite thinking canvas stored in a plain local folder, usable both alongsid
 
 ## What's implemented (Spec v2.0)
 
-- **Unified Flexoki Light / Dark Theme (`src/ui/theme-config.js`)**: Entry home, specimen library, canvas workbench, right-side resizable drawer, dark-ink + orange `Skill` slab, and guide share one cohesive Flexoki palette (zero `#FFFFFF`), with an extensible override store for future color/font customization.
+- **Unified Flexoki Light / Dark Theme (`src/ui/theme-config.js`)**: Entry home, specimen library, canvas workbench, right-side resizable drawer, dark-ink + orange `Skill` slab, and guide share one cohesive Flexoki palette (zero pure-white literals), with an extensible override store for future color/font customization.
 - **Zero-dependency `SailingToc` Interactive Guide (`src/ui/guide/`)**: Opened from `00 · 导览 ↗` / `00 · Guide ↗`, featuring a 64×64 11-path SVG sailboat, dynamically bending dashed route, semi-implicit Euler spring, bidirectional yaw/roll steering within long sections, `prefers-reduced-motion` instant jump, and responsive scaling across `375px` / `768px` / `1440px`.
 - **Right-Side Resizable Drawer & Full Long-File Reader**: Double-clicking long text, code, PDF, or blueprint nodes slides open a resizable right drawer while keeping the left canvas visible and interactive; saving edits preserves card dimensions; large files (verified with 150k+ chars) support paginated reading and native OS open.
 - **Media Drop, Group-to-Folder Packing & Pointer Drag-Out**: Drag/paste images, short videos, PDFs, or text files onto the canvas or directly onto collapsed folders; pack an entire group (cards, media, enclosed strokes) into a uniform folder in one click, and drag member thumbnails back onto canvas coordinates with pointer gestures.
@@ -67,18 +67,20 @@ Real screenshots from `test-vault/05-工程思维写作.canvas` and the mixed te
 ### Three steps
 
 ```bash
-# 1. Install dependencies and run all 199 smoke assertions
+# 1. Install dependencies and run all 231 smoke assertions
 cd mcp-canvas-app
 npm ci
 npm test
 
 # 2A. Standalone local browser workbench (full read/write via local bridge)
 npm run standalone
+# Pass arguments through npm with "--" (see "Standalone arguments" below)
+npm run standalone -- --root ../test-vault --port 5180
 
 # 2B. Or run the local stdio MCP server for an AI host
 node server.mjs --root ../test-vault
 
-# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1301.4 KiB / gzip 367.8 KiB, zero external links)
+# 3. Rebuild the single-file bundle (optional; dist/app.html ≈ 1318.5 KiB / gzip 372.4 KiB, zero external links)
 npm run build
 ```
 
@@ -98,6 +100,48 @@ Register the MCP server in your host (replace with absolute paths):
 }
 ```
 
+### MCP surface (Tools / Resources / Prompts)
+
+Measured from the running server (`listTools`, matching the standalone startup log): **29 tools, 3 resources, 3 prompts**.
+
+- **Tools (29)**: `canvas_state`, `apply_layout_ops` (22 typed ops), `search_canvas`, `extension_read` / `extension_write`, `open_canvas`, `list_supported_formats`, `app_export_markdown` / `app_export_backup` / `app_restore_backup`, and more;
+- **Resources (3)**: `ui://canvas-mvp/app.html` (single-file workbench), `xh-draftboard://glossary` (terms and the five roles), `xh-draftboard://playbook` (default replaceable playbook);
+- **Prompts (3)**: `clarify_problem` (clarify before proposing), `summarize_canvas` (read-only summary of the current canvas and blockers), `review_proposals` (review pending confirmation diffs).
+
+### Standalone arguments
+
+`npm run standalone` defaults to the repository's `test-vault/` workspace on `127.0.0.1:8787`. To pass `--root`, `--port`, `--host`, or `--log`, use npm's `--` separator so npm forwards the remaining arguments to `standalone-server.mjs`:
+
+```bash
+# Pass arguments through npm (note the -- separator)
+npm run standalone -- --root /absolute/path/to/your-vault --port 5180 --host 127.0.0.1 --log /absolute/path/to/watch-log.jsonl
+
+# Or run the script directly without the separator
+cd mcp-canvas-app
+node standalone-server.mjs --root /absolute/path/to/your-vault --port 5180 --host 127.0.0.1 --log /absolute/path/to/watch-log.jsonl
+```
+
+- `--root`: workspace folder, defaults to the repository's `test-vault/`;
+- `--port`: listening port, defaults to `8787`; pass `0` to let the OS pick a free port;
+- `--host`: listening address, defaults to `127.0.0.1`;
+- `--log`: detective log path, defaults to `.scratch/detective/watch-log.jsonl`.
+
+The startup log prints the actual URL, workspace, and runtime tool count (currently `29` tools).
+
+### Windows line endings and test notes
+
+- **Line endings**: source, styles, tests, and docs use LF (`\n`), and parts of `smoke.test.mjs` match exact lines. On Windows keep files as LF (for example `git config core.autocrlf input`); if an editor or Git converted them to CRLF, switch back to LF before running the tests.
+- **Temp directory**: `npm test` runs entirely in the OS temp directory and never touches `test-vault/`. If Windows `TEMP` / `TMP` is not writable or short on space, point both at a writable folder before running (PowerShell):
+
+  ```powershell
+  $env:TEMP = "D:\path\to\tmp"; $env:TMP = $env:TEMP
+  cd mcp-canvas-app
+  npm test
+  ```
+
+  Clean up leftovers in that folder afterwards.
+- **Paths and system open**: on Windows, `server.mjs` strips the long-path prefix and normalizes drive-letter case before real-path checks; `app_open_vault_file` / `app_open_vault_folder` open the default app or Explorer on Windows and only return the path without launching anything on other systems.
+
 ## How it works
 
 ```mermaid
@@ -114,6 +158,19 @@ flowchart LR
 | Software | Physical safety and open canvas primitives; no rigid flow hard-coded | `mcp-canvas-app/` |
 | Thin harness | Pre-session check, keyword matching, ambiguity routing, model boundaries | `DEFAULT-AGENT-PLAYBOOK.md` |
 | Replaceable cards | Each card has a `trigger` and "problem / understanding / how / boundary" | `test-vault/skills/*.card.md` |
+
+### Write permissions and `actor` values
+
+`permissionMode` has exactly two values, switched from the top bar in the UI:
+
+| Mode | Robot (`actor: "ai"`) rewriting / moving / deleting existing cards | Robot adding new cards | Notes |
+|---|---|---|---|
+| `auto` (automatic) | Locked nodes and `problem` cards (`role: "problem"`) are off-limits; other unlocked, non-problem cards can be written directly and remain undoable | Allowed (soft budget warns only, never blocks) | Robots still cannot unlock, switch modes, decide the frontier, reject branches, approve proposals, or lock human-owned nodes |
+| `confirm` (needs confirmation, default) | Cards created by a human, edited by a human (`humanEdited: true`), or without an AI-origin marker go to the review queue as proposals until the human clicks "Apply"; AI-created, unlocked, unedited drafts can be revised and moved directly | Allowed (same soft budget warnings) | The UI saves directly through the host-token human channel (`app_save_canvas`); external MCP robots are always bounded by this mode |
+
+- `actor` accepts only `"human"` or `"ai"` (default `"ai"`) and appears on `apply_layout_ops`, `patch_canvas_nodes`, `patch_canvas_edges`, and `apply_six_zone_template`. `"human"` is honored only when the call also carries the matching host token (`appToken`, injected into the UI); every other call is physically treated as `"ai"` (robot), so an external channel self-reporting `"human"` has no effect.
+- In every mode a robot cannot rewrite, move, delete, or fold a `problem` card; touch `locked: true` nodes; unlock; change the permission mode; decide the frontier; reject a branch; approve its own proposal; or lock nodes it did not create in the same batch.
+- Legacy tier names exist only in the read-migration layer: `open` → `auto`, `smart_guard` / `step_intercept` → `confirm`; missing or invalid values fall back to `confirm`.
 
 ### Conflict policy (`mtimeMs`)
 
@@ -143,8 +200,8 @@ Nodes, text, positions, and edges remain complete in the native view. Pre-fold g
 | `standalone-server.mjs` | Local HTTP bridge reusing `server.mjs` single-writer safety |
 | React 18 + `@xyflow/react` | Infinite canvas, nodes, edges, semantic zoom, multi-select |
 | `SailingTocEngine` (zero external deps) | Native Euler-spring physics + SVG ship/route guide |
-| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1301.4 KiB / gzip 367.8 KiB) |
-| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 199 assertions running in temp directories |
+| `esbuild` | Single-file `dist/app.html` bundle (zero external links, no `<iframe>`, 1318.5 KiB / gzip 372.4 KiB) |
+| Smoke test suite | `mcp-canvas-app/test/smoke.test.mjs`, 231 assertions running in temp directories |
 
 ## Comparison
 
@@ -160,7 +217,7 @@ Nodes, text, positions, and edges remain complete in the native view. Pre-fold g
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (199 assertions, isolated in temporary directories).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `npm run build && npm test` inside `mcp-canvas-app/` before opening a PR (231 assertions, isolated in temporary directories).
 
 ## Known limitations
 

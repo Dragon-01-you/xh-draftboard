@@ -18,7 +18,7 @@
    - `.canvas.meta.json`（画布扩展元数据文件，存权限档、已有锚点与前沿）；
    - `mtimeMs`（文件修改时间戳，用来判断文件有没有被别处改过）。
 3. 顺手核对四个字段：
-   - `permissionMode`（权限档：完全开放 / 智能保护 / 逐步拦截）；
+   - `permissionMode`（权限档：`auto` 自动 / `confirm` 需确认，默认 `confirm`；旧档位名只在读入迁移层出现：`open` → `auto`，`smart_guard` / `step_intercept` → `confirm`）；
    - `anchors`（问题锚点卡，一张画布只该有 1 个主锚点）；
    - `frontier`（当前待拍板的前沿卡）；
    - `pendingProposals`（待审提案数）与 `pendingOps`（待确认操作数）。
