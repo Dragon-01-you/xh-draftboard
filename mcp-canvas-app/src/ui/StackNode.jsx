@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { folderInkWashStyle } from "../core/color-wheel.js";
+import { cleanFolderTitle } from "../core/canvas-store.js";
 import { folderIconById } from "../core/folder-icons.js";
 import { SIDES } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
@@ -55,10 +56,11 @@ function PeekThumb({ item, index }) {
 export const StackNode = memo(function StackNode({ id, data, selected }) {
   const api = useCanvasApi();
   const [fanOpen, setFanOpen] = useState(false);
-  const title = String(data.stackTitle || "未命名文件夹");
+  const title = cleanFolderTitle(data.stackTitle) || "未命名文件夹";
   const renaming = data.renaming === true;
   const [draft, setDraft] = useState(title);
   const inputRef = useRef(null);
+  const composingRef = useRef(false);
   const doneRef = useRef(false);
   const titleClickTimerRef = useRef(null);
   const memberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
@@ -281,8 +283,18 @@ export const StackNode = memo(function StackNode({ id, data, selected }) {
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onChange={(event) => setDraft(event.target.value)}
+            onCompositionStart={(event) => {
+              event.stopPropagation();
+              composingRef.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              event.stopPropagation();
+              composingRef.current = false;
+            }}
             onKeyDown={(event) => {
               event.stopPropagation();
+              // 中文输入法组词期间回车用于上屏、Esc 用于取消候选词：一律不提交、不取消改名。
+              if (composingRef.current || event.nativeEvent?.isComposing || event.keyCode === 229) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 finishRename(false);

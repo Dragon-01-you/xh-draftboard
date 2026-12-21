@@ -86,9 +86,11 @@ import {
   ROLES,
   buildKnowledgeCardMarkdown,
   cardTitleOf,
+  cleanFolderTitle,
   cleanStandardCanvas,
   createEmptyMeta,
   findPlaceholderHit,
+  folderTitleFromText,
   isStackEntry,
   judgeWrite,
   migrateRole,
@@ -14926,6 +14928,192 @@ async function main() {
       assert.equal(pureWhiteHex68.test(self68), false, "T16 smoke.test.mjs 第 68 节出现纯白字面量");
       assert.equal(pureWhiteRgb68.test(self68), false, "T16 smoke.test.mjs 第 68 节出现纯白 rgb 写法");
       ok("T16 唯一焦点与入口去重：新建 / 缩放 / 全览 / 撤销重做只在右下角单入口，Dock 只管画布工具，外观 / 帮助只在左下圆钮；卡顶浮条与顶部多选批量条撤掉，选中态只留底部 232×48 ContextCapsule（与 Dock 错开 92px 不叠压）；右上「更多」无 0 待审空壳、无重复项；单卡导出入口移除，画布 / 备份导出保留；零纯白、零禁用词");
+    }
+
+    console.log("69) T17：文件夹外观、命名与收拢展开（Issue #49，覆盖 U-004 / U-022 / U-027 / U-028 / F-013 / F-014 / F-016）");
+    {
+      const appDir69 = path.join(HERE, "..");
+      const uiDir69 = path.join(appDir69, "src", "ui");
+      const coreDir69 = path.join(appDir69, "src", "core");
+      const [app69, stackNode69, stackSheet69, capsule69, css69, dist69, store69, model69, server69] = await Promise.all([
+        fs.readFile(path.join(uiDir69, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir69, "StackNode.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir69, "StackSheet.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir69, "ContextCapsule.jsx"), "utf8"),
+        fs.readFile(path.join(appDir69, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(appDir69, "dist", "app.html"), "utf8"),
+        fs.readFile(path.join(coreDir69, "canvas-store.js"), "utf8"),
+        fs.readFile(path.join(uiDir69, "canvas-model.js"), "utf8"),
+        fs.readFile(path.join(appDir69, "server.mjs"), "utf8"),
+      ]);
+
+      // 69.1 文件夹原地双击改名：双击标题直接进输入框，Enter 提交、Esc 取消，中文输入法组词期间不误触。
+      const inputStart69 = stackNode69.indexOf('className="stack-title-input nodrag nopan"');
+      const inputEnd69 = stackNode69.indexOf("onBlur={() => finishRename(false)}", inputStart69);
+      assert.ok(inputStart69 > 0 && inputEnd69 > inputStart69, "T17 StackNode 缺就地改名输入框");
+      const titleInput69 = stackNode69.slice(inputStart69, inputEnd69);
+      assert.ok(stackNode69.includes("onDoubleClick={onTitleDoubleClick}") && stackNode69.includes("api.beginRenameStack(id)"), "T17 双击文件夹标题没有进入原地改名");
+      assert.ok(stackNode69.includes("titleClickTimerRef") && stackNode69.includes("230"), "T17 单击标题延迟进入与双击改名的互斥计时被移除");
+      assert.ok(titleInput69.includes("onCompositionStart") && titleInput69.includes("onCompositionEnd") && titleInput69.includes("composingRef.current"), "T17 改名输入框缺中文输入法组词状态追踪");
+      const imeGuard69 = titleInput69.indexOf("event.nativeEvent?.isComposing");
+      assert.ok(imeGuard69 > 0 && titleInput69.includes("event.keyCode === 229"), "T17 改名输入框缺 isComposing / keyCode 229 守卫");
+      const enterKey69 = titleInput69.indexOf('event.key === "Enter"');
+      const escKey69 = titleInput69.indexOf('event.key === "Escape"');
+      assert.ok(enterKey69 > 0 && escKey69 > 0 && imeGuard69 < enterKey69 && imeGuard69 < escKey69, "T17 输入法守卫必须排在 Enter / Esc 分支之前");
+      assert.ok(titleInput69.indexOf("finishRename(false)", enterKey69) > enterKey69, "T17 Enter 分支没有提交改名");
+      assert.ok(titleInput69.indexOf("finishRename(true)", escKey69) > escKey69, "T17 Esc 分支没有取消改名");
+      const renameStart69 = stackSheet69.indexOf("const startRename = () => {");
+      const renameBody69 = stackSheet69.slice(renameStart69, renameStart69 + 240);
+      assert.ok(renameStart69 > 0 && renameBody69.includes("close()") && renameBody69.includes("api.beginRenameStack(stackId)"), "T17 StackSheet 缺收起后就地改名入口");
+      const sheetTitleStart69 = stackSheet69.indexOf('className="stack-sheet-title"');
+      const sheetTitle69 = stackSheet69.slice(sheetTitleStart69, stackSheet69.indexOf("</h3>", sheetTitleStart69));
+      assert.ok(sheetTitleStart69 > 0 && sheetTitle69.includes("onDoubleClick") && sheetTitle69.includes("startRename()") && sheetTitle69.includes("双击就地改名"), "T17 内部画布标题缺双击改名");
+      assert.ok(stackSheet69.includes("onClick={startRename}"), "T17 内部画布重命名按钮没有复用同一入口");
+
+      // 69.2 标题清洗：Markdown 分隔线 *** 与强调符号不再进入文件夹标题，旧数据也能回退成可读名。
+      assert.equal(cleanFolderTitle("***"), "", "T17 纯星号标题应视为空");
+      assert.equal(cleanFolderTitle("**加粗标题**"), "加粗标题", "T17 粗体标记应剥掉");
+      assert.equal(cleanFolderTitle("# 标题"), "标题", "T17 井号应剥掉");
+      assert.equal(cleanFolderTitle("***\n# 关键结论"), "关键结论", "T17 多行标题应跳过星号分隔线");
+      assert.equal(folderTitleFromText("***\n---\n- 列表标题"), "列表标题", "T17 标题派生应跳过 --- 与列表符号");
+      assert.equal(titleOf("***\n# 关键结论"), "关键结论", "T17 卡片标题首行兜底不应取到 ***");
+      assert.equal(titleOf("* * *"), "", "T17 带空格的星号分隔线也不算标题");
+      assert.equal(titleOf("**重点**"), "重点", "T17 卡片标题应剥掉粗体标记");
+
+      const starCanvas69 = {
+        nodes: [
+          card("star-a", 0, 0, "***"),
+          card("star-b", 40, 40, "**加粗标题**\n正文"),
+          card("star-c", 80, 80, "* * *\n# 关键结论"),
+        ],
+        edges: [],
+      };
+      const starPlan69 = planStack(starCanvas69, { nodesMeta: {} }, { memberIds: ["star-a", "star-b"], stackId: "f-star69" });
+      assert.equal(starPlan69.title.includes("*"), false, "T17 planStack 仍把 *** 当文件夹标题");
+      assert.ok(starPlan69.title.length > 0, "T17 planStack 标题为空");
+      assert.equal(starPlan69.nodesMeta["f-star69"].stackTitle.includes("*"), false, "T17 planStack 元数据标题残留星号");
+      assert.equal(starPlan69.nodes[0].text.includes("*"), false, "T17 planStack 代表卡正文残留星号");
+      const headPlan69 = planStack(starCanvas69, { nodesMeta: {} }, { memberIds: ["star-b", "star-c"], stackId: "f-head69" });
+      assert.equal(headPlan69.title, "加粗标题", "T17 planStack 未剥掉首成员粗体标记");
+      const starPack69 = planPackGroupToFolder(
+        { nodes: [group("g-star69", "***", 0, 0, 600, 420), card("g-inner69", 60, 60, "正文", 200, 120)], edges: [] },
+        { nodesMeta: {} },
+        { groupId: "g-star69", stackId: "f-grp69" },
+      );
+      assert.equal(starPack69.title.includes("*"), false, "T17 分组收成文件夹时 *** 仍当标题");
+      const createBlank69 = planCreateFolder({ nodes: [], edges: [] }, { nodesMeta: {} }, { folderId: "f-new69", title: "***" });
+      assert.equal(createBlank69.title, DEFAULT_FOLDER_TITLE, "T17 新建文件夹标题为 *** 时没回退默认名");
+      assert.equal(createBlank69.node.text, DEFAULT_FOLDER_TITLE, "T17 新建文件夹代表卡正文仍是星号");
+      const renameBlank69 = planRenameStack({ nodesMeta: createBlank69.nodesMeta }, { stackId: "f-new69", title: "***" });
+      assert.equal(renameBlank69.title, DEFAULT_FOLDER_TITLE, "T17 改名成 *** 时没回退默认名");
+      const legacyCanvas69 = { nodes: [card("legacy-f69", 0, 0, "***", 320, 200)], edges: [] };
+      const legacyRawMeta69 = { version: 1, nodesMeta: { "legacy-f69": { container: "folder", stackTitle: "***", collapsed: true, memberIds: [], explicitEmpty: true } } };
+      const legacyMeta69 = reconcileMeta(legacyCanvas69, legacyRawMeta69);
+      assert.equal(String(legacyMeta69.nodesMeta["legacy-f69"].stackTitle || "").includes("*"), false, "T17 旧数据校对后标题仍是 ***");
+      assert.equal(legacyMeta69.nodesMeta["legacy-f69"].stackTitle, undefined, "T17 纯星号旧标题应被丢弃，交给渲染兜底");
+      const legacyFlow69 = toFlowNodes(legacyCanvas69, legacyRawMeta69);
+      const legacyNode69 = legacyFlow69.find((node) => node.id === "legacy-f69");
+      assert.ok(legacyNode69 && legacyNode69.type === "stack", "T17 旧文件夹数据没渲染成 stack 节点");
+      assert.equal(String(legacyNode69.data.stackTitle).includes("*"), false, "T17 渲染旧文件夹时标题仍含星号");
+      assert.ok(String(legacyNode69.data.stackTitle).length > 0, "T17 渲染旧文件夹时标题为空");
+      const legacyRound69 = toCanvas(legacyFlow69, []);
+      assert.equal(String(legacyRound69.nodes[0].text).includes("*"), false, "T17 写回 .canvas 时代表卡正文仍含星号");
+      for (const [label69, src69] of [
+        ["App.jsx", app69],
+        ["StackNode.jsx", stackNode69],
+        ["StackSheet.jsx", stackSheet69],
+        ["ContextCapsule.jsx", capsule69],
+        ["canvas-model.js", model69],
+        ["canvas-store.js", store69],
+      ]) {
+        assert.ok(src69.includes("cleanFolderTitle"), `T17 ${label69} 没有走统一文件夹标题清洗`);
+      }
+      assert.ok(server69.includes("cleanFolderTitle(entry.stackTitle)") && server69.includes('/^([-*_])(?:\\s*\\1){2,}$/'), "T17 服务端标题摘要仍会把 *** 当文件夹标题或卡片首行");
+
+      // 69.3 收拢 / 展开只切视图状态：进入先选中文件夹并关掉色轮，不生成幽灵空文件夹；新建后 Esc 撤掉空壳。
+      const expandStart69 = app69.indexOf("function expandStack(");
+      const expandEnd69 = app69.indexOf("\n  function ", expandStart69 + 10);
+      const expandBody69 = app69.slice(expandStart69, expandEnd69);
+      const collapseStart69 = app69.indexOf("function collapseStack(");
+      const collapseEnd69 = app69.indexOf("\n  function ", collapseStart69 + 10);
+      const collapseBody69 = app69.slice(collapseStart69, collapseEnd69);
+      assert.ok(expandStart69 > 0 && collapseStart69 > 0 && expandEnd69 > expandStart69 && collapseEnd69 > collapseStart69, "T17 无法定位 expandStack / collapseStack");
+      assert.ok(expandBody69.includes("isStackEntry(metaRef.current, stackId)"), "T17 进入文件夹前没校验它仍是有效文件夹");
+      assert.ok(expandBody69.includes("setColorWheelOpen(false)") && expandBody69.includes("setFolderColorPreview(null)") && expandBody69.includes('colorOpenIntentRef.current = ""'), "T17 进入文件夹没有收起色轮与调色预览");
+      assert.ok(expandBody69.includes("item.id === stackId") && expandBody69.includes("selected: want"), "T17 进入文件夹没有同步选中该文件夹");
+      assert.equal(/planCreateFolder|addFolder|planStack|setMeta/.test(expandBody69), false, "T17 expandStack 不应创建或改写文件夹数据");
+      assert.ok(collapseBody69.includes('setExpandedStackId("")') && collapseBody69.includes('setHighlightedMemberId("")'), "T17 collapseStack 没清展开态");
+      assert.equal(/setMeta|planCreateFolder|addFolder|setNodes|selected/.test(collapseBody69), false, "T17 collapseStack 只应收起视图，不新增空文件夹也不清选中");
+      const cancelStart69 = app69.indexOf("function cancelRenameStack(");
+      const cancelEnd69 = app69.indexOf("\n  function ", cancelStart69 + 10);
+      const cancelBody69 = app69.slice(cancelStart69, cancelEnd69);
+      assert.ok(cancelStart69 > 0 && cancelBody69.includes("freshFolderIdRef.current !== target") && cancelBody69.includes("stillEmpty") && cancelBody69.includes("stillDefaultTitle"), "T17 取消改名缺「仅撤刚新建空夹」的条件");
+      assert.ok(cancelBody69.includes("prev.filter((node) => node.id !== target)") && cancelBody69.includes("delete nodesMeta[target]"), "T17 Esc 取消新建文件夹后仍残留空壳");
+      const addStart69 = app69.indexOf("function addFolder(");
+      const addEnd69 = app69.indexOf("\n  function ", addStart69 + 10);
+      const addBody69 = app69.slice(addStart69, addEnd69);
+      assert.ok(addStart69 > 0 && addBody69.includes("freshFolderIdRef.current = folderId"), "T17 新建文件夹没记下可撤销的新建标记");
+      assert.ok(app69.includes("cancelRenameStack(renamingStackIdRef.current)"), "T17 全局 Esc 分支没有走取消改名清理");
+      const stableMeta69 = {
+        nodesMeta: {
+          "f-keep69": { container: "folder", stackTitle: "保留夹", collapsed: true, memberIds: ["m-keep69"], explicitEmpty: true },
+          "m-keep69": { stackId: "f-keep69" },
+        },
+      };
+      const stableCanvas69 = { nodes: [card("f-keep69", 0, 0, "保留夹", 320, 200), card("m-keep69", 40, 40, "内容", 200, 100)], edges: [] };
+      const folderIdsOf69 = (metaObj) => Object.entries(metaObj.nodesMeta)
+        .filter(([, entry]) => entry && (entry.container === "folder" || entry.role === "stack"))
+        .map(([id]) => id);
+      const openedMeta69 = reconcileMeta(stableCanvas69, {
+        ...stableMeta69,
+        nodesMeta: { ...stableMeta69.nodesMeta, "f-keep69": { ...stableMeta69.nodesMeta["f-keep69"], collapsed: false } },
+      });
+      const closedMeta69 = reconcileMeta(stableCanvas69, stableMeta69);
+      assert.equal(folderIdsOf69(openedMeta69).length, 1, "T17 展开文件夹视图后多出文件夹");
+      assert.equal(folderIdsOf69(closedMeta69).length, 1, "T17 收拢文件夹视图后多出文件夹");
+      assert.ok(folderIdsOf69(openedMeta69).includes("f-keep69") && folderIdsOf69(closedMeta69).includes("f-keep69"), "T17 收拢 / 展开切换的不是同一个文件夹");
+      assert.deepEqual(Object.keys(openedMeta69.nodesMeta).sort(), Object.keys(closedMeta69.nodesMeta).sort(), "T17 收拢 / 展开不应增删元数据条目");
+
+      // 69.4 进入与调色不冲突、掰卡展开辨识度与减动效兜底。
+      assert.ok(capsule69.includes("const showColor = info.canColor;") && capsule69.includes('data-action="color"'), "T17 底部胶囊调色入口被改动");
+      assert.ok(app69.includes("function openColorWheelForFolder(") && app69.includes("colorOpenIntentRef"), "T17 右键调色入口被破坏");
+      assert.ok(expandBody69.includes("setColorWheelOpen(false)") && !/selected: false/.test(collapseBody69), "T17 进入 / 收拢后调色状态未收口");
+      assert.ok(stackNode69.includes('data-fan={fanOpen ? "true" : "false"}') && stackNode69.includes("aria-expanded={fanOpen}"), "T17 掰卡预览缺展开态标记");
+      assert.ok(stackSheet69.includes("onClick={close}>收拢</button>"), "T17 内部画布收拢按钮没接 collapseStack");
+      assert.ok(css69.includes(".stack-shell.ff-fan .ff-fan-arrow { transform: rotate(180deg); }"), "T17 掰卡箭头旋转方向契约缺失");
+      const fanOnRule69 = (css69.match(/\.stack-shell\.ff-fan \.ff-fan-btn\s*\{[^}]*\}/) || [""])[0];
+      assert.ok(fanOnRule69.includes("color: var(--accent)") && fanOnRule69.includes("border-color: var(--accent)"), "T17 展开态圆钮与收拢态缺少暖橙强辨识");
+      assert.ok(css69.includes(".stack-shell.ff-fan .stack-hint { color: var(--accent); }"), "T17 展开态提示没有同步强调");
+      assert.ok(/@media \(prefers-reduced-motion: reduce\) \{\s*\.ff-fan-btn,\s*\.ff-fan-arrow,\s*\.ff-fan-card \{\s*transition: none;\s*\}\s*\}/.test(css69), "T17 掰卡展开缺减动效兜底");
+      assert.ok(dist69.includes("已取消新建：没有留下空文件夹") && dist69.includes("双击就地改名"), "T17 构建产物缺本次文件夹交互更新");
+
+      // 69.5 零纯白、零禁用词（含改动文件与断言自身）。
+      const pureWhiteHex69 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb69 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned69 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name69, text69] of [
+        ["App.jsx", app69],
+        ["StackNode.jsx", stackNode69],
+        ["StackSheet.jsx", stackSheet69],
+        ["ContextCapsule.jsx", capsule69],
+        ["styles.css", css69],
+        ["canvas-store.js", store69],
+        ["canvas-model.js", model69],
+        ["server.mjs", server69],
+      ]) {
+        assert.equal(pureWhiteHex69.test(text69), false, `T17 ${name69} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb69.test(text69), false, `T17 ${name69} 出现纯白 rgb 写法`);
+        for (const word69 of banned69) assert.equal(text69.includes(word69), false, `T17 ${name69} 命中禁用词`);
+      }
+      const selfSrc69 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart69 = selfSrc69.indexOf('console.log("69) T17');
+      const selfEnd69 = selfSrc69.indexOf("console.log(`\\n全部", selfStart69);
+      assert.ok(selfStart69 > 0 && selfEnd69 > selfStart69, "T17 smoke.test.mjs 第 69 节定位失败");
+      const self69 = selfSrc69.slice(selfStart69, selfEnd69);
+      for (const word69 of banned69) assert.equal(self69.includes(word69), false, "T17 smoke.test.mjs 第 69 节命中禁用词");
+      assert.equal(pureWhiteHex69.test(self69), false, "T17 smoke.test.mjs 第 69 节出现纯白字面量");
+      assert.equal(pureWhiteRgb69.test(self69), false, "T17 smoke.test.mjs 第 69 节出现纯白 rgb 写法");
+      ok("T17 文件夹外观、命名与收拢展开：双击标题原地改名（Enter 提交 / Esc 取消 / 输入法组词保护）、内部画布标题双击改名；*** 与 Markdown 强调符号不再当文件夹标题且旧数据回退可读名；收拢 / 展开只切视图不新增空文件夹，新建后 Esc 撤掉空壳；进入即选中并收色轮，底部胶囊直接可调色；掰卡展开态暖橙强调 + 箭头翻转 + 减动效；零纯白、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

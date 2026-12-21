@@ -43,6 +43,7 @@ import {
   nextMinorVersion,
   judgeWrite,
   isStackEntry,
+  cleanFolderTitle,
   planStack,
   planAddToStack,
   planRemoveFromStack,
@@ -935,11 +936,25 @@ function detectiveOf(canvas, meta) {
   return { ...result.snapshot, questions: result.questions };
 }
 
-/** 卡片首行标题，给状态摘要与提案摘要共用。 */
+/** 卡片首行标题，给状态摘要与提案摘要共用：跳过空行与 *** / --- 这类分隔线。 */
 function firstLineOf(node) {
-  const line = String(node?.text || node?.label || node?.file || "").split("\n").find((s) => s.trim());
-  const text = String(line || "").replace(/^#+\s*/, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
-  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+  for (const rawLine of String(node?.text || node?.label || node?.file || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^([-*_])(?:\s*\1){2,}$/.test(line)) continue;
+    let text = line
+      .replace(/^#{1,6}\s*/, "")
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+      .replace(/^>\s*/, "")
+      .replace(/`/g, "")
+      .replace(/\*\*|__|~~/g, "")
+      .replace(/^[*_]+|[*_]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    text = text.replace(/^#{1,6}\s*/, "").replace(/^>\s*/, "").replace(/^[*_]+|[*_]+$/g, "").trim();
+    if (!text || /^[\s*_~`-]+$/.test(text)) continue;
+    return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+  }
+  return "";
 }
 
 /** 按码位计正文长度：中文一个字算 1，不让半个表情或代理对逃过预算。 */
@@ -4928,7 +4943,8 @@ function bodyTextOfNode(node) {
 
 function displayTitleOfNode(node, entry) {
   if (entry && typeof entry.title === "string" && entry.title.trim()) return entry.title.trim();
-  if (entry && typeof entry.stackTitle === "string" && entry.stackTitle.trim()) return entry.stackTitle.trim();
+  const stackTitle = entry ? cleanFolderTitle(entry.stackTitle) : "";
+  if (stackTitle) return stackTitle;
   const first = firstLineOf(node);
   if (first) return first;
   if (node.label && String(node.label).trim()) return String(node.label).trim();

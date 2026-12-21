@@ -15,7 +15,9 @@ import {
   buildKnowledgeCardMarkdown,
   cardCaptionOf,
   cardTitleOf,
+  cleanFolderTitle,
   createEmptyMeta,
+  folderTitleFromText,
   isStackEntry,
   newId,
   normalizePermissionMode,
@@ -35,7 +37,6 @@ import {
   pruneStackMeta,
   reconcileMeta,
   sanitizeViewport,
-  stackTitleOf,
 } from "../core/canvas-store.js";
 import { FOLDER_ICONS, folderIconById, normalizeFolderIcon } from "../core/folder-icons.js";
 import {
@@ -623,6 +624,8 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   const searchOpenRef = useRef(false);
   const spotlightIdRef = useRef("");
   const renamingStackIdRef = useRef("");
+  // 刚新建、还没确认名字的空文件夹：Esc 取消时连空壳一起撤掉，不留幽灵空夹。
+  const freshFolderIdRef = useRef("");
   const edgeEditRef = useRef(null);
   const sheetIdRef = useRef("");
 
@@ -2121,11 +2124,11 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
 
   /** 叠标题：优先取人手写的，其次首成员首行，都没有就落一个可读的兜底。 */
   function stackTitleFor(members, wanted) {
-    const custom = stackTitleOf(wanted);
+    const custom = cleanFolderTitle(wanted);
     if (custom) return custom;
     const first = members[0];
     const text = first ? String(first.data?.text || first.data?.label || first.data?.file || "") : "";
-    return stackTitleOf(titleOf(text, 26)) || "未命名文件夹";
+    return folderTitleFromText(text, 26) || "未命名文件夹";
   }
 
   /** 目标叠当前是否锁着：叠代表或任一成员上锁，都算整叠被锁。 */
@@ -2460,15 +2463,31 @@ function clearInhale(stackId) {
   }
 
   function expandStack(stackId) {
-    if (!stackId) return;
+    if (!stackId || !isStackEntry(metaRef.current, stackId)) return;
     lastStackIdRef.current = stackId;
+    // 进入文件夹就只选中它并收掉色轮 / 预览：进入与调色不再互相抢焦点，收拢后底部胶囊可直接继续操作。
+    colorOpenIntentRef.current = "";
+    setColorWheelOpen(false);
+    setFolderColorPreview(null);
+    setNodes((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        const want = item.id === stackId;
+        if (Boolean(item.selected) === want) return item;
+        changed = true;
+        return { ...item, selected: want };
+      });
+      return changed ? next : prev;
+    });
     setExpandedStackId((prev) => (prev === stackId ? "" : stackId));
     setHighlightedMemberId("");
   }
 
   function collapseStack() {
+    // 收拢只收起内部画布这一层视图，不新建、不删除、不改写任何文件夹元数据；文件夹保持选中。
     setExpandedStackId("");
     setHighlightedMemberId("");
+    setFolderColorPreview(null);
   }
 
   /**
@@ -2603,6 +2622,7 @@ function clearInhale(stackId) {
     setMeta({ ...metaRef.current, nodesMeta: plan.nodesMeta });
     setCreatedStackId(folderId);
     setRenamingStackId(folderId);
+    freshFolderIdRef.current = folderId;
     lastStackIdRef.current = folderId;
     markDirty();
     // 入场动效只跑一轮：减动效下 motionDuration 返回 0，也立刻清掉标记。
@@ -2621,18 +2641,44 @@ function clearInhale(stackId) {
       notify("这个文件夹已锁定：先解锁再改名");
       return false;
     }
+    if (freshFolderIdRef.current && freshFolderIdRef.current !== stackId) freshFolderIdRef.current = "";
     lastStackIdRef.current = stackId;
     setRenamingStackId(stackId);
     return true;
   }
 
-  function cancelRenameStack() {
-    setRenamingStackId("");
+  /** 取消就地改名：只清改名态；若是刚新建且仍空、仍是默认名的文件夹，连空壳一起撤掉。 */
+  function cancelRenameStack(stackId) {
+    const target = stackId || renamingStackIdRef.current;
+    setRenamingStackId((prev) => (!target || prev === target ? "" : prev));
+    if (!target || freshFolderIdRef.current !== target) return { ok: true, removed: false };
+    freshFolderIdRef.current = "";
+    const entry = (metaRef.current.nodesMeta || {})[target];
+    const stillEmpty = !entry || !Array.isArray(entry.memberIds) || entry.memberIds.length === 0;
+    const stillDefaultTitle = !entry || !entry.stackTitle || cleanFolderTitle(entry.stackTitle) === DEFAULT_FOLDER_TITLE;
+    if (!isStackEntry(metaRef.current, target) || !stillEmpty || !stillDefaultTitle) return { ok: true, removed: false };
+    setNodes((prev) => prev.filter((node) => node.id !== target));
+    const nextNodesMeta = { ...(metaRef.current.nodesMeta || {}) };
+    delete nextNodesMeta[target];
+    metaRef.current = { ...metaRef.current, nodesMeta: nextNodesMeta };
+    setMeta((prev) => {
+      const nodesMeta = { ...(prev.nodesMeta || {}) };
+      delete nodesMeta[target];
+      return { ...prev, nodesMeta };
+    });
+    setCreatedStackId((prev) => (prev === target ? "" : prev));
+    setExpandedStackId((prev) => (prev === target ? "" : prev));
+    setHighlightedMemberId("");
+    if (lastStackIdRef.current === target) lastStackIdRef.current = "";
+    markDirty();
+    notify("已取消新建：没有留下空文件夹");
+    return { ok: true, removed: true };
   }
 
   /** 就地改名确认：空名自动回退「新建文件夹」；只写 meta.stackTitle，绝不往 .canvas 注入私有键。 */
   function renameStack(stackId, rawTitle) {
     setRenamingStackId((prev) => (prev === stackId ? "" : prev));
+    if (freshFolderIdRef.current === stackId) freshFolderIdRef.current = "";
     if (!stackId || !isStackEntry(metaRef.current, stackId)) return { ok: false };
     let plan;
     try {
@@ -2642,8 +2688,8 @@ function clearInhale(stackId) {
       return { ok: false };
     }
     const entry = (metaRef.current.nodesMeta || {})[stackId] || {};
-    const oldTitle = stackTitleOf(entry.stackTitle) || "未命名文件夹";
-    const fallbacked = !stackTitleOf(rawTitle);
+    const oldTitle = cleanFolderTitle(entry.stackTitle) || "未命名文件夹";
+    const fallbacked = !cleanFolderTitle(rawTitle);
     if (plan.title === oldTitle) {
       if (fallbacked) notify(`文件夹名不能为空：已回退「${DEFAULT_FOLDER_TITLE}」`);
       return { ok: true, title: plan.title, changed: false };
@@ -2743,7 +2789,7 @@ function clearInhale(stackId) {
       : [];
     setConfirmDeleteStack({
       stackId,
-      title: stackTitleOf(entry.stackTitle) || "未命名文件夹",
+      title: cleanFolderTitle(entry.stackTitle) || "未命名文件夹",
       count: memberIds.length,
     });
     return true;
@@ -2947,7 +2993,7 @@ function clearInhale(stackId) {
       groupDragRef.current = null;
     }
     const title = node.type === "stack"
-      ? String(node.data?.stackTitle || "文件夹")
+      ? (cleanFolderTitle(node.data?.stackTitle) || "文件夹")
       : (nodeTitleOf(node, (metaRef.current.nodesMeta || {})[node.id]) || "卡片");
     setDragGhost({ id: node.id, label: title });
     if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -4193,7 +4239,7 @@ function clearInhale(stackId) {
         nodeId: node.id,
         stackId: folded ? entry.stackId : "",
         label: nodeTitleOf(node, entry) || node.data?.stackTitle || entry.stackTitle || node.data?.caption || "空白卡",
-        inFolderLabel: folded ? (ownerEntry.stackTitle || "未命名文件夹") : "",
+        inFolderLabel: folded ? (cleanFolderTitle(ownerEntry.stackTitle) || "未命名文件夹") : "",
       });
     }
     // 文件夹本身排前面，成员逐条跟在后面，读起来有层次。
@@ -4217,6 +4263,9 @@ function clearInhale(stackId) {
     const ownerNode = ownerId ? nodesRef.current.find((item) => item.id === ownerId) : null;
     if (ownerId && ownerEntry && (isStackEntry({ nodesMeta }, ownerId) || ownerEntry.container === "folder" || ownerEntry.role === "stack") && ownerNode) {
       // 命中折叠文件夹内部成员：先展开文件夹并高亮该卡，再把背景画布居中到文件夹代表。
+      colorOpenIntentRef.current = "";
+      setColorWheelOpen(false);
+      setFolderColorPreview(null);
       setExpandedStackId(ownerId);
       setHighlightedMemberId(nodeId);
       setNodes((prev) => prev.map((item) => ({ ...item, selected: item.id === ownerId })));
@@ -4766,7 +4815,7 @@ function clearInhale(stackId) {
       if (typing) return;
       if (layer === "editing") {
         if (renamingStackIdRef.current) {
-          setRenamingStackId("");
+          cancelRenameStack(renamingStackIdRef.current);
           return;
         }
         if (edgeEditRef.current) {
@@ -5325,7 +5374,7 @@ function clearInhale(stackId) {
         const invalidHere = dropInvalid && dropInvalid.id === node.id ? dropInvalid.reason : "";
         data = {
           ...data,
-          stackTitle: entry.stackTitle || node.data?.stackTitle || "未命名文件夹",
+          stackTitle: cleanFolderTitle(entry.stackTitle) || cleanFolderTitle(node.data?.stackTitle) || "未命名文件夹",
           memberIds,
           memberTitles: memberIds.map((id) => titleById.get(id)).filter(Boolean),
           kindSummary,
@@ -5422,8 +5471,8 @@ function clearInhale(stackId) {
       .filter((node) => node && node.type === "stack")
       .map((node) => ({
         id: node.id,
-        title: (meta.nodesMeta && meta.nodesMeta[node.id] && meta.nodesMeta[node.id].stackTitle)
-          || node.data?.stackTitle
+        title: cleanFolderTitle(meta.nodesMeta && meta.nodesMeta[node.id] && meta.nodesMeta[node.id].stackTitle)
+          || cleanFolderTitle(node.data?.stackTitle)
           || "未命名文件夹",
       })),
     [nodes, meta],

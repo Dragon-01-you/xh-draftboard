@@ -488,6 +488,65 @@ export function stackTitleOf(raw) {
   return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
+/** Markdown 分隔线（*** / --- / ___ / * * *）与只剩强调符号的残片：都不能当文件夹标题。 */
+const MD_RULE_LINE_RE = /^([-*_])(?:\s*\1){2,}$/;
+const MD_MARK_ONLY_RE = /^[\s*_~`-]+$/;
+
+/** 剥掉一条 Markdown 行里的标题井号、列表符号、引用符、粗斜体、删除线、链接语法与行内代码标记。 */
+function stripMdTitleLine(line) {
+  let text = String(line ?? "").trim();
+  text = text
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/^\[[ xX]\]\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .trim();
+  // 强调符号包住的标题（如 **# 标题**）剥完粗体后可能再露出井号或星号，再清理一遍前缀。
+  text = text
+    .replace(/^#{1,6}\s*/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .trim();
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * 文件夹标题派生（收成夹 / 分组收成夹 / 旧数据兜底）：逐行找第一条有效正文，
+ * 跳过空行与 Markdown 分隔线，剥掉强调标记后再截断；找不到返回空串，由调用方回退默认名。
+ */
+export function folderTitleFromText(raw, maxChars = 40) {
+  const limit = Number(maxChars);
+  for (const line of String(raw ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || MD_RULE_LINE_RE.test(trimmed)) continue;
+    const cleaned = stripMdTitleLine(trimmed);
+    if (!cleaned || MD_MARK_ONLY_RE.test(cleaned)) continue;
+    if (Number.isFinite(limit) && limit > 0) {
+      const chars = Array.from(cleaned);
+      return chars.length > limit ? chars.slice(0, limit).join("") : cleaned;
+    }
+    return cleaned;
+  }
+  return "";
+}
+
+/**
+ * 文件夹标题清洗（显式改名 / 新建 / 元数据校对 / 旧画布兼容）：
+ * 多行走首条有效行；单行剥掉 Markdown 标记。纯星号等无意义标题按空串处理，交回调用方回退默认名。
+ */
+export function cleanFolderTitle(raw) {
+  const text = String(raw ?? "");
+  if (/\r?\n/.test(text)) return folderTitleFromText(text);
+  const single = stackTitleOf(text);
+  if (!single || MD_RULE_LINE_RE.test(single)) return "";
+  const stripped = stripMdTitleLine(single);
+  if (!stripped || MD_MARK_ONLY_RE.test(stripped)) return "";
+  return stackTitleOf(stripped);
+}
+
 /** 卡片标题：单行、去首尾空白、最长 80 字，空值回退空串。 */
 export function cardTitleOf(raw) {
   return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -646,7 +705,7 @@ function nodeMetaEntry(node, raw, idSet) {
   if (typeof raw.stale === "boolean") entry.stale = raw.stale;
   // —— 文件夹白名单：代表自己记标题与成员表，成员只记归属与归位参照 ——
   if (isFolder) {
-    const title = stackTitleOf(raw.stackTitle);
+    const title = cleanFolderTitle(raw.stackTitle);
     if (title) entry.stackTitle = title;
     // 收起是文件夹的默认姿态：只有明确写 false 才当摊开。
     entry.collapsed = raw.collapsed !== false;
@@ -1109,8 +1168,9 @@ export function planStack(canvasObj, metaObj, options = {}) {
     minX = Math.min(minX, node.x);
     minY = Math.min(minY, node.y);
   }
-  const fallbackTitle = str(first.text || first.label || first.file).split("\n").find((line) => line.trim()) || "未命名牌堆";
-  const title = stackTitleOf(options.stackTitle) || stackTitleOf(fallbackTitle) || "未命名牌堆";
+  const title = cleanFolderTitle(options.stackTitle)
+    || folderTitleFromText(first.text || first.label || first.file)
+    || "未命名牌堆";
   const rep = createTextNode({
     id: stackId,
     x: Number.isFinite(minX) ? minX : first.x,
@@ -1302,8 +1362,8 @@ export function planPackGroupToFolder(canvasObj, metaObj, options = {}) {
   if (getNode(canvas, stackId) || sourceMeta[stackId]) {
     throw new StackOpError(`（packGroupToFolder）这个文件夹 ID 已被占用：${stackId}`);
   }
-  const title = stackTitleOf(options.stackTitle)
-    || stackTitleOf(groupNode.label)
+  const title = cleanFolderTitle(options.stackTitle)
+    || folderTitleFromText(groupNode.label)
     || "未命名文件夹";
 
   const members = (canvas.nodes || []).filter((node) => {
@@ -1452,7 +1512,7 @@ export function planCreateFolder(canvasObj, metaObj, options = {}) {
   if (getNode(canvas, folderId) || sourceMeta[folderId]) {
     throw new StackOpError(`（createFolder）这个文件夹 ID 已被占用：${folderId}`);
   }
-  const title = stackTitleOf(options.title) || DEFAULT_FOLDER_TITLE;
+  const title = cleanFolderTitle(options.title) || DEFAULT_FOLDER_TITLE;
   const x = Number.isFinite(Number(options.x)) ? Number(options.x) : 120;
   const y = Number.isFinite(Number(options.y)) ? Number(options.y) : 120;
   const width = Math.max(280, Number(options.width) || 320);
@@ -1484,7 +1544,7 @@ export function planRenameStack(metaObj, options = {}) {
   if (!isStackEntry({ nodesMeta }, stackId)) {
     throw new StackOpError(`（renameStack）这不是一个文件夹：${stackId || "空"}`);
   }
-  const title = stackTitleOf(options.title) || DEFAULT_FOLDER_TITLE;
+  const title = cleanFolderTitle(options.title) || DEFAULT_FOLDER_TITLE;
   return {
     stackId,
     title,
@@ -1506,7 +1566,7 @@ export function planEjectAll(canvasObj, metaObj, options = {}) {
   return {
     stackId,
     action: "ejectAll",
-    title: stackTitleOf(entry.stackTitle),
+    title: cleanFolderTitle(entry.stackTitle),
     memberIds: members.map((member) => member.id),
     members,
     keptFolder: true,
@@ -1529,7 +1589,7 @@ export function planClearFolder(canvasObj, metaObj, options = {}) {
   return {
     stackId,
     action: "clear",
-    title: stackTitleOf(entry.stackTitle),
+    title: cleanFolderTitle(entry.stackTitle),
     memberIds: members.map((node) => node.id),
     keptFolder: true,
     removedNodeIds: [],
@@ -1551,7 +1611,7 @@ export function planDeleteFolder(canvasObj, metaObj, options = {}) {
   return {
     stackId,
     action: "delete",
-    title: stackTitleOf(entry.stackTitle),
+    title: cleanFolderTitle(entry.stackTitle),
     memberIds: members.map((member) => member.id),
     members,
     keptFolder: false,
@@ -1594,7 +1654,7 @@ export function planUnpackFolderToGroup(canvasObj, metaObj, options = {}) {
   return {
     stackId,
     action: "unpackToGroup",
-    title: stackTitleOf(entry.stackTitle),
+    title: cleanFolderTitle(entry.stackTitle),
     groupId: group.id,
     group,
     memberIds: members.map((member) => member.id),
