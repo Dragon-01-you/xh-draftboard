@@ -16432,6 +16432,124 @@ async function main() {
       ok("PR76 交互与层级：View Transition 三路 Promise 全部兜底，更多菜单支持 Escape 且「收口」独立成行，导览右上控制组有纸色背板，桌面 Toast 抬到 156px 避开上下文胶囊");
     }
 
+    console.log("76) PR #77：T12 反思草稿规程 + T20 纸面阅读体验回归");
+    {
+      const appDir76 = path.join(HERE, "..");
+      const uiDir76 = path.join(appDir76, "src", "ui");
+      const coreDir76 = path.join(appDir76, "src", "core");
+      const repoRoot76 = path.join(HERE, "..", "..");
+      const [css76, sheet76, playbook76, demoRaw76, formatSrc76] = await Promise.all([
+        fs.readFile(path.join(appDir76, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(uiDir76, "SheetModal.jsx"), "utf8"),
+        fs.readFile(path.join(repoRoot76, "DEFAULT-AGENT-PLAYBOOK.md"), "utf8"),
+        fs.readFile(path.join(repoRoot76, "test-vault", "07-十字双轴示范.canvas"), "utf8"),
+        fs.readFile(path.join(coreDir76, "markdown-format.js"), "utf8"),
+      ]);
+
+      // 76.1 T12 方案 A：收尾反思草稿规程写进总控手册第 5 节，只写日志、人工确认、绝不自动建卡。
+      const sec5At76 = playbook76.indexOf("## 5. 收尾反思草稿（仅写日志，绝不自动变知识卡）");
+      assert.ok(sec5At76 > playbook76.indexOf("## 4. 外部模型通用边界"), "总控手册第 5 节未排在第 4 节之后");
+      assert.ok(sec5At76 < playbook76.indexOf("> 卡在 `skills/`"), "总控手册第 5 节未排在末尾引用行之前");
+      const sec5Body76 = playbook76.slice(sec5At76);
+      for (const needle76 of [
+        "一次真实卡点被纠正后", "测试失败改绿", "现实结果推翻猜测",
+        "close_canvas", "收口前", "软预算告警", "多次撤销",
+        "撞墙事实", "原来以为", "真实原因与最小改法", "是否值得升成知识卡（默认：暂不）",
+        "`<name>.log.md`", "人回「记」", "回「算了」", "绝不自动创建或修改", "`.card.md`",
+      ]) {
+        assert.ok(sec5Body76.includes(needle76), `反思草稿规程缺少要点：${needle76}`);
+      }
+      assert.ok(playbook76.split("\n").length <= 110, "总控手册新增第 5 节后超过 110 行");
+      assert.equal(sheet76.includes("反思"), false, "T12 方案 A 要求零界面改动，SheetModal 不应出现反思弹窗 / 提醒");
+
+      // 76.2 T20 PDF 预览默认适宽 + 5 档缩放 + 容器宽度联动 + Blob URL 不重建。
+      assert.ok(sheet76.includes('const [pdfZoom, setPdfZoom] = useState("fit");'), "PDF 缩放默认值应为 fit（适宽）");
+      assert.ok(sheet76.includes("const PDF_ZOOM_STEPS = [75, 100, 125, 150];"), "PDF 缩放档位应为 75 / 100 / 125 / 150");
+      assert.ok(sheet76.includes('role="group" aria-label="PDF 缩放"'), "PDF 预览区顶部缺缩放栏分组语义");
+      assert.ok(sheet76.includes("aria-pressed={pdfZoom === pct}") && sheet76.includes('aria-pressed={pdfZoom === "fit"}'), "PDF 当前缩放档应标 aria-pressed");
+      assert.ok(sheet76.includes('pdfZoom === "fit" ? "view=FitH" : `zoom=${pdfZoom}`'), "PDF object 地址未按档位拼 #view=FitH 或 #zoom=");
+      assert.ok(sheet76.includes("key={`${pdfUrl}-${pdfZoom}`}") && sheet76.includes("data={`${pdfUrl}#${pdfHash}`}"), "PDF object 未按缩放档重建或未接上 hash");
+      assert.ok(sheet76.includes("data-zoom={pdfZoomKey}"), "PDF 外层容器缺缩放档位标记");
+      assert.equal((sheet76.match(/URL\.createObjectURL/g) || []).length, 1, "SheetModal 只能在 file / node.id 变化时创建一次 Blob URL");
+      assert.ok(sheet76.includes("}, [isPdf, file, node?.id]);"), "PDF Blob URL 生命周期不应挂到 pdfZoom 上");
+      const pdfZoomRule76 = (css76.match(/\.sheet-pdf-frame\[data-zoom="125"\]\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(pdfZoomRule76.includes("min-width: 125%;") && pdfZoomRule76.includes("width: 125%;"), "125% 档缺容器宽度联动");
+      const pdfZoom150Rule76 = (css76.match(/\.sheet-pdf-frame\[data-zoom="150"\]\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(pdfZoom150Rule76.includes("min-width: 150%;"), "150% 档缺容器宽度联动");
+      const pdfZoom75Rule76 = (css76.match(/\.sheet-pdf-frame\[data-zoom="75"\]\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(pdfZoom75Rule76.includes("width: 75%;") && pdfZoom75Rule76.includes("margin: 0 auto;"), "75% 档应居中缩窄");
+      assert.ok(css76.includes(".sheet-pdf-zoom") && css76.includes(".sheet-pdf-viewport"), "PDF 缩放栏或滚动视口样式缺失");
+
+      // 76.3 全屏舒适行宽、纸面去重框与全屏 / 还原按钮。
+      assert.ok(sheet76.includes("aria-pressed={full}") && sheet76.includes('{full ? "还原" : "全屏"}'), "全屏 / 还原切换缺 aria-pressed 或新文案");
+      assert.ok(sheet76.includes("撑满") && sheet76.includes("还原"), "全屏切换应保留撑满 / 还原说明文字");
+      const fullReadRule76 = (css76.match(/\.sheet-paper\[data-full="true"\]\[data-kind="text"\]\s+\.sheet-preview,\s*\.sheet-paper\[data-full="true"\]\[data-kind="text"\]\s+\.sheet-source\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(fullReadRule76.includes("max-width: 760px;") && fullReadRule76.includes("margin: 0 auto;"), "全屏阅读纯文本 / Markdown 缺 760px 居中行宽");
+      assert.equal(/\.sheet-paper\[data-full="true"\]\[data-kind="(pdf|image|video|blueprint)"\]/.test(css76), false, "PDF / 图片 / 视频 / 蓝图不应被舒适行宽限死");
+      const paperRule76 = (css76.match(/\.sheet-paper\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(paperRule76.includes("background: var(--paper);") && paperRule76.includes("border-left: 1px solid var(--hairline);") && paperRule76.includes("box-shadow: -8px 0 24px rgba(16, 15, 15, 0.07);"), "纸面应去重投影改暖纸底与极轻单线");
+      const docRule76 = (css76.match(/\.sheet-source,\s*\.sheet-doc\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(docRule76.includes("background: var(--paper);") && docRule76.includes("padding: 20px 24px;"), "正文编辑 / 文档区应改暖纸底与充足留白");
+
+      // 76.4 选中文字才浮现的轻格式条：粗体 / 标题 / 列表，纯本地纯函数，零第三方编辑器。
+      assert.ok(sheet76.includes('role="toolbar"') && sheet76.includes('aria-label="行内格式"'), "Markdown 选区轻格式条缺工具栏语义");
+      assert.ok(sheet76.includes("const showFormatBar = canEdit && !isBlueprint && sourceSelection.start < sourceSelection.end;"), "轻格式条只能在可编辑且选区非空时显示");
+      assert.ok(sheet76.includes("{showFormatBar ? (") && sheet76.includes('applyInlineFormat("bold")') && sheet76.includes('applyInlineFormat("heading")') && sheet76.includes('applyInlineFormat("list")'), "轻格式条缺三按钮或未接通格式函数");
+      for (const label76 of ["粗体", "标题", "列表"]) assert.ok(sheet76.includes(label76), `轻格式条缺少按钮 ${label76}`);
+      const editorDeps76 = /tiptap|milkdown|prosemirror|slate|quill|lexical/i;
+      assert.equal(editorDeps76.test(sheet76) || editorDeps76.test(formatSrc76), false, "选区轻格式条不应引入任何第三方编辑器库");
+      assert.equal(/\bimport\s/.test(formatSrc76), false, "markdown-format.js 应保持零 import 依赖");
+      assert.equal(/\b(?:document|window)\./.test(formatSrc76), false, "markdown-format.js 不应触碰 DOM");
+      const fmt76 = await import("../src/core/markdown-format.js");
+      const boldOnce76 = fmt76.toggleBoldInSelection("hello world", 6, 11);
+      assert.equal(boldOnce76.text, "hello **world**", "粗体应包裹选中文字");
+      const boldTwice76 = fmt76.toggleBoldInSelection(boldOnce76.text, boldOnce76.start, boldOnce76.end);
+      assert.equal(boldTwice76.text, "hello world", "粗体再次点击应去包裹保持幂等");
+      assert.equal(boldTwice76.start, 6);
+      const headingOnce76 = fmt76.toggleHeadingInSelection("甲\n乙\n丙", 0, 3);
+      assert.equal(headingOnce76.text, "## 甲\n## 乙\n丙", "标题应只给选中行行首加 ## 标记");
+      const headingTwice76 = fmt76.toggleHeadingInSelection(headingOnce76.text, headingOnce76.start, headingOnce76.end);
+      assert.equal(headingTwice76.text, "甲\n乙\n丙", "标题再次点击应去掉 ## 标记");
+      const listOnce76 = fmt76.toggleListInSelection("一\n二", 0, 3);
+      assert.equal(listOnce76.text, "- 一\n- 二", "列表应给选中每一行行首加 - 标记");
+      const listTwice76 = fmt76.toggleListInSelection(listOnce76.text, listOnce76.start, listOnce76.end);
+      assert.equal(listTwice76.text, "一\n二", "列表再次点击应去掉 - 标记");
+      assert.ok(css76.includes(".sheet-format-bar") && css76.includes(".sheet-format-btn") && css76.includes("white-space: nowrap;"), "轻格式条缺极简单行样式");
+
+      // 76.5 上下文胶囊展开态放宽 + 上轮 P2：焦点卡高度足够、底边不裁字。
+      const capsuleOpenRule76 = (css76.match(/\.context-capsule-layer\[data-open="true"\] \.context-capsule\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(capsuleOpenRule76.includes("width: max-content;") && capsuleOpenRule76.includes("min-width: 232px;"), "上下文胶囊展开态应放宽以完整显示左侧标签");
+      assert.ok(/\.context-capsule-label\s*\{[^}]*flex:\s*none;/.test(css76), "上下文胶囊标签不应被压缩截字");
+      const demo76 = JSON.parse(demoRaw76);
+      const byId76 = new Map(demo76.nodes.map((item) => [item.id, item]));
+      const focus76 = byId76.get("s3-focus");
+      assert.ok(focus76 && focus76.height >= 136, `s3-focus 高度 ${focus76 ? focus76.height : "缺失"} 小于 136`);
+      const deduceGroup76 = byId76.get("g-deduce");
+      assert.ok(focus76.y + focus76.height <= deduceGroup76.y, "s3-focus 加高后不得压到下方 g-deduce");
+
+      // 76.6 改动文件与断言自身：零纯白、零禁用词。
+      const pureWhiteHex76 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb76 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned76 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const self76 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart76 = self76.indexOf('console.log("76) PR #77');
+      const selfEnd76 = self76.indexOf("console.log(`\\n全部", selfStart76);
+      assert.ok(selfStart76 > 0 && selfEnd76 > selfStart76, "PR77 smoke.test.mjs 第 76 节定位失败");
+      for (const [name76, text76] of [
+        ["SheetModal.jsx", sheet76],
+        ["markdown-format.js", formatSrc76],
+        ["styles.css", css76],
+        ["DEFAULT-AGENT-PLAYBOOK.md", playbook76],
+        ["07-十字双轴示范.canvas", demoRaw76],
+        ["smoke.test.mjs 第 76 节", self76.slice(selfStart76, selfEnd76)],
+      ]) {
+        assert.equal(pureWhiteHex76.test(text76), false, `${name76} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb76.test(text76), false, `${name76} 出现纯白 rgb 写法`);
+        for (const word76 of banned76) assert.equal(text76.includes(word76), false, `${name76} 命中禁用词`);
+      }
+      ok("PR77 T12 + T20：总控手册第 5 节反思草稿规程（3 触发 / 4 字段 / 人回「记」才写日志、绝不自动建卡、零界面改动）；PDF 默认适宽 + 5 档缩放与容器联动且 Blob URL 不重建；全屏纯文本 / Markdown 760px 居中行宽，纸面去重框改暖纸留白；选区轻格式条 3 按钮纯本地纯函数；s3-focus 高度 140 不裁字；胶囊展开态放宽防截字；改动文件零纯白零禁用词");
+    }
+
     console.log(`\n全部 ${passed} 组断言通过`);
   } finally {
     await client.close().catch(() => {});
