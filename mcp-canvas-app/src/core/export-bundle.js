@@ -594,8 +594,14 @@ function frontMatter(fields) {
 }
 
 function mdLinkTarget(target) {
-  const text = String(target || "");
-  return /[\s()<>]/.test(text) ? `<${text}>` : text;
+  // Obsidian 识别的标准 Markdown 相对链接：统一正斜杠，空格与括号转成百分号编码，避免 <...> 在不同编辑器里失效。
+  const text = String(target || "").replace(/\\/g, "/");
+  return text
+    .replace(/ /g, "%20")
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E");
 }
 
 function oneLine(text, limit = 80) {
@@ -1408,6 +1414,7 @@ export function planMarkdownExport(canvasObj, metaObj, options = {}) {
   readmeLines.push("");
   readmeLines.push("- 每张卡片带 YAML frontmatter（id / title / type / role / folder / color / tags / 坐标 / 尺寸 / updatedAt）。");
   readmeLines.push("- 媒体文件位于 assets/，蓝图矢量文件位于 blueprints/；文件夹内卡片用 ../ 相对链接指回包根目录。");
+  readmeLines.push("- 用 Obsidian 打开本文件夹即可按相对路径找到图片：附件统一在 assets/，含空格的路径已转成 %20 编码。");
   readmeLines.push("- 需要完整恢复画布（坐标、连线、锁定、权限、标注与扩展）请使用「结构化备份」出口。");
   readmeLines.push("");
 

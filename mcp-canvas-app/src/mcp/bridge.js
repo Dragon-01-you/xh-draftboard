@@ -24,6 +24,8 @@ const TOKEN_TOOLS = new Set([
   "apply_layout_ops",
   "extension_write",
   "app_restore_backup",
+  "app_export_markdown",
+  "app_export_backup",
 ]);
 
 /** 读宿主注入的一次性凭证（只有从宿主资源加载时才存在）。 */

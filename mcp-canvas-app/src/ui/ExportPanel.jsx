@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseZip } from "../core/export-bundle.js";
 
 /**
  * V09 「导出与备份」面板：
  * - 快捷键 ⌘/Ctrl+E 打开（由 App 统一挂载），Esc 关闭，Tab 在面板内循环可达；
  * - 两条出口严格分开：
- *   1) Markdown 包 (.zip)：给人和普通编辑器，先看文件树预览与缺资源提醒，再下载；
+ *   1) Markdown 包 (.zip)：给人和普通编辑器，先看文件树预览与缺资源提醒，再下载或写入本地文件夹；
  *   2) 结构化备份 (.zip)：给画布完整恢复，含校验清单与「从备份恢复」导入入口；
+ * - T21：支持选择本地文件夹真实写入（File System Access API），也支持一键写入工作区 exports/ 并用资源管理器打开；
  * - 范围三选一：整个画布 / 当前文件夹 / 选中卡片；
  * - 动效只用 V10 令牌，减动效时由 CSS 统一即时收尾。
  */
@@ -35,6 +37,92 @@ function bytesToBase64(bytes) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + chunk)));
   }
   return btoa(binary);
+}
+
+function base64ToBytes(base64) {
+  const raw = String(base64 || "").replace(/\s+/g, "");
+  if (!raw) return new Uint8Array(0);
+  const binary = atob(raw);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function safeFolderName(name) {
+  const cleaned = String(name || "画布")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
+    .replace(/[. ]+$/g, "")
+    .trim();
+  return cleaned || "export";
+}
+
+/** 把浏览器的文件系统错误翻译成能看懂的一句中文原因。 */
+function readableFolderError(err, action = "写入") {
+  const name = err && err.name ? String(err.name) : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return `浏览器没有给这个文件夹${action}权限：请在弹窗里允许编辑，或改用工作区 exports/`;
+  }
+  if (name === "NotFoundError") return "所选文件夹不存在或已被移除，请重新选择";
+  if (name === "TypeMismatchError") return "目标位置有同名文件挡住了文件夹，请换一个文件夹";
+  if (name === "QuotaExceededError") return "磁盘空间不足，写不下了";
+  if (name === "InvalidModificationError") return "目标文件夹不允许这样写入";
+  return err && err.message ? String(err.message) : "未知文件系统错误";
+}
+
+async function pickFreshDirectoryHandle(parent, baseName) {
+  const root = safeFolderName(baseName);
+  for (let index = 1; index <= 999; index += 1) {
+    const candidate = index === 1 ? root : `${root}-${index}`;
+    let exists = false;
+    try {
+      await parent.getDirectoryHandle(candidate, { create: false });
+      exists = true;
+    } catch (err) {
+      if (err && (err.name === "NotFoundError" || err.name === "TypeMismatchError")) exists = false;
+      else throw err;
+    }
+    if (exists) continue;
+    try {
+      const handle = await parent.getDirectoryHandle(candidate, { create: true });
+      return { handle, name: candidate };
+    } catch (err) {
+      if (err && err.name === "TypeMismatchError") continue;
+      throw err;
+    }
+  }
+  throw new Error(`同名导出文件夹过多，无法创建「${root}」的新副本`);
+}
+
+/** 把导出的 ZIP 条目逐个写进用户选择的本地文件夹（真实落盘，不覆盖旧导出）。 */
+async function writeZipEntriesToDirectory(dirHandle, entries) {
+  let files = 0;
+  let bytes = 0;
+  for (const entry of entries) {
+    const rawPath = String(entry && entry.path ? entry.path : "").replace(/\\/g, "/");
+    if (!rawPath || rawPath.endsWith("/")) continue;
+    const parts = rawPath.split("/").filter(Boolean);
+    if (!parts.length || parts.some((part) => part === "." || part === "..")) {
+      throw new Error(`导出包包含不安全的路径：${rawPath}`);
+    }
+    let dir = dirHandle;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+    }
+    const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write(entry.bytes);
+      await writable.close();
+    } catch (err) {
+      try { await writable.abort(); } catch {
+        // 中止失败不掩盖原始写入错误。
+      }
+      throw err;
+    }
+    files += 1;
+    bytes += entry.bytes ? entry.bytes.length : 0;
+  }
+  return { files, bytes };
 }
 
 function treeRowOf(path) {
@@ -211,6 +299,113 @@ export function ExportPanel({
       const line = `已下载 ${res.fileName || "导出包"}（${formatBytes(res.sizeBytes)}）：${res.summary && res.summary.text ? res.summary.text : ""}`;
       setNotice(line);
       if (preview.data) setPreview((prev) => ({ ...prev, data: res }));
+      if (typeof onNotify === "function") onNotify(line);
+    } catch (err) {
+      setError(err && err.message ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const exportPayload = (previewFlag, extra = {}) => (tab === "markdown"
+    ? {
+      canvasPath,
+      scope,
+      folderId: scope === "folder" ? folderChoice : "",
+      selectedIds: scope === "selection" ? selectedList : [],
+      preview: previewFlag,
+      ...extra,
+    }
+    : { canvasPath, preview: previewFlag, ...extra });
+
+  const exportReadyError = () => {
+    if (!canWork) return "当前为只读预览：接上宿主或 npm run standalone 后才能写入本地文件夹";
+    if (selectionEmpty) return "还没有选中卡片：先在画布上选中卡片，或切换到整个画布 / 当前文件夹";
+    if (folderMissing) return "请先选择要导出的文件夹";
+    return "";
+  };
+
+  /** T21：打开本机文件夹选择器 → 真实写入导出文件（失败给出可读原因）。 */
+  const writeCurrentToLocalFolder = async () => {
+    if (busy) return;
+    setError("");
+    setNotice("");
+    const blocked = exportReadyError();
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.showDirectoryPicker !== "function") {
+      setError("当前浏览器不支持直接写入本地文件夹：请用 Chrome / Edge 打开 npm run standalone，或改用「存到工作区 exports/ 并打开」/ 下载 .zip");
+      return;
+    }
+    // 文件夹选择器必须在点击的激活期内先打开，不能先等网络请求。
+    let dirHandle;
+    try {
+      dirHandle = await window.showDirectoryPicker({ id: "xh-export-folder", mode: "readwrite" });
+    } catch (err) {
+      const name = err && err.name ? String(err.name) : "";
+      if (name === "AbortError") {
+        setNotice("已取消选择本地文件夹，没有写入任何文件");
+        return;
+      }
+      setError(`无法打开目标本地文件夹：${readableFolderError(err, "写入")}`);
+      return;
+    }
+    setBusy("folder");
+    try {
+      if (typeof beforeExportRef.current === "function") await beforeExportRef.current();
+      const res = tab === "markdown"
+        ? await bridge.exportMarkdown(exportPayload(false))
+        : await bridge.exportBackup(exportPayload(false));
+      if (!res || !res.base64) throw new Error("导出结果为空：没有拿到 ZIP 内容");
+      const entries = parseZip(base64ToBytes(res.base64));
+      const baseName = `${canvasName || "画布"}-${tab === "markdown" ? "markdown" : "backup"}`;
+      let picked;
+      try {
+        picked = await pickFreshDirectoryHandle(dirHandle, baseName);
+      } catch (err) {
+        throw new Error(`无法在所选文件夹里新建导出目录：${readableFolderError(err, "写入")}`);
+      }
+      let written;
+      try {
+        written = await writeZipEntriesToDirectory(picked.handle, entries);
+      } catch (err) {
+        try { await dirHandle.removeEntry(picked.name, { recursive: true }); } catch {
+          // 清理失败不掩盖原始原因。
+        }
+        throw new Error(`写入本地文件夹「${dirHandle.name}/${picked.name}」失败：${readableFolderError(err, "写入")}；未完成的子目录已尝试清理`);
+      }
+      const line = `已写入本地文件夹「${dirHandle.name}/${picked.name}」：${written.files} 个文件，${formatBytes(written.bytes)}（真实落盘）`;
+      setNotice(line);
+      if (typeof onNotify === "function") onNotify(line);
+    } catch (err) {
+      setError(err && err.message ? err.message : String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** T21：写入工作区 exports/ 下的新子目录，成功后用系统文件管理器打开。 */
+  const writeCurrentToVaultExports = async () => {
+    if (!canWork || busy) return;
+    setError("");
+    setNotice("");
+    const blocked = exportReadyError();
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
+    setBusy("vault-folder");
+    try {
+      if (typeof beforeExportRef.current === "function") await beforeExportRef.current();
+      const extra = { targetDir: "exports", openAfter: true };
+      const res = tab === "markdown"
+        ? await bridge.exportMarkdown(exportPayload(false, extra))
+        : await bridge.exportBackup(exportPayload(false, extra));
+      if (!res || !res.written || !res.outputDir) throw new Error("写入结果为空：没有返回落盘目录");
+      const line = `已写入本地文件夹 ${res.outputDir}（${res.fileCount} 个文件，${formatBytes(res.totalBytes)}）${res.openNote ? `；${res.openNote}` : ""}`;
+      setNotice(line);
       if (typeof onNotify === "function") onNotify(line);
     } catch (err) {
       setError(err && err.message ? err.message : String(err));
@@ -439,14 +634,35 @@ export function ExportPanel({
           <button
             type="button"
             className="text-btn primary export-download"
-            disabled={!canWork || busy === "download" || selectionEmpty || folderMissing}
+            disabled={!canWork || Boolean(busy) || selectionEmpty || folderMissing}
             onClick={downloadCurrent}
           >
             {tab === "markdown"
               ? (busy === "download" ? "正在打包 Markdown 包…" : "下载 Markdown 包 (.zip)")
               : (busy === "download" ? "正在打包结构化备份…" : "下载结构化备份 (.zip)")}
           </button>
+          <button
+            type="button"
+            className="text-btn export-folder-pick"
+            disabled={!canWork || Boolean(busy) || selectionEmpty || folderMissing}
+            onClick={writeCurrentToLocalFolder}
+            title="选择本机任意文件夹，把同样的导出文件真实写入其中的新子目录（不覆盖旧导出）"
+          >
+            {busy === "folder" ? "正在写入本地文件夹…" : "选择本地文件夹并写入…"}
+          </button>
+          <button
+            type="button"
+            className="text-btn export-vault-folder"
+            disabled={!canWork || Boolean(busy) || selectionEmpty || folderMissing}
+            onClick={writeCurrentToVaultExports}
+            title="写入工作区 exports/ 下的新子目录，成功后打开资源管理器"
+          >
+            {busy === "vault-folder" ? "正在写入工作区 exports/…" : "存到工作区 exports/ 并打开"}
+          </button>
         </div>
+        <p className="export-hint">
+          写入本地文件夹会在所选位置下新建不重名的子目录（如「画布名-markdown」「画布名-backup」），不覆盖旧导出；失败会说明具体原因。
+        </p>
 
         {tab === "backup" ? (
           <section className="export-restore" aria-labelledby="export-restore-title">
