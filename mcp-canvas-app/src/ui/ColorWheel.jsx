@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ATOM_FOLLOW_K,
+  WHEEL_PRESET_LABEL,
+  WHEEL_RESET_HINT,
+  WHEEL_RESET_LABEL,
   WHEEL_SIZE,
   buildWheelLayout,
   computeAtomDragTargets,
@@ -9,19 +12,25 @@ import {
   stepAtomFollow,
   stepSpringPoint,
   wheelColorOf,
+  wheelMotionProfile,
 } from "../core/color-wheel.js";
 import { prefersReducedMotion } from "./motion.js";
 
 /**
- * V14 文件夹调色圆盘（204×204 深色盘，18 色双圈 + 中心「无」）。
+ * T18 统一调色圆盘（204×204 深色盘，18 色低饱和 Flexoki 预设 + 中心「无」+「恢复预设」）。
+ * 普通卡、问题卡、文件夹与混合选择共用这一只色轮；只允许 18 色白名单与空串恢复预设。
  *
  * - 外盘固定不动：任何悬停 / 拖拽都不对圆盘本体做位移或缩放；
  * - 悬停磁吸：指针进入 150px 吸引场，内部色点平滑拉向指针（不生球、不预览、不写盘）；
  * - 单击色点：立即落色 + 420ms 墨晕 + 原子球原地出现 180ms 融回 + 收起；
+ * - 「恢复预设」按钮：与中心「无」同一条落色路径，清空所选对象颜色回到默认纸色（一步可撤销）；
  * - 按住色点拖出：34px 哑光原子球（k=.24 滞后跟随、速度拉伸 <= 20%、无高光无发光），
  *   液态颈连接被吸色点，进入 23px 实时预览底纸；松手在色点上落色，色点外 / Esc 回退且不写撤销；
  * - 方向键切换焦点（2px 焦点环），Enter / Space 落色，Esc 关盘；
- * - prefers-reduced-motion：关掉位移 / 吸附 / 液态颈 / 墨晕 / 拉伸，只留即时换色。
+ * - prefers-reduced-motion 判定（T18，由 wheelMotionProfile 驱动）：
+ *   色轮不做旋转 / 缩放动效，开合直跳（openClose: "instant"，关闭延迟 0，不渲染融回原子球与墨晕），
+ *   悬停磁吸 / 原子球拖拽 / 液态颈 / 墨晕 / 融回 / 速度拉伸全部关闭（shake 恒为 false），
+ *   只保留即时落色、即时预览与键盘焦点 / 方向键导航，全程无抖动。
  */
 
 const ATOM_MELT_MS = 180;
@@ -104,9 +113,21 @@ export function ColorWheel({
       const next = prefersReducedMotion();
       setReduced(next);
       reducedRef.current = next;
-      if (next && rafRef.current != null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (next) {
+        if (rafRef.current != null) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        if (rafDragRef.current != null) {
+          cancelAnimationFrame(rafDragRef.current);
+          rafDragRef.current = null;
+        }
+        dragRef.current = null;
+        setDragUi(null);
+        setMelt(null);
+        setInk(null);
+        targetsRef.current = zeroTargets(wheelLayout);
+        resetDotTransforms();
         applyTargetsInstant();
       }
     };
@@ -220,7 +241,7 @@ export function ColorWheel({
   };
 
   const startHoverLoop = () => {
-    if (reducedRef.current) {
+    if (!wheelMotionProfile(reducedRef.current).hoverMagnet) {
       applyTargetsInstant();
       return;
     }
@@ -230,7 +251,7 @@ export function ColorWheel({
   };
 
   const handleHoverMove = (clientX, clientY) => {
-    if (reducedRef.current || closingRef.current) return;
+    if (!wheelMotionProfile(reducedRef.current).hoverMagnet || closingRef.current) return;
     const pos = diskPointFromClient(clientX, clientY);
     if (!pos) return;
     const res = computeHoverMagnetTargets(wheelLayout, pos, { diskRadius: wheelLayout.diskRadius });
@@ -253,7 +274,7 @@ export function ColorWheel({
     if (dragRef.current) return;
     targetsRef.current = zeroTargets(wheelLayout);
     setHoverSafe("");
-    if (reducedRef.current) applyTargetsInstant();
+    if (!wheelMotionProfile(reducedRef.current).hoverMagnet) applyTargetsInstant();
     else startHoverLoop();
   };
 
@@ -261,22 +282,23 @@ export function ColorWheel({
     rafDragRef.current = null;
     const drag = dragRef.current;
     if (!drag || !drag.started) return;
+    const motion = wheelMotionProfile(reducedRef.current);
     const dt = drag.lastTs ? Math.min(48, Math.max(1, timestamp - drag.lastTs)) : 1000 / 60;
     drag.lastTs = timestamp;
     const prevX = drag.atomX;
     const prevY = drag.atomY;
-    const nextAtom = reducedRef.current
-      ? { x: drag.pointerX, y: drag.pointerY }
-      : stepAtomFollow({ x: drag.atomX, y: drag.atomY }, { x: drag.pointerX, y: drag.pointerY }, dt, ATOM_FOLLOW_K);
+    const nextAtom = motion.atomDrag
+      ? stepAtomFollow({ x: drag.atomX, y: drag.atomY }, { x: drag.pointerX, y: drag.pointerY }, dt, ATOM_FOLLOW_K)
+      : { x: drag.pointerX, y: drag.pointerY };
     drag.atomX = nextAtom.x;
     drag.atomY = nextAtom.y;
     const vx = (drag.atomX - prevX) / (dt / 1000);
     const vy = (drag.atomY - prevY) / (dt / 1000);
     drag.vx = drag.vx * 0.7 + vx * 0.3;
     drag.vy = drag.vy * 0.7 + vy * 0.3;
-    const stretch = reducedRef.current
-      ? { scaleX: 1, scaleY: 1, angleDeg: 0 }
-      : computeAtomVelocityStretch(drag.vx, drag.vy);
+    const stretch = motion.velocityStretch
+      ? computeAtomVelocityStretch(drag.vx, drag.vy)
+      : { scaleX: 1, scaleY: 1, angleDeg: 0 };
     const res = computeAtomDragTargets(wheelLayout, { x: drag.atomX, y: drag.atomY }, {
       committedHex: cbRef.current.currentHex,
     });
@@ -292,7 +314,7 @@ export function ColorWheel({
     }
     const pathEl = neckRef.current;
     if (pathEl) {
-      const neck = reducedRef.current ? null : res.neck;
+      const neck = motion.liquidNeck ? res.neck : null;
       if (neck) {
         pathEl.setAttribute("d", neck.d);
         pathEl.setAttribute("stroke-width", String(neck.strokeWidth));
@@ -346,7 +368,7 @@ export function ColorWheel({
     setClosing(true);
     if (typeof cbRef.current.onPreview === "function") cbRef.current.onPreview(null);
     setHoverSafe("");
-    if (reducedRef.current) {
+    if (wheelMotionProfile(reducedRef.current).openClose === "instant") {
       if (typeof cbRef.current.onClose === "function") cbRef.current.onClose();
       return;
     }
@@ -362,12 +384,18 @@ export function ColorWheel({
     setHoverSafe("");
     if (typeof cbRef.current.onPreview === "function") cbRef.current.onPreview(null);
     if (typeof cbRef.current.onPick === "function") cbRef.current.onPick(hex);
+    const motion = wheelMotionProfile(reducedRef.current);
     const washColor = hex || CANCEL_ATOM_COLOR;
-    setMelt({ key: Date.now(), x, y, hex: washColor, cancel: false });
-    clearMeltSoon(ATOM_MELT_MS + 60);
-    if (!reducedRef.current) setInk({ key: Date.now(), x, y, hex: washColor });
-    const closeDelay = reducedRef.current ? 0 : ATOM_MELT_MS;
-    const timer = setTimeout(requestClose, closeDelay);
+    if (motion.atomMelt) {
+      setMelt({ key: Date.now(), x, y, hex: washColor, cancel: false });
+      clearMeltSoon(ATOM_MELT_MS + 60);
+    }
+    if (motion.inkWash) setInk({ key: Date.now(), x, y, hex: washColor });
+    if (motion.openClose === "instant") {
+      requestClose();
+      return;
+    }
+    const timer = setTimeout(requestClose, ATOM_MELT_MS);
     timersRef.current.push(timer);
   };
 
@@ -389,7 +417,7 @@ export function ColorWheel({
     setDragUi(null);
     resetDotTransforms();
     if (typeof cbRef.current.onPreview === "function") cbRef.current.onPreview(null);
-    if (drag.started) {
+    if (drag.started && wheelMotionProfile(reducedRef.current).atomMelt) {
       setMelt({ key: Date.now(), x: drag.atomX, y: drag.atomY, hex: drag.hex, cancel: true });
       clearMeltSoon(CANCEL_MS + 60);
     }
@@ -397,7 +425,7 @@ export function ColorWheel({
 
   const startAtomDrag = () => {
     const drag = dragRef.current;
-    if (!drag || drag.started || reducedRef.current) return;
+    if (!drag || drag.started || !wheelMotionProfile(reducedRef.current).atomDrag) return;
     drag.started = true;
     drag.atomX = drag.startX;
     drag.atomY = drag.startY;
@@ -447,7 +475,7 @@ export function ColorWheel({
         if (!pos) return;
         drag.pointerX = pos.x;
         drag.pointerY = pos.y;
-        if (!drag.started && !reducedRef.current) {
+        if (!drag.started && wheelMotionProfile(reducedRef.current).atomDrag) {
           const moved = Math.hypot(pos.x - drag.startX, pos.y - drag.startY);
           if (moved > DRAG_THRESHOLD) startAtomDrag();
         }
@@ -480,8 +508,10 @@ export function ColorWheel({
         finishPick(res.previewHex, drag.atomX, drag.atomY);
       } else {
         if (typeof cbRef.current.onPreview === "function") cbRef.current.onPreview(null);
-        setMelt({ key: Date.now(), x: drag.atomX, y: drag.atomY, hex: drag.hex, cancel: true });
-        clearMeltSoon(CANCEL_MS + 60);
+        if (wheelMotionProfile(reducedRef.current).atomMelt) {
+          setMelt({ key: Date.now(), x: drag.atomX, y: drag.atomY, hex: drag.hex, cancel: true });
+          clearMeltSoon(CANCEL_MS + 60);
+        }
       }
     };
     const onLeave = () => {
@@ -556,13 +586,27 @@ export function ColorWheel({
       className="color-wheel-panel"
       ref={panelRef}
       role="dialog"
-      aria-label="文件夹调色盘：18 色双圈与中心无"
+      aria-label="统一调色盘：18 色低饱和 Flexoki 预设与恢复预设"
       data-closing={closing ? "true" : undefined}
       data-theme={theme === "dark" ? "dark" : "light"}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
+      <span className="color-wheel-preset-label" aria-hidden="true">{WHEEL_PRESET_LABEL}</span>
+      <button
+        type="button"
+        className="color-wheel-reset"
+        data-action="reset-preset"
+        title={WHEEL_RESET_HINT}
+        aria-label={WHEEL_RESET_HINT}
+        onClick={(event) => {
+          event.stopPropagation();
+          commitColor("", centerNode.baseX, centerNode.baseY);
+        }}
+      >
+        {WHEEL_RESET_LABEL}
+      </button>
       <span className="color-wheel-tip" data-show={showTip ? "true" : "false"} aria-hidden={!showTip}>
         {tipLabel}
       </span>

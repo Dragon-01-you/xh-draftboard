@@ -74,7 +74,11 @@ const INNER_COLORS = Object.freeze([
   { id: "lotus", label: "藕灰", hex: "#D7C4B7" },
 ]);
 
-/** 18 色全表（外 12 + 内 6），顺序即键盘方向键的遍历顺序。 */
+/**
+ * 18 色全表（外 12 + 内 6），顺序即键盘方向键的遍历顺序。
+ * T18：统一调色盘把这 18 色作为「低饱和 Flexoki 预设」：
+ * 全部为收敛后的纸感中低饱和色，不含纯白与高刺激高亮色；普通卡、问题卡、文件夹与混合选择共用同一张表。
+ */
 export const WHEEL_COLORS = Object.freeze(
   [
     ...OUTER_COLORS.map((color, index) => ({
@@ -97,6 +101,47 @@ export const WHEEL_CENTER_NONE = Object.freeze({
   ring: "center",
   angleDeg: 0,
 });
+
+/** T18：统一调色盘的两枚固定文案——低饱和 Flexoki 预设与「恢复预设」护栏。 */
+export const WHEEL_PRESET_LABEL = "低饱和 Flexoki 预设";
+export const WHEEL_RESET_LABEL = "恢复预设";
+export const WHEEL_RESET_HINT = "恢复预设：清空所选对象的颜色，回到默认纸色（一步可撤销）";
+
+/**
+ * T18 prefers-reduced-motion 判定结果（纯数据，供 ColorWheel 与测试共用）：
+ * - 常规：openClose=animated；悬停磁吸、原子球拖拽、液态颈、墨晕、原子球融回、速度拉伸全部启用；始终无抖动。
+ * - 减动效：openClose=instant（色轮不做旋转动效与展开缩放，开合直跳，关闭延迟归零，不渲染融回原子球与墨晕）；
+ *   hoverMagnet / atomDrag / liquidNeck / inkWash / atomMelt / velocityStretch 全部关闭；
+ *   只保留即时落色、即时预览与键盘焦点 / 方向键导航，不产生位移抖动。
+ */
+export const WHEEL_FULL_MOTION = Object.freeze({
+  reduced: false,
+  openClose: "animated",
+  hoverMagnet: true,
+  atomDrag: true,
+  liquidNeck: true,
+  inkWash: true,
+  atomMelt: true,
+  velocityStretch: true,
+  shake: false,
+});
+
+export const WHEEL_REDUCED_MOTION = Object.freeze({
+  reduced: true,
+  openClose: "instant",
+  hoverMagnet: false,
+  atomDrag: false,
+  liquidNeck: false,
+  inkWash: false,
+  atomMelt: false,
+  velocityStretch: false,
+  shake: false,
+});
+
+/** 按系统减动效偏好返回色轮动效档案：true → 直跳无抖动，false → 完整动效。 */
+export function wheelMotionProfile(reducedMotion = false) {
+  return reducedMotion === true ? WHEEL_REDUCED_MOTION : WHEEL_FULL_MOTION;
+}
 
 /** 判断是否 18 色之一（大小写不敏感）。 */
 export function isWheelColor(hex) {

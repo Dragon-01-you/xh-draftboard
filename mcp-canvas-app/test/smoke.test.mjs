@@ -9561,11 +9561,13 @@ async function main() {
         data: { stackTitle: title, memberIds, memberTitles: [], collapsed: true, fanLayout: "grid", locked: false, color },
       });
       const plainCard51 = { id: "c-plain51", type: "card", position: { x: 0, y: 0 }, style: { width: 200, height: 100 }, selected: false, hidden: false, data: { text: "普通卡", title: "普通卡", color: "" } };
+      const problemCard51 = { id: "c-problem51", type: "card", position: { x: 0, y: 0 }, style: { width: 200, height: 100 }, selected: false, hidden: false, data: { text: "问题卡", title: "问题卡", role: "problem", color: "#8E6F61" } };
       const fileStack51 = { id: "fs-stack51", type: "fileStack", position: { x: 0, y: 0 }, style: { width: 200, height: 100 }, selected: false, hidden: false, data: { title: "临时文件摞", color: "" } };
       const nodes51 = [
         mkFolder51("f-navy51", "藏蓝夹", ["m51a", "m51b"], "#5F7488"),
         mkFolder51("f-pine51", "松绿夹", ["m51c"], "#7D9276"),
         plainCard51,
+        problemCard51,
         fileStack51,
       ];
       const metaBase51 = {
@@ -9574,17 +9576,20 @@ async function main() {
           "f-navy51": { container: "folder", stackTitle: "藏蓝夹", memberIds: ["m51a", "m51b"], collapsed: true, fanLayout: "grid", color: "#5F7488" },
           "f-pine51": { container: "folder", stackTitle: "松绿夹", memberIds: ["m51c"], collapsed: true, fanLayout: "grid", color: "#7D9276" },
           "c-plain51": { role: "claim" },
+          "c-problem51": { role: "problem" },
         },
       };
       const withSel51 = (ids) => nodes51.map((node) => ({ ...node, selected: ids.includes(node.id) }));
       assert.equal(adapter51.canColorSelection(withSel51(["f-navy51"])), true, "单选文件夹应允许调色");
       assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "f-pine51"])), true, "多选全是文件夹应允许调色");
-      assert.equal(adapter51.canColorSelection(withSel51(["c-plain51"])), false, "普通卡不得显示调色入口");
-      assert.equal(adapter51.canColorSelection(withSel51(["fs-stack51"])), false, "临时文件摞不得显示调色入口");
-      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "c-plain51"])), false, "文件夹 + 普通卡混合选择必须隐藏调色");
-      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "fs-stack51"])), false, "文件夹 + 文件摞混合选择必须隐藏调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["c-plain51"])), true, "T18：普通卡应能用统一底部色轮调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["c-problem51"])), true, "T18：问题卡应能用统一底部色轮调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["fs-stack51"])), false, "只有不可调色的文件摞时不得显示调色入口");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "c-plain51"])), true, "T18：文件夹 + 普通卡混合选择应开放同一色轮");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "c-problem51"])), true, "T18：文件夹 + 问题卡混合选择应开放同一色轮");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "fs-stack51"])), true, "T18：文件夹 + 文件摞混合选择仍可给文件夹调色并跳过文件摞");
       assert.equal(adapter51.canColorSelection(withSel51([])), false, "无选中不得显示调色");
-      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "f-pine51", "c-plain51"])), false, "多选混入普通卡必须隐藏调色");
+      assert.equal(adapter51.canColorSelection(withSel51(["f-navy51", "f-pine51", "c-plain51", "c-problem51"])), true, "T18：文件夹 + 普通卡 + 问题卡混合多选应开放同一色轮");
       const infoNavy51 = adapter51.describeFolderColorSelection(withSel51(["f-navy51"]));
       assert.equal(infoNavy51.canColor, true);
       assert.equal(infoNavy51.currentHex, "#5F7488");
@@ -9597,32 +9602,49 @@ async function main() {
       assert.equal(infoMulti51.mixed, true, "两个不同色文件夹应报混合态");
       assert.equal(infoMulti51.currentHex, "");
       const infoCard51 = adapter51.describeFolderColorSelection(withSel51(["c-plain51"]));
-      assert.equal(infoCard51.canColor, false);
+      assert.equal(infoCard51.canColor, true, "T18：普通卡选中应显示统一调色信息");
+      assert.equal(infoCard51.cardCount, 1);
       assert.equal(infoCard51.folderCount, 0);
+      const infoProblem51 = adapter51.describeFolderColorSelection(withSel51(["c-problem51"]));
+      assert.equal(infoProblem51.canColor, true, "T18：问题卡选中应显示统一调色信息");
+      assert.equal(infoProblem51.problemCardCount, 1);
+      assert.equal(infoProblem51.currentHex, "#8E6F61");
+      const infoMix51 = adapter51.describeFolderColorSelection(withSel51(["f-navy51", "c-plain51", "c-problem51"]));
+      assert.equal(infoMix51.canColor, true);
+      assert.equal(infoMix51.cardCount, 2);
+      assert.equal(infoMix51.problemCardCount, 1);
+      assert.equal(infoMix51.folderCount, 1);
+      assert.equal(infoMix51.mixed, true, "文件夹藏蓝 + 卡无 + 问题卡可可应报混合态");
       const previewNodes51 = adapter51.previewFolderColor(nodes51, ["f-navy51"], "#7D9276");
       assert.equal(previewNodes51.find((node) => node.id === "f-navy51").data.color, "#7D9276", "预览态应临时换色到渲染节点");
       assert.equal(nodes51.find((node) => node.id === "f-navy51").data.color, "#5F7488", "预览不得改动原节点真源");
-      assert.equal(previewNodes51.find((node) => node.id === "c-plain51"), plainCard51, "预览不得碰普通卡");
-      assert.equal(previewNodes51.find((node) => node.id === "fs-stack51"), fileStack51, "预览不得碰文件摞");
-      assert.equal(adapter51.previewFolderColor(nodes51, ["c-plain51", "fs-stack51"], "#7D9276").find((node) => node.id === "c-plain51").data.color, "", "预览不得给普通卡写入调色");
+      const previewCardNodes51 = adapter51.previewFolderColor(nodes51, ["c-plain51", "c-problem51"], "#7D9276");
+      assert.equal(previewCardNodes51.find((node) => node.id === "c-plain51").data.color, "#7D9276", "T18：预览应能临时给普通卡换色");
+      assert.equal(previewCardNodes51.find((node) => node.id === "c-problem51").data.color, "#7D9276", "T18：预览应能临时给问题卡换色");
+      assert.equal(nodes51.find((node) => node.id === "c-plain51").data.color, "", "预览不得改动普通卡真源");
+      assert.equal(previewCardNodes51.find((node) => node.id === "fs-stack51"), fileStack51, "预览不得碰文件摞");
       assert.equal(adapter51.previewFolderColor(nodes51, ["f-navy51"], "#123456"), nodes51, "非法色预览应被拒绝");
-      const skipPlan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["c-plain51", "fs-stack51"], "#7D9276");
-      assert.equal(skipPlan51.ok, true);
-      assert.equal(skipPlan51.changed, false, "堆叠与普通卡写入应被跳过");
-      assert.equal(skipPlan51.skipped, 2, "堆叠与普通卡应记 2 个跳过");
+      const skipPlan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["fs-stack51"], "#7D9276");
+      assert.equal(skipPlan51.ok, false, "只选不可调色对象时提交计划应拒绝");
+      assert.equal(skipPlan51.reason, "no-colorable");
+      assert.equal(skipPlan51.changed, false, "文件摞写入应被跳过");
+      assert.equal(skipPlan51.skipped, 1, "文件摞应记 1 个跳过");
       assert.equal(skipPlan51.nodes, nodes51);
       assert.equal(skipPlan51.meta, metaBase51);
-      const plan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["f-navy51", "c-plain51"], "#7D9276");
+      const plan51 = adapter51.planFolderColorCommit(nodes51, metaBase51, ["f-navy51", "c-plain51", "c-problem51", "fs-stack51"], "#7D9276");
       assert.equal(plan51.ok, true);
       assert.equal(plan51.changed, true);
-      assert.equal(plan51.skipped, 1, "混入的普通卡应被跳过");
-      assert.deepEqual(plan51.folderIds, ["f-navy51"], "只应改动文件夹代表");
+      assert.equal(plan51.skipped, 1, "混入的文件摞应被跳过");
+      assert.deepEqual(plan51.folderIds, ["f-navy51"], "文件夹代表应进入 folderIds");
+      assert.deepEqual(plan51.cardIds, ["c-plain51", "c-problem51"], "T18：普通卡与问题卡应进入 cardIds");
       assert.equal(plan51.nodes.find((node) => node.id === "f-navy51").data.color, "#7D9276", "文件夹官方 color 应写入新色");
-      assert.equal(plan51.nodes.find((node) => node.id === "c-plain51").data.color, "", "普通卡 color 不得被写入");
+      assert.equal(plan51.nodes.find((node) => node.id === "c-plain51").data.color, "#7D9276", "T18：普通卡官方 color 应写入新色");
+      assert.equal(plan51.nodes.find((node) => node.id === "c-problem51").data.color, "#7D9276", "T18：问题卡官方 color 应写入新色");
       assert.equal(plan51.nodes.find((node) => node.id === "fs-stack51").data.color, "", "文件摞 color 不得被写入");
       assert.equal(plan51.meta.nodesMeta["f-navy51"].color, "#7D9276", "meta.color 应同步");
       assert.equal(metaBase51.nodesMeta["f-navy51"].color, "#5F7488", "提交计划不得改坏入参原元数据");
       assert.equal("color" in plan51.meta.nodesMeta["c-plain51"], false, "普通卡 meta 不得出现 color");
+      assert.equal("color" in plan51.meta.nodesMeta["c-problem51"], false, "问题卡 meta 不得出现 color");
       assert.equal(plan51.meta.nodesMeta["f-pine51"].color, "#7D9276", "未选中的文件夹元数据应原样保留");
       const stateStart51 = { nodes: nodes51, edges: [], meta: metaBase51, past: [] };
       // 模拟一次拖拽：沿途多次预览不压栈、不改真源，松手只在最终落点提交一次。
@@ -9637,7 +9659,7 @@ async function main() {
       assert.equal(committed51.past.length, 1, "一次调色（含整次拖拽按下到松手）只应压一步撤销");
       assert.equal(committed51.nodes.find((node) => node.id === "f-navy51").data.color, "#7D9276", "松绿应写入文件夹代表节点");
       assert.equal(committed51.meta.nodesMeta["f-navy51"].color, "#7D9276", "松绿应同步进 meta.color");
-      assert.equal(committed51.nodes.find((node) => node.id === "c-plain51").data.color, "", "提交时普通卡不得被染色");
+      assert.equal(committed51.nodes.find((node) => node.id === "c-plain51").data.color, "", "未选中的普通卡不得被染色");
       const repeatCommit51 = adapter51.commitFolderColor(committed51, ["f-navy51"], "#7D9276");
       assert.equal(repeatCommit51.changed, false, "同色重复提交不应算改动");
       assert.equal(repeatCommit51.past.length, 1, "同色重复提交不得多压撤销");
@@ -9645,7 +9667,14 @@ async function main() {
       assert.equal(resetPlan51.ok, true);
       assert.equal(resetPlan51.changed, true, "选中心「无」应恢复默认纸色");
       assert.equal(resetPlan51.nodes.find((node) => node.id === "f-navy51").data.color, "");
-      assert.equal("color" in resetPlan51.meta.nodesMeta["f-navy51"], false, "恢复无应移除 meta.color");
+      assert.equal("color" in resetPlan51.meta.nodesMeta["f-navy51"], false, "恢复预设应移除 meta.color");
+      const resetMixed51 = adapter51.planFolderColorCommit(plan51.nodes, plan51.meta, ["f-navy51", "c-plain51", "c-problem51"], "");
+      assert.equal(resetMixed51.ok, true);
+      assert.equal(resetMixed51.changed, true, "T18：混合选择「恢复预设」应清空所有可调色对象颜色");
+      assert.equal(resetMixed51.nodes.find((node) => node.id === "c-plain51").data.color, "", "普通卡恢复预设应清空 color");
+      assert.equal(resetMixed51.nodes.find((node) => node.id === "c-problem51").data.color, "", "问题卡恢复预设应清空 color");
+      assert.equal(resetMixed51.nodes.find((node) => node.id === "f-navy51").data.color, "", "文件夹恢复预设应清空 color");
+      assert.equal("color" in resetMixed51.meta.nodesMeta["f-navy51"], false, "文件夹恢复预设应移除 meta.color");
       const undone51 = adapter51.undoFolderColor(committed51);
       assert.equal(undone51.changed, true);
       assert.equal(undone51.past.length, 0, "撤销后应回到调色前一步");
@@ -9658,9 +9687,16 @@ async function main() {
       assert.equal(diskFolder51.color, "#7D9276", "存盘后文件夹官方 color 字段应为 #7D9276");
       assert.deepEqual(Object.keys(diskFolder51).filter((key) => !NODE_KEYS.includes(key)), [], "存盘不得给文件夹注入私有键");
       const diskPlain51 = savedCanvas51.nodes.find((node) => node.id === "c-plain51");
-      assert.equal("color" in diskPlain51, false, "普通卡不得写入文件夹调色字段");
+      assert.equal("color" in diskPlain51, false, "未调色的普通卡不应写入 color 字段");
+      const savedMixedCanvas51 = toCanvas(plan51.nodes, []);
+      const diskColoredCard51 = savedMixedCanvas51.nodes.find((node) => node.id === "c-plain51");
+      assert.equal(diskColoredCard51.type, "text", "T18：调色后的普通卡应写回官方 text 节点");
+      assert.equal(diskColoredCard51.color, "#7D9276", "T18：普通卡存盘后官方 color 字段应为 #7D9276");
+      assert.deepEqual(Object.keys(diskColoredCard51).filter((key) => !NODE_KEYS.includes(key)), [], "T18：普通卡存盘不得注入私有键");
+      const diskColoredProblem51 = savedMixedCanvas51.nodes.find((node) => node.id === "c-problem51");
+      assert.equal(diskColoredProblem51.color, "#7D9276", "T18：问题卡存盘后官方 color 字段应为 #7D9276");
       const diskFileStack51 = savedCanvas51.nodes.find((node) => node.id === "fs-stack51");
-      assert.equal(diskFileStack51 ? ("color" in diskFileStack51) : false, false, "文件摞不得写入文件夹调色字段");
+      assert.equal(diskFileStack51 ? ("color" in diskFileStack51) : false, false, "文件摞不得写入调色字段");
       const persistCanvas51 = {
         nodes: [
           { id: "p-folder51", type: "text", x: 20, y: 30, width: 300, height: 180, text: "持久化夹", color: "#7D9276" },
@@ -9683,10 +9719,10 @@ async function main() {
       assert.equal(folderBack51.data.color, "#7D9276", "刷新/存读后文件夹 data.color 应保留官方 #7D9276");
       const memberBack51 = flowPersist51.find((node) => node.id === "p-member51");
       assert.equal(memberBack51.data.color, "", "成员卡不被文件夹调色污染");
-      ok("V14 FolderColorAdapter 与持久化：仅全文件夹选中开放调色（普通卡 / 文件摞 / 混合全隐藏）；预览不入撤销不写盘；一次调色只压一步撤销（松绿 #7D9276 → 撤销回藏蓝 #5F7488）；选「无」清官方 color 与 meta.color；存读刷新保留官方 color 且零私有键；堆叠与普通卡零写入");
+      ok("V14/T18 FolderColorAdapter 与持久化：普通卡 / 问题卡 / 文件夹 / 混合选择共用同一色轮；文件摞跳过；预览不入撤销不写盘；一次调色只压一步撤销（松绿 #7D9276 → 撤销回藏蓝 #5F7488）；选「无」/ 恢复预设清官方 color 与 meta.color；存读刷新保留官方 color 且零私有键");
 
       // 51.7 组件与静态红线：可见性门槛、胶囊 / 色轮 / 适配器分工、无白高光无发光无玻璃、无「＋」、无「交融」误用、无 left/width 过渡、hover 全包媒体查询、reduced-motion 兜底、零纯白、零禁用词。
-      assert.ok(capsuleSrc51.includes("const showColor = info.canColor"), "ContextCapsule 调色按钮必须由「全部为文件夹」门槛控制");
+      assert.ok(capsuleSrc51.includes("const showColor = info.canColor"), "ContextCapsule 调色按钮必须由统一可见性门槛 info.canColor 控制（T18：普通卡 / 问题卡 / 文件夹 / 混合选择）");
       assert.ok(capsuleSrc51.includes("const hasSelection = selectedNodes.length > 0"), "胶囊仅在画布有选中对象时显示");
       assert.ok(capsuleSrc51.includes("className=\"context-capsule-rest\""), "胶囊应有 48px 圆点态");
       assert.ok(capsuleSrc51.includes("className=\"context-capsule-body\""), "胶囊应有展开后主体");
@@ -9697,15 +9733,15 @@ async function main() {
       const moreBranch51 = capsuleSrc51.slice(capsuleSrc51.indexOf("data-action=\"more\""));
       assert.ok(moreBranch51.includes("onMore(single.id)"), "更多按钮应打开既有右键菜单");
       assert.ok(capsuleSrc51.includes("prefersReducedMotion"), "胶囊应检查减动效偏好");
-      assert.ok(app51.includes("canColorSelection(selectedCards)"), "App 应只对全文件夹选中开放调色");
+      assert.ok(app51.includes("canColorSelection(selectedCards)"), "App 应对任何含可调色对象的选中开放调色");
       assert.ok(app51.includes("<ContextCapsule"), "App 应挂载最小 #28 上下文胶囊");
       assert.ok(app51.indexOf("<ContextCapsule") > app51.indexOf("</Dock>"), "上下文胶囊应位于 Dock 工具条之后并错开高度");
-      assert.ok(app51.includes("commitFolderColor(selectedFolderIds, hex)"), "胶囊调色松手应走适配器提交");
-      assert.ok(app51.includes("handleFolderColorPreview(selectedFolderIds, next)"), "胶囊拖拽预览应走预览态");
+      assert.ok(app51.includes("commitFolderColor(selectedColorIds, hex)"), "胶囊调色松手应走统一可调色对象集合提交");
+      assert.ok(app51.includes("handleFolderColorPreview(selectedColorIds, next)"), "胶囊拖拽预览应走统一预览态");
       assert.ok(app51.includes("ejectAllFromStack(folderId)"), "胶囊弹出应复用 ejectAllFromStack");
       assert.ok(app51.includes("function openNodeMenuAt("), "画布右键与胶囊「更多」应共用同一菜单");
       assert.ok(app51.includes("function openColorWheelForFolder(") && app51.includes("openColorWheelForFolder(id)"), "文件夹右键菜单应有「调色」入口并触发同一色轮");
-      assert.ok(app51.includes("18 色纸感色盘：悬停色点磁吸"), "右键菜单调色入口应提示悬停单击 / 按住拖出两种用法");
+      assert.ok(app51.includes("18 色低饱和 Flexoki 预设：悬停色点磁吸"), "右键菜单调色入口应提示悬停单击 / 按住拖出两种用法与低饱和预设");
       assert.ok(app51.includes("setNodes(plan.nodes)") && app51.includes("setMeta(plan.meta)"), "App 提交应同时写官方 color 与同步 meta");
       const commitFnStart51 = app51.indexOf("function commitFolderColor(");
       const commitFnEnd51 = app51.indexOf("\n  /** 右键菜单「调色」", commitFnStart51);
@@ -9715,7 +9751,7 @@ async function main() {
       assert.ok(app51.includes("previewFolderColor(nodes, folderColorPreview.ids, folderColorPreview.hex)"), "预览只走 previewFolderColor 纯函数");
       assert.ok(app51.includes('colorConfirm: Boolean(colorConfirm && colorConfirm.ids.includes(node.id))'), "App 应把短暂确认角标传给文件夹节点");
       assert.ok(app51.includes("}, 1600);"), "橙色对勾角标约 1.6s 后自动消失");
-      assert.ok(app51.includes('notify(value ? `文件夹已调色：${plan.label}` : "文件夹已恢复默认纸色");'), "调色提交应有轻量反馈");
+      assert.ok(app51.includes('notify(value ? `已调色：${plan.label}${skippedNote}` : `已恢复预设：回到默认纸色${skippedNote}`);'), "调色提交应有轻量反馈（含恢复预设）");
       assert.ok(stackNode51.includes("style={inkWash || undefined}"), "StackNode 应把淡墨洗只挂在 folder 卡片底纸上");
       assert.ok(stackNode51.includes('className="ff-color-check"'), "StackNode 应有短暂橙色对勾角标");
       assert.ok(stackNode51.includes("folderInkWashStyle(folderColor, theme)"), "StackNode 应消费已验证的淡墨洗样式");
@@ -9831,7 +9867,7 @@ async function main() {
       const selfV14Src51 = selfSrc51.slice(selfStart51, selfEnd51);
       for (const word51 of banned51) assert.equal(selfV14Src51.includes(word51), false, "smoke.test.mjs 第 51 节命中禁用词");
       assert.equal(pureWhite51.test(selfV14Src51), false, "smoke.test.mjs 第 51 节出现纯白字面量");
-      ok("V14 静态与红线：ContextCapsule 仅全文件夹选中才显示调色（带当前色圆点），普通卡 / 文件摞 / 混合隐藏；色轮 204×204 深色盘无「＋」、无白高光 / 发光 / 玻璃、无「交融」误用；颜色仅写文件夹官方 color 且只染底纸与标题墨色；无 left/width 过渡；hover 全包媒体查询；prefers-reduced-motion 兜底；零纯白、零禁用词");
+      ok("V14/T18 静态与红线：ContextCapsule 对普通卡 / 问题卡 / 文件夹 / 混合选择常驻统一调色入口（带当前色圆点）；色轮 204×204 深色盘无「＋」、无白高光 / 发光 / 玻璃、无「交融」误用；颜色写官方 color（文件夹同步 meta.color）且淡墨洗统一；无 left/width 过渡；hover 全包媒体查询；prefers-reduced-motion 兜底；零纯白、零禁用词");
     }
 
     console.log("52) V07：编辑与自定义（就地编辑 / 蓝图安全预览 / 媒体卡 / 文件夹图标 / 外观面板 / 5 档纸色）");
@@ -10194,12 +10230,17 @@ async function main() {
         if (prevLocal52 === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocal52;
         if (prevDoc52 === undefined) delete globalThis.document; else globalThis.document = prevDoc52;
       }
-      for (const token52 of ["APPEARANCE_FIELDS", "DEFAULT_THEME_CONFIG", "applyThemeConfig", "clearThemeOverrides", "readThemeOverrides", "saveThemeOverrides", "themeTokensOf", "validateThemeOverrideValue", 'from "./theme-config.js"']) {
+      for (const token52 of ["APPEARANCE_PRESETS", "appearancePresetIdOf", "applyThemeConfig", "clearThemeOverrides", "readThemeOverrides", "saveThemeOverrides", 'from "./theme-config.js"']) {
         assert.ok(panel52.includes(token52), `AppearancePanel 应复用 theme-config.js 的 ${token52}`);
       }
-      for (const token52 of ['role="dialog"', 'aria-modal="false"', 'aria-labelledby="appearance-title"', 'type="text"', "aria-invalid", 'role="alert"', "恢复默认 Flexoki", 'window.addEventListener("keydown", onKey, true)', 'event.key !== "Escape"', "onBlur={() => commitField(field)}", "applyThemeConfig(activeTheme, next)", "saveThemeOverrides({ [editTheme]: { [field.key]: verdict.value } })", "clearThemeOverrides()", "onOverridesChange(next, { reset: true })", "aria-selected", 'role="tab"']) {
+      for (const token52 of ['role="dialog"', 'aria-modal="false"', 'aria-labelledby="appearance-title"', 'role="radiogroup"', 'role="radio"', "aria-checked", "恢复默认 Flexoki", 'window.addEventListener("keydown", onKey, true)', 'event.key !== "Escape"', "applyThemeConfig(activeTheme, next)", "clearThemeOverrides()", "onOverridesChange(next, { reset: true })", "底部色轮", "Agent Skill"]) {
         assert.ok(panel52.includes(token52), `AppearancePanel 缺少关键约定：${token52}`);
       }
+      assert.equal(panel52.includes("<input"), false, "T18：外观面板不得再提供手填 CSS / 十六进制色值的输入框");
+      assert.equal(panel52.includes('type="text"'), false, "T18：外观面板不得再出现文本输入");
+      assert.equal(panel52.includes("appearance-input"), false, "T18：外观面板不得再使用手填输入样式");
+      assert.equal(panel52.includes("aria-invalid"), false, "T18：移除手填输入后不应保留字段报错态");
+      assert.equal(panel52.includes("commitField"), false, "T18：移除手填输入后不应保留逐字段提交");
       assert.equal(panel52.includes("dangerouslySetInnerHTML"), false, "外观面板不得注入 HTML");
       assert.equal(/\beval\s*\(/.test(panel52), false, "外观面板不得使用 eval");
       assert.equal(panel52.includes("localStorage.setItem"), false, "外观面板应由 theme-config.js 统一写存储");
@@ -10238,7 +10279,7 @@ async function main() {
       assert.ok(app52.includes("<AppearancePanel") && app52.includes("metaOverrides={meta.themeOverrides") && app52.includes("onOverridesChange={syncThemeOverrides}"), "App 未挂载外观面板");
       assert.ok(app52.includes("onOpenAppearance={() => setAppearanceOpen(true)}") && app52.includes("appearanceOpen ?"), "外观入口状态接线不全");
       assert.ok(chrome52.includes("onOpenAppearance") && chrome52.includes("外观") && chrome52.includes('aria-label="打开外观面板"'), "右上浮岛缺外观入口");
-      ok("V07 外观面板：复用 theme-config.js 真实导出，9 项白名单输入 + 日夜标签 + Esc 关闭 + 失焦提交 + 恢复默认 Flexoki 按钮齐备；零 HTML / eval / 内联样式注入；meta.themeOverrides 经 reconcileMeta 清洗、存读保留、空表不落字段；App 与右上浮岛接线完整");
+      ok("V07/T18 外观面板：复用 theme-config.js 真实导出，只保留低饱和 Flexoki 主题预设单选 + Esc 关闭 + 恢复默认 Flexoki 按钮；已移除手填十六进制 / CSS 色值输入框并引导到统一底部色轮与 Agent Skill；零 HTML / eval / 内联样式注入；meta.themeOverrides 经 reconcileMeta 清洗、存读保留、空表不落字段；App 与右上浮岛接线完整");
 
       // —— 52.5 普通卡 5 档低饱和纸色 + 无色：与文件夹 18 色色轮严格分开 ——
       const model52 = await import("../src/ui/canvas-model.js");
@@ -10265,11 +10306,13 @@ async function main() {
       assert.equal(model52.tintKeyOf("4"), "smoke");
       assert.equal(model52.tintKeyOf("5"), "paper");
       assert.equal(model52.tintKeyOf("6"), "ochre");
-      assert.ok(cardNode52.includes("CARD_TINTS.map") && cardNode52.includes("ColorDots") && capsule52.includes("api.setNodeColor(id, value)"), "普通卡色点应只渲染 6 项色板并写官方 color（T16：改由底部聚焦操作区展开）");
-      assert.equal(cardNode52.includes("ColorWheel") || cardNode52.includes("WHEEL_COLORS"), false, "普通卡不应接入 18 色色轮");
+      assert.ok(cardNode52.includes("CARD_TINTS.map") && cardNode52.includes("ColorDots"), "普通卡旧 6 项纸色组件保留作历史数据兼容");
+      assert.ok(capsule52.includes("describeColorSelection") && capsule52.includes("ColorWheel") && capsule52.includes("data-action=\"color\""), "T18：底部胶囊统一接同一只 ColorWheel 调色入口");
+      assert.equal(capsule52.includes("setNodeColor"), false, "T18：底部胶囊不再走旧 6 档纸色条单独入口");
+      assert.ok(cardNode52.includes("wheelColorOf") && cardNode52.includes("folderInkWashStyle"), "T18：普通卡 / 问题卡应接入 18 色低饱和 Flexoki 色轮淡墨洗");
       assert.equal(stackNode52.includes("ColorWheel") || stackNode52.includes("WHEEL_COLORS"), false, "堆叠壳不应直接接入 18 色色轮");
-      assert.ok(app52.includes("function setNodeColor(") && app52.includes("这张卡已锁定：先解锁再改色"), "普通卡纸色应走锁卡守卫");
-      ok("V07 普通卡纸色：无色 + 5 档低饱和纸色共 6 项、大写六位 hex 无重复、预设色号 1–6 正确映射；5 档全部不属于文件夹 18 色色轮；CardNode / StackNode 零色轮接入，写官方 color 且走锁卡守卫与一步撤销");
+      assert.ok(app52.includes("function setNodeColor(") && app52.includes("这张卡已锁定：先解锁再改色"), "普通卡纸色旧路径与锁卡守卫保留兼容");
+      ok("V07/T18 普通卡旧纸色兼容：无色 + 5 档低饱和纸色共 6 项仅作历史数据兼容，全部不属于 18 色色轮；普通卡 / 问题卡 / 文件夹统一改走底部 18 色色轮，卡片用与文件夹一致的淡墨洗渲染，写官方 color 且走锁卡守卫与一步撤销");
 
       // —— 52.6 静态红线：V10 令牌、减动效即时、V06 单一编辑面不回退、零纯白、零禁用词 ——
       const v07Start52 = styles52.indexOf("Issue 30 · V07");
@@ -14873,12 +14916,15 @@ async function main() {
       assert.equal(/NodeToolbar|card-toolbar|className="tool-btn|multi-toolbar|multi-count|multi-hint|multiColorOpen/.test(card68 + app68), false, "T16：CardNode / App 不应残留卡顶浮条或顶部多选批量条");
       assert.equal(app68.split("<ContextCapsule").length - 1, 1, "T16：App.jsx 只应挂载一个选中聚焦操作区 ContextCapsule");
       assert.equal(card68.includes("<ContextCapsule") || dock68.includes("<ContextCapsule"), false, "T16：ContextCapsule 只能由 App 作为唯一选中聚焦区挂载");
-      for (const action68 of ['data-action="color"', 'data-action="eject"', 'data-action="tint"', 'data-action="lock"', 'data-action="sheet"', 'data-action="stack"', 'data-action="more"', 'data-action="more-multi"']) {
-        assert.ok(capsule68.includes(action68), `T16：ContextCapsule 缺聚焦动作 ${action68}`);
+      for (const action68 of ['data-action="color"', 'data-action="eject"', 'data-action="lock"', 'data-action="sheet"', 'data-action="stack"', 'data-action="more"', 'data-action="more-multi"']) {
+        assert.ok(capsule68.includes(action68), `T16/T18：ContextCapsule 缺聚焦动作 ${action68}`);
       }
-      assert.ok(capsule68.includes("showColor ? (") && capsule68.includes("showTint ? (") && capsule68.includes("singleSheet ? (") && capsule68.includes("showMore ? ("), "T16：胶囊按钮必须按选中类型条件收口");
+      assert.equal(capsule68.includes('data-action="tint"'), false, "T18：旧的 6 档纸色独立入口已并入统一色轮");
+      assert.ok(capsule68.includes("showColor ? (") && capsule68.includes("showEject ? (") && capsule68.includes("singleSheet ? (") && capsule68.includes("showMore ? ("), "T16：胶囊按钮必须按选中类型条件收口");
+      assert.equal(capsule68.includes("showTint ? ("), false, "T18：胶囊不再保留 showTint 分支");
       assert.ok(capsule68.includes("onMore(single.id)") && capsule68.includes("onMoreMulti()") && capsule68.includes("onStackSelected("), "T16：胶囊必须接通更多菜单 / 多选对齐收成夹");
-      assert.ok(capsule68.includes("context-capsule-tint") && css68.includes(".context-capsule-tint"), "T16：改色色点条应只在底部胶囊上方展开");
+      assert.ok(capsule68.includes("ColorWheel") && capsule68.includes("data-action=\"color\"") && css68.includes(".color-wheel-reset") && css68.includes(".color-wheel-preset-label"), "T18：统一调色入口固定在底部胶囊并复用同一只色轮（含低饱和预设标注与恢复预设）");
+      assert.equal(capsule68.includes("context-capsule-tint") || css68.includes(".context-capsule-tint"), false, "T18：旧纸色条入口与样式应一并移除");
       const capsuleRule68 = (css68.match(/\.context-capsule\s*\{[^}]*width: 232px[^}]*\}/) || [""])[0];
       assert.ok(capsuleRule68.includes("width: 232px") && capsuleRule68.includes("height: 48px"), "T16：底部聚焦胶囊应保持 232×48 紧凑尺寸");
       const capsuleLayerRule68 = (css68.match(/\.context-capsule-layer\s*\{[^}]*\}/) || [""])[0];
@@ -14899,8 +14945,8 @@ async function main() {
       assert.ok(topRight68.includes("pendingCount > 0 ? (") && topRight68.includes("待审提案 {pendingCount}"), "T16：待审提案仅在数量大于 0 时渲染真实可点条目");
       assert.equal(topRight68.includes("data-on={pendingCount > 0") || topRight68.includes("当前没有待审提案") || topRight68.includes("onClick={pendingCount > 0 ?"), false, "T16：右上「更多」菜单不得留 0 待审的空壳按钮");
       assert.equal(capsule68.includes('data-action="export"') || capsule68.includes("onExport") || capsule68.includes(">导出<"), false, "T16：底部聚焦操作区不应保留无意义单卡导出入口");
-      assert.ok(capsule68.includes("选中对象聚焦操作区") && capsule68.includes("onEject(") && capsule68.includes("api.toggleLock(") && capsule68.includes("api.openSheet(") && capsule68.includes("api.setNodeColor(id, value)") && capsule68.includes("api.setColorForIds("), "T16：胶囊里的锁定 / 纸面 / 改色 / 弹出必须是真实动作");
-      assert.ok(dist68.includes("context-capsule-tint") && dist68.includes("选中对象聚焦操作区"), "T16：构建产物应包含新的底部聚焦操作区");
+      assert.ok(capsule68.includes("选中对象聚焦操作区") && capsule68.includes("onEject(") && capsule68.includes("api.toggleLock(") && capsule68.includes("api.openSheet(") && capsule68.includes("onOpenColor()") && capsule68.includes("onPickColor") && capsule68.includes("onPreviewColor"), "T16/T18：胶囊里的调色 / 锁定 / 纸面 / 弹出必须是真实动作");
+      assert.ok(dist68.includes("color-wheel-reset") && dist68.includes("color-wheel-preset-label") && dist68.includes("选中对象聚焦操作区"), "T18：构建产物应包含统一底部色轮（低饱和预设标注 + 恢复预设）与聚焦操作区");
       assert.equal(dist68.includes("multi-toolbar") || dist68.includes("card-toolbar") || dist68.includes('data-action="export"'), false, "T16：构建产物不应残留顶部浮条或单卡导出按钮");
 
       // 68.4 零纯白、零禁用词（含改动文件与断言自身）。
@@ -15114,6 +15160,332 @@ async function main() {
       assert.equal(pureWhiteHex69.test(self69), false, "T17 smoke.test.mjs 第 69 节出现纯白字面量");
       assert.equal(pureWhiteRgb69.test(self69), false, "T17 smoke.test.mjs 第 69 节出现纯白 rgb 写法");
       ok("T17 文件夹外观、命名与收拢展开：双击标题原地改名（Enter 提交 / Esc 取消 / 输入法组词保护）、内部画布标题双击改名；*** 与 Markdown 强调符号不再当文件夹标题且旧数据回退可读名；收拢 / 展开只切视图不新增空文件夹，新建后 Esc 撤掉空壳；进入即选中并收色轮，底部胶囊直接可调色；掰卡展开态暖橙强调 + 箭头翻转 + 减动效；零纯白、零禁用词");
+    }
+
+    console.log("70) T18：统一调色与底部常驻色轮（Issue #50，覆盖 U-021 / U-023 / U-034 / F-004 / F-005 / M-09）");
+    {
+      const appDir70 = path.join(HERE, "..");
+      const uiDir70 = path.join(appDir70, "src", "ui");
+      const coreDir70 = path.join(appDir70, "src", "core");
+      const [app70, capsule70, wheel70, card70, stack70, panel70, css70, dist70] = await Promise.all([
+        fs.readFile(path.join(uiDir70, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir70, "ContextCapsule.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir70, "ColorWheel.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir70, "CardNode.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir70, "StackNode.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir70, "AppearancePanel.jsx"), "utf8"),
+        fs.readFile(path.join(appDir70, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(appDir70, "dist", "app.html"), "utf8"),
+      ]);
+      const adapter70 = await import("../src/ui/FolderColorAdapter.js");
+      const core70 = await import("../src/core/color-wheel.js");
+      const themeCfg70 = await import("../src/ui/theme-config.js");
+
+      // 70.1 普通卡 / 问题卡 / 文件夹 / 混合选择共用同一只底部色轮与同一条提交链路。
+      const mkCard70 = (id, title, role, color, locked = false) => ({
+        id,
+        type: "card",
+        position: { x: 0, y: 0 },
+        style: { width: 200, height: 100 },
+        selected: false,
+        hidden: false,
+        data: { text: title, title, role, color, locked },
+      });
+      const mkFolder70 = (id, title, color) => ({
+        id,
+        type: "stack",
+        position: { x: 0, y: 0 },
+        style: { width: 300, height: 180 },
+        selected: false,
+        hidden: false,
+        data: { stackTitle: title, memberIds: ["m70"], memberTitles: [], collapsed: true, fanLayout: "grid", locked: false, color },
+      });
+      const fileStack70 = {
+        id: "fs70",
+        type: "fileStack",
+        position: { x: 0, y: 0 },
+        style: { width: 200, height: 100 },
+        selected: false,
+        hidden: false,
+        data: { title: "临时文件摞", color: "" },
+      };
+      const baseNodes70 = [
+        mkCard70("card70", "普通卡", "claim", ""),
+        mkCard70("prob70", "问题卡", "problem", "#5F7488"),
+        mkFolder70("fold70", "文件夹", "#7D9276"),
+        fileStack70,
+      ];
+      const sel70 = (ids) => baseNodes70.map((node) => ({ ...node, selected: ids.includes(node.id) }));
+      assert.equal(adapter70.isColorableNode(baseNodes70[0]), true, "T18 普通卡应可调色");
+      assert.equal(adapter70.isProblemCardNode(baseNodes70[1]), true, "T18 问题卡应按 role=problem 识别");
+      assert.equal(adapter70.isColorableNode(baseNodes70[2]), true, "T18 文件夹应可调色");
+      assert.equal(adapter70.isColorableNode(fileStack70), false, "T18 文件摞不在可调色对象内");
+      assert.equal(adapter70.canColorSelection(sel70(["card70"])), true, "T18 普通卡应开放底部色轮");
+      assert.equal(adapter70.canColorSelection(sel70(["prob70"])), true, "T18 问题卡应开放底部色轮");
+      assert.equal(adapter70.canColorSelection(sel70(["fold70"])), true, "T18 文件夹应开放底部色轮");
+      assert.equal(adapter70.canColorSelection(sel70(["card70", "prob70", "fold70"])), true, "T18 普通卡 + 问题卡 + 文件夹混合选择应开放底部色轮");
+      assert.equal(adapter70.canColorSelection(sel70(["fold70", "fs70"])), true, "T18 混入文件摞时仍可给文件夹调色，文件摞跳过");
+      assert.equal(adapter70.canColorSelection(sel70(["fs70"])), false, "T18 只有不可调色对象时隐藏色轮");
+      assert.equal(adapter70.canColorSelection(sel70([])), false, "T18 无选中时隐藏色轮");
+      const infoCard70 = adapter70.describeColorSelection(sel70(["card70"]));
+      const infoProb70 = adapter70.describeColorSelection(sel70(["prob70"]));
+      const infoFold70 = adapter70.describeColorSelection(sel70(["fold70"]));
+      const infoMix70 = adapter70.describeColorSelection(sel70(["card70", "prob70", "fold70"]));
+      assert.equal(infoCard70.canColor, true);
+      assert.equal(infoCard70.cardCount, 1);
+      assert.equal(infoProb70.problemCardCount, 1);
+      assert.equal(infoProb70.currentHex, "#5F7488");
+      assert.equal(infoFold70.folderCount, 1);
+      assert.equal(infoFold70.currentHex, "#7D9276");
+      assert.equal(infoMix70.canColor, true);
+      assert.equal(infoMix70.cardIds.length, 2);
+      assert.equal(infoMix70.folderIds.length, 1);
+      assert.equal(infoMix70.mixed, true, "T18 混合选择应识别混合色");
+      assert.equal(infoMix70.palette.length, 18);
+      assert.equal(infoMix70.presetLabel, "低饱和 Flexoki 预设");
+      assert.equal(infoMix70.resetLabel, "恢复预设");
+      const meta70 = {
+        version: 2,
+        nodesMeta: {
+          fold70: { container: "folder", stackTitle: "文件夹", collapsed: true, memberIds: ["m70"], fanLayout: "grid", color: "#7D9276" },
+          card70: { role: "claim" },
+          prob70: { role: "problem" },
+        },
+      };
+      const previewMix70 = adapter70.previewSelectionColor(baseNodes70, ["card70", "prob70", "fold70", "fs70"], "#A6816F");
+      assert.equal(previewMix70.find((node) => node.id === "card70").data.color, "#A6816F", "T18 预览应给普通卡临时换色");
+      assert.equal(previewMix70.find((node) => node.id === "prob70").data.color, "#A6816F", "T18 预览应给问题卡临时换色");
+      assert.equal(previewMix70.find((node) => node.id === "fold70").data.color, "#A6816F", "T18 预览应给文件夹临时换色");
+      assert.equal(previewMix70.find((node) => node.id === "fs70").data.color, "", "T18 预览不得写文件摞");
+      assert.equal(baseNodes70.find((node) => node.id === "card70").data.color, "", "T18 预览不得改动原节点");
+      assert.equal(baseNodes70.find((node) => node.id === "prob70").data.color, "#5F7488", "T18 预览不得改动问题卡原节点");
+      assert.equal(adapter70.previewSelectionColor(baseNodes70, ["card70"], "#123456"), baseNodes70, "T18 非法色预览应原样返回");
+      assert.equal(adapter70.previewSelectionColor(baseNodes70, ["card70"], "").find((node) => node.id === "card70").data.color, "", "T18 空串预览代表恢复预设");
+      const planMix70 = adapter70.planColorCommit(baseNodes70, meta70, ["card70", "prob70", "fold70", "fs70"], "#A6816F");
+      assert.equal(planMix70.ok, true);
+      assert.equal(planMix70.changed, true);
+      assert.equal(planMix70.skipped, 1, "T18 混合提交应跳过文件摞");
+      assert.deepEqual(planMix70.cardIds, ["card70", "prob70"], "T18 提交计划应覆盖普通卡与问题卡");
+      assert.deepEqual(planMix70.folderIds, ["fold70"], "T18 提交计划应覆盖文件夹");
+      assert.equal(planMix70.nodes.find((node) => node.id === "card70").data.color, "#A6816F");
+      assert.equal(planMix70.nodes.find((node) => node.id === "prob70").data.color, "#A6816F");
+      assert.equal(planMix70.nodes.find((node) => node.id === "fold70").data.color, "#A6816F");
+      assert.equal(planMix70.nodes.find((node) => node.id === "fs70").data.color, "");
+      assert.equal(planMix70.meta.nodesMeta.fold70.color, "#A6816F", "T18 文件夹 meta.color 应同步");
+      assert.equal("color" in planMix70.meta.nodesMeta.card70, false, "T18 普通卡只写官方 color，不写 meta.color");
+      assert.equal("color" in planMix70.meta.nodesMeta.prob70, false, "T18 问题卡只写官方 color，不写 meta.color");
+      assert.equal(meta70.nodesMeta.fold70.color, "#7D9276", "T18 提交计划不得改坏原元数据");
+      const state70 = { nodes: baseNodes70, edges: [], meta: meta70, past: [] };
+      const committed70 = adapter70.commitSelectionColor(state70, ["card70", "prob70", "fold70", "fs70"], "#A6816F");
+      assert.equal(committed70.changed, true);
+      assert.equal(committed70.past.length, 1, "T18 一次统一调色只压一步撤销");
+      assert.equal(committed70.nodes.find((node) => node.id === "prob70").data.color, "#A6816F");
+      assert.equal(committed70.meta.nodesMeta.fold70.color, "#A6816F");
+      const undone70 = adapter70.undoColor(committed70);
+      assert.equal(undone70.changed, true);
+      assert.equal(undone70.past.length, 0);
+      assert.equal(undone70.nodes.find((node) => node.id === "card70").data.color, "", "T18 撤销应还原普通卡");
+      assert.equal(undone70.nodes.find((node) => node.id === "prob70").data.color, "#5F7488", "T18 撤销应还原问题卡");
+      assert.equal(undone70.nodes.find((node) => node.id === "fold70").data.color, "#7D9276", "T18 撤销应还原文件夹");
+      assert.equal(undone70.meta.nodesMeta.fold70.color, "#7D9276", "T18 撤销应还原文件夹 meta.color");
+      const resetMix70 = adapter70.planColorCommit(committed70.nodes, committed70.meta, ["card70", "prob70", "fold70"], "");
+      assert.equal(resetMix70.ok, true);
+      assert.equal(resetMix70.changed, true);
+      assert.equal(resetMix70.reset, true);
+      assert.equal(resetMix70.nodes.find((node) => node.id === "card70").data.color, "");
+      assert.equal(resetMix70.nodes.find((node) => node.id === "prob70").data.color, "");
+      assert.equal(resetMix70.nodes.find((node) => node.id === "fold70").data.color, "");
+      assert.equal("color" in resetMix70.meta.nodesMeta.fold70, false, "T18 恢复预设应移除文件夹 meta.color");
+      const lockedNodes70 = [mkCard70("locked70", "锁定卡", "claim", "", true)];
+      const lockedPlan70 = adapter70.planColorCommit(lockedNodes70, { nodesMeta: {} }, ["locked70"], "#7D9276");
+      assert.equal(lockedPlan70.ok, false);
+      assert.equal(lockedPlan70.reason, "all-locked");
+      assert.equal(lockedPlan70.locked, 1, "T18 锁定对象应在提交计划里被跳过");
+      const diskMix70 = toCanvas(committed70.nodes, []);
+      assert.equal(diskMix70.nodes.find((node) => node.id === "card70").color, "#A6816F", "T18 普通卡调色应写回官方 color 字段");
+      assert.equal(diskMix70.nodes.find((node) => node.id === "prob70").color, "#A6816F", "T18 问题卡调色应写回官方 color 字段");
+      assert.equal(diskMix70.nodes.find((node) => node.id === "fold70").color, "#A6816F", "T18 文件夹调色应写回官方 color 字段");
+      assert.equal("color" in diskMix70.nodes.find((node) => node.id === "fs70"), false, "T18 文件摞不得写入 color");
+      assert.ok(capsule70.includes("const showColor = info.canColor;"), "T18 胶囊仍由统一 info.canColor 控制调色入口");
+      assert.ok(capsule70.includes("describeColorSelection") && capsule70.includes("readSelectedColorables"), "T18 胶囊应读取统一调色描述");
+      assert.equal(capsule70.split("<ColorWheel").length - 1, 1, "T18 胶囊只渲染同一只 ColorWheel");
+      assert.ok(capsule70.includes("showColor && colorWheelOpen ? (") && capsule70.includes("showColor ? (") && capsule70.includes('data-action="color"'), "T18 任何含可调色对象的选中都应常驻调色按钮");
+      assert.equal(capsule70.includes("showTint") || capsule70.includes('data-action="tint"') || capsule70.includes("context-capsule-tint"), false, "T18 旧改色纸色条入口应移除");
+      assert.ok(capsule70.includes("普通卡 / 问题卡 / 文件夹共用 18 色低饱和 Flexoki 预设与恢复预设"), "T18 调色按钮 title 应写明四类对象共用与预设 / 恢复护栏");
+      assert.ok(app70.includes("canColorSelection(selectedCards)") && app70.includes("selectedColorIds") && app70.includes("readSelectedColorables(selectedCards)"), "T18 App 应按统一可调色集合开放色轮");
+      assert.ok(app70.includes("commitFolderColor(selectedColorIds, hex)") && app70.includes("handleFolderColorPreview(selectedColorIds, next)"), "T18 App 提交与预览应走统一可调色 ids");
+      assert.ok(app70.includes("previewFolderColor(nodes, folderColorPreview.ids, folderColorPreview.hex)"), "T18 预览仍走统一纯函数");
+      assert.ok(app70.includes("function openColorWheelForFolder(") && app70.includes("!isColorableNode(node)") && app70.includes('ctxMenu.kind === "card" ? ('), "T18 右键调色入口应同时覆盖普通卡 / 问题卡与文件夹");
+      assert.ok(app70.includes("theme: theme === \"dark\" ? \"dark\" : \"light\""), "T18 App 应把当前昼夜传给卡片以选取安全墨色");
+      assert.ok(card70.includes("wheelColorOf(data.color)") && card70.includes("folderInkWashStyle(wheelEntry.hex, wheelTheme)") && card70.includes("data-wheel-color={wheelEntry ? wheelEntry.hex : undefined}") && card70.includes("style={wheelInkStyle || undefined}"), "T18 普通卡 / 问题卡应按 18 色色轮渲染与文件夹同款淡墨洗");
+      assert.ok(stack70.includes("folderInkWashStyle(folderColor, theme)"), "T18 文件夹继续消费同一套淡墨洗");
+      assert.ok(css70.includes(".card-node[data-wheel-color] .card-title") && css70.includes(".card-node[data-wheel-color] .card-body") && css70.includes("var(--folder-ink, var(--ink))"), "T18 色轮染色的卡片标题 / 正文应使用对比度安全墨色");
+      assert.ok(css70.includes(".context-capsule-swatch[data-mixed=\"true\"]") && css70.includes(".context-capsule-rest-dot[data-mixed=\"true\"]"), "T18 胶囊混色态应有明确多色标记");
+      ok("T18 统一色轮接入：普通卡 / 问题卡 / 文件夹 / 混合选择共用同一只底部 ColorWheel 与同一提交链路；写官方 color 并按需同步文件夹 meta.color；文件摞与锁定对象跳过；一次调色只压一步撤销；卡片以同款淡墨洗与安全墨色渲染");
+
+      // 70.2 低饱和 Flexoki 预设与「恢复预设」护栏。
+      assert.equal(core70.WHEEL_PRESET_LABEL, "低饱和 Flexoki 预设", "T18 统一色轮应标注低饱和 Flexoki 预设");
+      assert.equal(core70.WHEEL_RESET_LABEL, "恢复预设", "T18 统一色轮应带恢复预设入口");
+      assert.ok(core70.WHEEL_RESET_HINT.includes("恢复预设") && core70.WHEEL_RESET_HINT.includes("默认纸色"), "T18 恢复预设提示应说明回到默认纸色");
+      const sat70 = (hex) => {
+        const r = parseInt(hex.slice(1, 3), 16) / 255;
+        const g = parseInt(hex.slice(3, 5), 16) / 255;
+        const b = parseInt(hex.slice(5, 7), 16) / 255;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        const l = (mx + mn) / 2;
+        return mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1));
+      };
+      const pureWhiteHex70 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      assert.equal(core70.WHEEL_COLORS.length, 18);
+      const maxSat70 = Math.max(...core70.WHEEL_COLORS.map((color) => sat70(color.hex)));
+      assert.ok(maxSat70 <= 0.36, `T18 18 色低饱和预设饱和度应 <= 0.36，实际最大 ${maxSat70}`);
+      for (const wheelColor70 of core70.WHEEL_COLORS) {
+        assert.equal(pureWhiteHex70.test(wheelColor70.hex), false, `T18 预设色 ${wheelColor70.label} 不得为纯白`);
+      }
+      assert.ok(wheel70.includes("WHEEL_PRESET_LABEL") && wheel70.includes("WHEEL_RESET_LABEL") && wheel70.includes("WHEEL_RESET_HINT"), "T18 ColorWheel 应消费预设与恢复预设文案");
+      assert.ok(wheel70.includes('aria-label="统一调色盘：18 色低饱和 Flexoki 预设与恢复预设"'), "T18 统一调色盘 aria-label 应写明预设与恢复护栏");
+      assert.ok(wheel70.includes('className="color-wheel-preset-label"') && wheel70.includes('data-action="reset-preset"') && wheel70.includes('className="color-wheel-reset"'), "T18 色轮应有低饱和预设标注与恢复预设按钮");
+      const resetStart70 = wheel70.indexOf('data-action="reset-preset"');
+      assert.ok(resetStart70 > 0 && wheel70.slice(resetStart70, resetStart70 + 700).includes('commitColor("", centerNode.baseX, centerNode.baseY)'), "T18 恢复预设按钮应走与中心无同一条落色路径");
+      assert.ok(css70.includes(".color-wheel-preset-label") && css70.includes(".color-wheel-reset") && css70.includes(".color-wheel-reset:focus-visible"), "T18 恢复预设按钮应有独立可见样式与 2px 焦点环");
+      const pureWhiteValue70 = `#${"F".repeat(6)}`;
+      for (const badColor70 of ["#123456", "#5F7488FF", "rgb(186, 82, 21)", "red", "var(--accent)", pureWhiteValue70]) {
+        assert.equal(adapter70.normalizeColor(badColor70), null, `T18 非 18 色白名单值应被拒绝：${badColor70}`);
+        assert.equal(adapter70.normalizeFolderColor(badColor70), null, `T18 旧文件夹入口也应拒绝：${badColor70}`);
+      }
+      assert.equal(adapter70.normalizeColor("#7d9276"), "#7D9276");
+      assert.equal(adapter70.normalizeColor(""), "");
+      assert.equal(adapter70.normalizeColor("   "), "");
+      const badPlan70 = adapter70.planColorCommit(baseNodes70, meta70, ["card70", "fold70"], "rgb(188, 82, 21)");
+      assert.equal(badPlan70.ok, false, "T18 任意 CSS 色值不得进入提交计划");
+      assert.equal(badPlan70.reason, "invalid-color");
+      assert.equal(badPlan70.nodes, baseNodes70);
+      assert.equal(badPlan70.meta, meta70);
+      ok("T18 低饱和预设与恢复预设护栏：18 色全部 max HSL 饱和度 <= 0.36、零纯白；统一盘带「低饱和 Flexoki 预设」标注与独立「恢复预设」按钮，走同一落色路径 / 一步撤销；白名单外任意 hex / CSS / 纯白一律拒绝");
+
+      // 70.3 设置里的外观面板移除手填 CSS 色值输入，只留低饱和主题预设并引导到色轮 / Agent Skill。
+      assert.equal(panel70.includes("<input"), false, "T18 外观面板不得保留任何手填输入框");
+      assert.equal(panel70.includes('type="text"'), false, "T18 外观面板不得保留文本输入");
+      assert.equal(panel70.includes("appearance-input"), false, "T18 外观面板不得保留手填输入样式");
+      assert.equal(panel70.includes("placeholder="), false, "T18 外观面板不得保留输入占位符");
+      assert.equal(panel70.includes("aria-invalid"), false, "T18 外观面板不得保留字段报错输入态");
+      assert.equal(panel70.includes("commitField"), false, "T18 外观面板不得保留逐字段提交逻辑");
+      assert.equal(panel70.includes("APPEARANCE_FIELDS"), false, "T18 外观面板不再逐项渲染 token 表单");
+      for (const token70 of ["APPEARANCE_PRESETS", "appearancePresetIdOf", "saveThemeOverrides", "clearThemeOverrides", "applyThemeConfig", "onOverridesChange(next, { reset: true })", "恢复默认 Flexoki", "底部色轮", "Agent Skill"]) {
+        assert.ok(panel70.includes(token70), `T18 外观面板缺少约定：${token70}`);
+      }
+      assert.equal(panel70.includes("dangerouslySetInnerHTML"), false, "T18 外观面板不得注入 HTML");
+      assert.equal(/\beval\s*\(/.test(panel70), false, "T18 外观面板不得使用 eval");
+      assert.equal(css70.includes(".appearance-input") || css70.includes(".appearance-field"), false, "T18 外观面板旧输入框样式应移除");
+      assert.ok(css70.includes(".appearance-presets") && css70.includes(".appearance-preset-chip") && css70.includes(".appearance-guide"), "T18 外观面板应有低饱和预设卡片与引导说明样式");
+      assert.ok(Array.isArray(themeCfg70.APPEARANCE_PRESETS) && themeCfg70.APPEARANCE_PRESETS.length >= 3, "T18 外观面板应提供多组可选低饱和预设");
+      const presetIds70 = themeCfg70.APPEARANCE_PRESETS.map((preset) => preset.id);
+      assert.equal(new Set(presetIds70).size, presetIds70.length, "T18 主题预设 id 不应重复");
+      const allowedKeys70 = new Set(themeCfg70.APPEARANCE_FIELDS.map((field) => field.key));
+      for (const preset70 of themeCfg70.APPEARANCE_PRESETS) {
+        assert.ok(preset70.label && preset70.note && preset70.swatches.length >= 3, `T18 主题预设 ${preset70.id} 描述不全`);
+        for (const swatch70 of preset70.swatches) {
+          assert.equal(pureWhiteHex70.test(swatch70), false, `T18 主题预设 ${preset70.id} 色块不得含纯白`);
+        }
+        for (const themeName70 of ["light", "dark"]) {
+          const patch70 = preset70.overrides[themeName70];
+          if (!patch70) continue;
+          for (const [key70, value70] of Object.entries(patch70)) {
+            assert.ok(allowedKeys70.has(key70), `T18 主题预设 ${preset70.id} 含白名单外 token：${key70}`);
+            assert.equal(themeCfg70.validateThemeOverrideValue(key70, value70, "color").ok, true, `T18 主题预设 ${preset70.id} 的 ${key70} 值未通过校验`);
+          }
+        }
+        assert.equal(themeCfg70.appearancePresetIdOf(JSON.parse(JSON.stringify(preset70.overrides))), preset70.id, `T18 主题预设 ${preset70.id} 应可被准确识别`);
+      }
+      assert.equal(themeCfg70.appearancePresetIdOf({}), "flexoki", "T18 无覆写应识别为默认 Flexoki 预设");
+      assert.equal(themeCfg70.appearancePresetIdOf({ "--accent": "#115577" }), "", "T18 非预设的自定义覆写不应误判为预设");
+      assert.ok(dist70.includes("低饱和主题预设") && dist70.includes("雾蓝静纸") && dist70.includes("恢复预设"), "T18 构建产物应包含新外观预设与恢复预设文案");
+      assert.equal(dist70.includes("appearance-input"), false, "T18 构建产物不应残留外观手填输入框样式");
+      ok("T18 外观面板去手填：移除十六进制 / CSS 色值文本输入框与逐字段报错态，改为低饱和 Flexoki 主题预设单选 + 恢复默认 Flexoki，并引导对象颜色交给底部色轮、深度定制交给 Agent Skill；预设全部走白名单校验、零纯白");
+
+      // 70.4 prefers-reduced-motion 下色轮行为判定：开合直跳、关闭延迟归零、全部位移形变关闭、无抖动。
+      assert.equal(Object.isFrozen(core70.WHEEL_REDUCED_MOTION), true, "T18 减动效档案应冻结");
+      assert.deepEqual(core70.wheelMotionProfile(true), {
+        reduced: true,
+        openClose: "instant",
+        hoverMagnet: false,
+        atomDrag: false,
+        liquidNeck: false,
+        inkWash: false,
+        atomMelt: false,
+        velocityStretch: false,
+        shake: false,
+      }, "T18 减动效下色轮判定应为直跳 + 无吸附 / 无拖拽 / 无液态颈 / 无墨晕 / 无融回 / 无拉伸 / 无抖动");
+      assert.deepEqual(core70.wheelMotionProfile(false), {
+        reduced: false,
+        openClose: "animated",
+        hoverMagnet: true,
+        atomDrag: true,
+        liquidNeck: true,
+        inkWash: true,
+        atomMelt: true,
+        velocityStretch: true,
+        shake: false,
+      }, "T18 常规动效档案应保留完整磁吸与原子球动效且无抖动");
+      assert.equal(core70.wheelMotionProfile(), core70.WHEEL_FULL_MOTION);
+      const wheelHead70 = wheel70.slice(0, wheel70.indexOf("*/") + 2);
+      assert.ok(wheelHead70.includes("prefers-reduced-motion 判定") && wheelHead70.includes('openClose: "instant"') && wheelHead70.includes("无抖动"), "T18 ColorWheel 注释应写明减动效判定结果");
+      for (const token70 of ["wheelMotionProfile", "motion.atomMelt", "motion.inkWash", 'motion.openClose === "instant"', "wheelMotionProfile(reducedRef.current).hoverMagnet", "motion.atomDrag", "motion.liquidNeck", "motion.velocityStretch", "wheelMotionProfile(reducedRef.current).atomDrag"]) {
+        assert.ok(wheel70.includes(token70), `T18 ColorWheel 应由 wheelMotionProfile 驱动：${token70}`);
+      }
+      const finishStart70 = wheel70.indexOf("const finishPick = ");
+      const finishEnd70 = wheel70.indexOf("const commitColor = ", finishStart70);
+      const finishBody70 = wheel70.slice(finishStart70, finishEnd70 > finishStart70 ? finishEnd70 : finishStart70 + 1800);
+      assert.ok(finishStart70 > 0 && finishBody70.includes("if (motion.atomMelt)") && finishBody70.includes("if (motion.inkWash)") && finishBody70.includes('if (motion.openClose === "instant")'), "T18 减动效落色应跳过墨晕 / 融回并直跳关闭");
+      assert.equal(/reducedRef\.current \? 0 : ATOM_MELT_MS/.test(finishBody70), false, "T18 关闭延迟应由 wheelMotionProfile 统一判定");
+      const requestStart70 = wheel70.indexOf("const requestClose = ");
+      const requestEnd70 = wheel70.indexOf("const finishPick = ", requestStart70);
+      const requestBody70 = wheel70.slice(requestStart70, requestEnd70 > requestStart70 ? requestEnd70 : requestStart70 + 900);
+      assert.ok(requestBody70.includes('if (wheelMotionProfile(reducedRef.current).openClose === "instant")') && requestBody70.includes("onClose()"), "T18 减动效关闭应立即回调，不等待 120ms 退出动画");
+      const v14CssStart70 = css70.lastIndexOf("/*", css70.indexOf("Issue 29 · V14"));
+      const reducedCss70Start = css70.indexOf("@media (prefers-reduced-motion: reduce)", v14CssStart70);
+      const reducedCss70End = css70.indexOf("Issue 30 · V07", reducedCss70Start);
+      const reducedCss70 = css70.slice(reducedCss70Start, reducedCss70End);
+      assert.ok(reducedCss70.includes("animation: none") && reducedCss70.includes("transition: none"), "T18 减动效 CSS 应关闭色轮动画与过渡");
+      for (const selector70 of [".color-wheel-panel", ".color-wheel-ink", ".color-wheel-atom-core", ".color-wheel-reset"]) {
+        assert.ok(reducedCss70.includes(selector70), `T18 减动效 CSS 应覆盖 ${selector70}`);
+      }
+      ok("T18 减动效判定：prefers-reduced-motion 下色轮开合直跳、关闭延迟 0、悬停磁吸 / 原子球拖拽 / 液态颈 / 墨晕 / 融回 / 速度拉伸全关且 shake=false（无抖动），只保留即时落色与键盘导航；CSS 同步关闭动画与过渡");
+
+      // 70.5 零纯白、零禁用词（含改动文件、构建产物与断言自身）。
+      const pureWhiteRgb70 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned70 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const wheelCore70 = await fs.readFile(path.join(coreDir70, "color-wheel.js"), "utf8");
+      const adapterSrc70 = await fs.readFile(path.join(uiDir70, "FolderColorAdapter.js"), "utf8");
+      const themeCfgSrc70 = await fs.readFile(path.join(uiDir70, "theme-config.js"), "utf8");
+      for (const [name70, text70] of [
+        ["color-wheel.js", wheelCore70],
+        ["FolderColorAdapter.js", adapterSrc70],
+        ["ColorWheel.jsx", wheel70],
+        ["ContextCapsule.jsx", capsule70],
+        ["CardNode.jsx", card70],
+        ["StackNode.jsx", stack70],
+        ["App.jsx", app70],
+        ["AppearancePanel.jsx", panel70],
+        ["theme-config.js", themeCfgSrc70],
+        ["styles.css", css70],
+      ]) {
+        assert.equal(pureWhiteHex70.test(text70), false, `T18 ${name70} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb70.test(text70), false, `T18 ${name70} 出现纯白 rgb 写法`);
+        for (const word70 of banned70) assert.equal(text70.includes(word70), false, `T18 ${name70} 命中禁用词`);
+      }
+      assert.equal(pureWhiteHex70.test(dist70), false, "T18 dist/app.html 不得残留纯白 hex 字面量");
+      for (const word70 of banned70) assert.equal(dist70.includes(word70), false, `T18 dist/app.html 命中禁用词`);
+      const selfSrc70 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart70 = selfSrc70.indexOf('console.log("70) T18');
+      const selfEnd70 = selfSrc70.indexOf("console.log(`\\n全部", selfStart70);
+      assert.ok(selfStart70 > 0 && selfEnd70 > selfStart70, "T18 smoke.test.mjs 第 70 节定位失败");
+      const selfT18Src70 = selfSrc70.slice(selfStart70, selfEnd70);
+      for (const word70 of banned70) assert.equal(selfT18Src70.includes(word70), false, "T18 smoke.test.mjs 第 70 节命中禁用词");
+      assert.equal(pureWhiteHex70.test(selfT18Src70), false, "T18 smoke.test.mjs 第 70 节出现纯白字面量");
+      assert.equal(pureWhiteRgb70.test(selfT18Src70), false, "T18 smoke.test.mjs 第 70 节出现纯白 rgb 写法");
+      ok("T18 静态红线：改动的 9 个源文件、构建产物与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

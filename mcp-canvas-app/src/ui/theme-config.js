@@ -336,3 +336,76 @@ export function applyThemeConfig(theme, overrides) {
   appliedKeys = new Set(Object.keys(tokens));
   return tokens;
 }
+
+/* ------------------------------------------------------------------ */
+/* T18 外观面板低饱和 Flexoki 预设                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 外观面板只保留的低饱和 Flexoki 主题预设：
+ * 面板不再提供手填十六进制 / CSS 色值的高门槛输入框，用户只从这几组预先校验过的
+ * 固定方案里点选；画布对象（普通卡 / 问题卡 / 文件夹）的单卡颜色统一交给底部色轮。
+ * 每组预设只覆写 --stage / --paper / --overlay / --accent 四个白名单 token，昼夜各自隔离。
+ */
+export const APPEARANCE_PRESETS = Object.freeze([
+  Object.freeze({
+    id: "flexoki",
+    label: "Flexoki 纸本",
+    note: "默认暖纸 + 单点橙",
+    swatches: Object.freeze(["#FFFCF0", "#F2F0E5", "#BC5215", "#100F0F"]),
+    overrides: Object.freeze({}),
+  }),
+  Object.freeze({
+    id: "slate",
+    label: "雾蓝静纸",
+    note: "低饱和灰蓝强调",
+    swatches: Object.freeze(["#F5F7F7", "#E9ECEE", "#6C8294", "#14171A"]),
+    overrides: Object.freeze({
+      light: Object.freeze({ "--stage": "#E9ECEE", "--paper": "#F5F7F7", "--overlay": "#F5F7F7", "--accent": "#6C8294" }),
+      dark: Object.freeze({ "--stage": "#14171A", "--paper": "#1D2125", "--overlay": "#1D2125", "--accent": "#8AA2B5" }),
+    }),
+  }),
+  Object.freeze({
+    id: "moss",
+    label: "苔绿静纸",
+    note: "低饱和苔绿强调",
+    swatches: Object.freeze(["#F5F6EF", "#EAECE4", "#6E8C85", "#141815"]),
+    overrides: Object.freeze({
+      light: Object.freeze({ "--stage": "#EAECE4", "--paper": "#F5F6EF", "--overlay": "#F5F6EF", "--accent": "#6E8C85" }),
+      dark: Object.freeze({ "--stage": "#141815", "--paper": "#1C211D", "--overlay": "#1C211D", "--accent": "#8FAFA6" }),
+    }),
+  }),
+  Object.freeze({
+    id: "sand",
+    label: "暖砂静纸",
+    note: "低饱和暖砂强调",
+    swatches: Object.freeze(["#F9F4EA", "#EFE9DE", "#A6816F", "#1A1714"]),
+    overrides: Object.freeze({
+      light: Object.freeze({ "--stage": "#EFE9DE", "--paper": "#F9F4EA", "--overlay": "#F9F4EA", "--accent": "#A6816F" }),
+      dark: Object.freeze({ "--stage": "#1A1714", "--paper": "#24201C", "--overlay": "#24201C", "--accent": "#C09B85" }),
+    }),
+  }),
+]);
+
+function canonicalOverrides(raw) {
+  const clean = sanitizeThemeOverrides(raw, false);
+  const sortObj = (obj) => {
+    const out = {};
+    for (const key of Object.keys(obj).sort()) {
+      const value = obj[key];
+      if (value && typeof value === "object" && !Array.isArray(value)) out[key] = sortObj(value);
+      else if (typeof value === "string") out[key] = value;
+    }
+    return out;
+  };
+  return JSON.stringify(sortObj(clean));
+}
+
+/** 当前覆写对应哪一组预设：无覆写或完全一致返回预设 id，自定义残留返回空串。 */
+export function appearancePresetIdOf(rawOverrides) {
+  const target = canonicalOverrides(rawOverrides);
+  for (const preset of APPEARANCE_PRESETS) {
+    if (canonicalOverrides(preset.overrides) === target) return preset.id;
+  }
+  return "";
+}

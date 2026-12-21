@@ -78,9 +78,11 @@ import { StackNode } from "./StackNode.jsx";
 import { ContextCapsule } from "./ContextCapsule.jsx";
 import {
   canColorSelection,
+  isColorableNode,
   normalizeFolderColor,
   planFolderColorCommit,
   previewFolderColor,
+  readSelectedColorables,
 } from "./FolderColorAdapter.js";
 import { StackSheet } from "./StackSheet.jsx";
 import { SheetModal } from "./SheetModal.jsx";
@@ -1963,11 +1965,12 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     markDirty();
   }
 
-  // —— V14：文件夹 18 色调色。只改文件夹代表节点，一次调色只压一步撤销 ——
+  // —— V14：文件夹 18 色调色（T18 已泛化为普通卡 / 问题卡 / 文件夹 / 混合选择统一调色） ——
+  // —— T18：统一调色（普通卡 / 问题卡 / 文件夹 / 混合选择共用底部色轮）。一次调色只压一步撤销 ——
 
   /** 预览态：只改渲染层，不写盘、不入撤销栈；null 表示回到已提交色。 */
-  function handleFolderColorPreview(folderIds, next) {
-    const ids = Array.isArray(folderIds) ? folderIds.filter(Boolean) : [];
+  function handleFolderColorPreview(colorIds, next) {
+    const ids = Array.isArray(colorIds) ? colorIds.filter(Boolean) : [];
     if (next === null || next === undefined) {
       setFolderColorPreview(null);
       return;
@@ -1977,13 +1980,18 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     setFolderColorPreview({ ids, hex: value, seq: Date.now() });
   }
 
-  /** 提交一次调色（单击或整次拖拽松手）：写入文件夹官方 color + 同步 meta.color，只压一步撤销。 */
-  function commitFolderColor(folderIds, color) {
-    const ids = Array.isArray(folderIds) ? folderIds.filter(Boolean) : [];
+  /** 提交一次调色（单击 / 恢复预设 / 整次拖拽松手）：可调色对象写官方 color，文件夹同步 meta.color，只压一步撤销。 */
+  function commitFolderColor(colorIds, color) {
+    const ids = Array.isArray(colorIds) ? colorIds.filter(Boolean) : [];
     const value = normalizeFolderColor(color);
     if (!ids.length || value === null) return { ok: false };
     const plan = planFolderColorCommit(nodesRef.current, metaRef.current, ids, value);
-    if (!plan.ok) return { ok: false };
+    if (!plan.ok) {
+      setFolderColorPreview(null);
+      if (plan.reason === "all-locked") notify("选中的对象都已锁定：先解锁再调色");
+      else if (plan.reason === "no-colorable") notify("选中的对象里没有可调色的卡或文件夹");
+      return { ok: false, reason: plan.reason || "" };
+    }
     if (!plan.changed) {
       setFolderColorPreview(null);
       return { ok: true, changed: false, color: plan.color };
@@ -1995,28 +2003,29 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
     markDirty();
     if (colorConfirmTimer.current) clearTimeout(colorConfirmTimer.current);
     const seq = Date.now();
-    setColorConfirm({ ids: plan.folderIds, seq });
+    setColorConfirm({ ids: plan.ids, seq });
     colorConfirmTimer.current = setTimeout(() => {
       colorConfirmTimer.current = null;
       setColorConfirm((current) => (current && current.seq === seq ? null : current));
     }, 1600);
-    notify(value ? `文件夹已调色：${plan.label}` : "文件夹已恢复默认纸色");
+    const skippedNote = plan.locked > 0 ? `，跳过 ${plan.locked} 个锁定对象` : "";
+    notify(value ? `已调色：${plan.label}${skippedNote}` : `已恢复预设：回到默认纸色${skippedNote}`);
     return { ok: true, changed: true, color: value };
   }
 
-  /** 右键菜单「调色」：若当前只选中了这只文件夹就直接开；否则先切到仅选它，再打开。 */
-  function openColorWheelForFolder(folderId) {
-    const node = nodesRef.current.find((item) => item.id === folderId);
-    if (!node || node.type !== "stack") return;
+  /** 右键菜单「调色」：普通卡 / 问题卡 / 文件夹同一入口；若当前只选中它就直开，否则先切到仅选它再打开。 */
+  function openColorWheelForFolder(nodeId) {
+    const node = nodesRef.current.find((item) => item.id === nodeId);
+    if (!node || !isColorableNode(node)) return;
     const picked = nodesRef.current.filter((item) => item.selected && item.type !== "frame").map((item) => item.id);
     setFolderColorPreview(null);
     setCtxMenu(null);
-    if (picked.length === 1 && picked[0] === folderId) {
+    if (picked.length === 1 && picked[0] === nodeId) {
       setColorWheelOpen(true);
       return;
     }
-    colorOpenIntentRef.current = folderId;
-    setNodes((prev) => prev.map((item) => ({ ...item, selected: item.id === folderId })));
+    colorOpenIntentRef.current = nodeId;
+    setNodes((prev) => prev.map((item) => ({ ...item, selected: item.id === nodeId })));
     setColorWheelOpen(true);
   }
 
@@ -5261,22 +5270,26 @@ function clearInhale(stackId) {
     scheduleUiStateReport(320);
   }, [selectedIdKey]);
 
-  // V14：调色入口只在「选中对象全部为文件夹」时开放；选中集合一换就收起色轮并清预览。
+  // T18：普通卡 / 问题卡 / 文件夹 / 混合选择统一开放同一只底部色轮；选中集合一换就收起色轮并清预览。
   const colorEligible = useMemo(() => canColorSelection(selectedCards), [selectedCards]);
+  const selectedColorIds = useMemo(
+    () => readSelectedColorables(selectedCards).colorables.map((node) => node.id),
+    [selectedCards],
+  );
+  const selectedColorKey = selectedColorIds.join("\u0001");
   const selectedFolderIds = useMemo(
     () => selectedCards.filter((node) => node.type === "stack").map((node) => node.id),
     [selectedCards],
   );
-  const selectedFolderKey = selectedFolderIds.join("\u0001");
   useEffect(() => {
-    if (colorOpenIntentRef.current && colorEligible && selectedFolderKey === colorOpenIntentRef.current) {
+    if (colorOpenIntentRef.current && colorEligible && selectedColorKey === colorOpenIntentRef.current) {
       colorOpenIntentRef.current = "";
       return;
     }
     colorOpenIntentRef.current = "";
     setColorWheelOpen(false);
     setFolderColorPreview(null);
-  }, [selectedFolderKey, colorEligible]);
+  }, [selectedColorKey, colorEligible]);
   useEffect(() => () => {
     if (colorConfirmTimer.current) clearTimeout(colorConfirmTimer.current);
   }, []);
@@ -5325,7 +5338,8 @@ function clearInhale(stackId) {
       for (const id of item.memberIds) if (id !== item.coverId) fileStackFolded.add(id);
     }
     const mapped = previewedNodes.map((node) => {
-      let data = { ...node.data, singleSelected };
+      // T18：主题也传给普通卡 / 问题卡，让色轮淡墨洗按当前昼夜取安全墨色。
+      let data = { ...node.data, singleSelected, theme: theme === "dark" ? "dark" : "light" };
       // 只有问题卡且加载了合法扩展时才挂 Harness 数据；卸载后 data 里不留任何残留。
       if (node.data && node.data.role === "problem" && harnessExt) {
         data.harnessExt = harnessExt;
@@ -5914,8 +5928,8 @@ function clearInhale(stackId) {
           setColorWheelOpen(false);
           setFolderColorPreview(null);
         }}
-        onPickColor={(hex) => commitFolderColor(selectedFolderIds, hex)}
-        onPreviewColor={(next) => handleFolderColorPreview(selectedFolderIds, next)}
+        onPickColor={(hex) => commitFolderColor(selectedColorIds, hex)}
+        onPreviewColor={(next) => handleFolderColorPreview(selectedColorIds, next)}
         onEject={(ids) => {
           const list = Array.isArray(ids) ? ids : [];
           for (const folderId of list) ejectAllFromStack(folderId);
@@ -6038,7 +6052,7 @@ function clearInhale(stackId) {
                 onClick={() => { const id = ctxMenu.nodeId; openColorWheelForFolder(id); }}
               >
                 调色
-                <small>18 色纸感色盘：悬停色点磁吸，单击落色；按住拖出原子球，松手在色点上落色 · 一步可撤销</small>
+                <small>18 色低饱和 Flexoki 预设：悬停色点磁吸，单击落色；按住拖出原子球，松手在色点上落色 · 恢复预设一步可撤销</small>
               </button>
               <button
                 type="button"
@@ -6153,6 +6167,16 @@ function clearInhale(stackId) {
                 >
                   {ctxMenu.folded ? "展开整组" : "折叠整组"}
                   <small>收成带计数的紧凑标题条；折叠前几何只存 .meta.json，展开原样恢复位置与尺寸</small>
+                </button>
+              ) : null}
+              {ctxMenu.kind === "card" ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; openColorWheelForFolder(id); }}
+                >
+                  调色
+                  <small>18 色低饱和 Flexoki 预设：与文件夹 / 多选 / 问题卡共用同一只底部色轮 · 恢复预设一步可撤销</small>
                 </button>
               ) : null}
               <button
