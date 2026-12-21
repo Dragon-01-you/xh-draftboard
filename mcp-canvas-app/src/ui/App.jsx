@@ -9,7 +9,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { analyzeCanvas } from "../core/detective.js";
-import { buildAnchorSeed, snap8 } from "../core/layout.js";
+import { buildAnchorSeed, findOpenViewportSlot, snap8 } from "../core/layout.js";
 import {
   DEFAULT_FOLDER_TITLE,
   buildKnowledgeCardMarkdown,
@@ -535,6 +535,8 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   const [helpOpen, setHelpOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
+  // F2 让选中的单张卡片进入标题编辑：只递增序号触发对应 CardNode 的一次进入，不碰卡片数据。
+  const [cardTitleEdit, setCardTitleEdit] = useState({ id: "", nonce: 0 });
 
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
@@ -2866,11 +2868,19 @@ function clearInhale(stackId) {
 
   function addCard(flowPos, role = "claim", options = {}) {
     const id = newId();
-    const pos = flowPos || { x: 120, y: 120 };
     const width = role === "problem" ? 380 : 320;
     const height = role === "problem" ? 200 : 180;
+    // 工具坞 + / 右键新建 / 空白双击都走同一套视口安全区空位查找：连续新建自动分散，不叠卡也不被底坞挡住。
+    const slot = findOpenViewportSlot({
+      viewport: viewportStateNow(),
+      nodes: nodesRef.current,
+      preferred: flowPos || null,
+      width,
+      height,
+    });
+    const pos = { x: snap8(slot.x), y: snap8(slot.y) };
     pushHistory();
-    setNodes((prev) => [...prev, {
+    const created = {
       id,
       type: "card",
       position: { x: snap8(pos.x), y: snap8(pos.y) },
@@ -2882,7 +2892,10 @@ function clearInhale(stackId) {
         proposal: null,
         autoFocus: options.autoFocus || undefined,
       },
-    }]);
+    };
+    // 同步占位到 ref：同一轮连点新建时，下一张卡也能看到上一张刚算出的落点。
+    nodesRef.current = [...nodesRef.current, created];
+    setNodes((prev) => [...prev, created]);
     setMeta((prev) => ({
       ...prev,
       nodesMeta: { ...prev.nodesMeta, [id]: { role, locked: false, archiveTier: "open" } },
@@ -3581,6 +3594,31 @@ function clearInhale(stackId) {
     if (dirty) markDirty();
   }
 
+  /**
+   * 节点点击（引用旧 #11 / Issue #36）：按住 Shift / Ctrl / ⌘ 点卡片时保底累加多选。
+   * React Flow 内部仍按自己的 multiSelectionActive 处理一次；这里按「点击前选中集」再校正一遍，
+   * 选中变多选、再点摘掉单张，绝不因内部状态不同步退回单选。
+   */
+  function onNodeClick(event, node) {
+    if (!event || !node || !node.id) return;
+    const additive = Boolean(event.shiftKey || event.ctrlKey || event.metaKey);
+    if (!additive) return;
+    const id = node.id;
+    if (node.selected) {
+      setNodes((prev) => prev.map((item) => (
+        item.id === id && item.selected ? { ...item, selected: false } : item
+      )));
+      return;
+    }
+    const keep = new Set(
+      nodesRef.current.filter((item) => item && item.selected && item.id).map((item) => item.id),
+    );
+    keep.add(id);
+    setNodes((prev) => prev.map((item) => (
+      keep.has(item.id) && !item.selected ? { ...item, selected: true } : item
+    )));
+  }
+
   function onEdgesChange(changes) {
     setEdges((prev) => applyEdgeChanges(changes, prev));
     if (changes.some((change) => change.type === "remove")) markDirty();
@@ -4209,18 +4247,33 @@ function clearInhale(stackId) {
         return;
       }
 
-      // F2：重命名当前选中的文件夹（焦点不在输入框时）。没有选中就顺着最近碰过的文件夹。
+      // F2：重命名选中的文件夹；选中单张卡片时直接进入卡片标题编辑（焦点不在输入框时）。
       if (key === "f2") {
         if (typing) return;
         const selectedStack = nodesRef.current.find((node) => node.selected && node.type === "stack");
-        const candidate = selectedStack ? selectedStack.id : (lastStackIdRef.current || "");
+        if (selectedStack) {
+          event.preventDefault();
+          beginRenameStack(selectedStack.id);
+          return;
+        }
+        if (expandedStackIdRef.current && isStackEntry(metaRef.current, expandedStackIdRef.current)) {
+          event.preventDefault();
+          beginRenameStack(expandedStackIdRef.current);
+          return;
+        }
+        // 选中单张卡片：F2 直接进入该卡标题编辑，不必先按 Esc 退选中（Issue #36）。
+        const selectedCardNodes = nodesRef.current.filter((node) => node.selected && node.type === "card");
+        if (selectedCardNodes.length === 1) {
+          event.preventDefault();
+          const cardId = selectedCardNodes[0].id;
+          setCardTitleEdit((prev) => ({ id: cardId, nonce: (prev.nonce || 0) + 1 }));
+          return;
+        }
+        const candidate = lastStackIdRef.current || "";
         const stillThere = candidate && nodesRef.current.some((node) => node.id === candidate && node.type === "stack");
         if (stillThere) {
           event.preventDefault();
           beginRenameStack(candidate);
-        } else if (expandedStackIdRef.current && isStackEntry(metaRef.current, expandedStackIdRef.current)) {
-          event.preventDefault();
-          beginRenameStack(expandedStackIdRef.current);
         }
         return;
       }
@@ -4908,12 +4961,15 @@ function clearInhale(stackId) {
           colorConfirmSeq: colorConfirm ? colorConfirm.seq : 0,
         };
       }
+      if (node.type === "card" && cardTitleEdit && cardTitleEdit.id === node.id) {
+        data.titleEditNonce = cardTitleEdit.nonce;
+      }
       const next = { ...node, data };
       if (!spotlight || spotlight.nodeIds.has(node.id)) return next;
       return { ...next, className: "spot-dim" };
     });
     return applyStackMeta(mapped, meta);
-  }, [nodes, meta, spotlight, singleSelected, dropStackId, dropInvalid, inhale, renamingStackId, createdStackId, harnessExt, previewedNodes, folderColorPreview, colorConfirm, theme]);
+  }, [nodes, meta, spotlight, singleSelected, dropStackId, dropInvalid, inhale, renamingStackId, createdStackId, cardTitleEdit, harnessExt, previewedNodes, folderColorPreview, colorConfirm, theme]);
 
   const flowNodes = useMemo(() => {
     if (!stackMemberSet.size) return viewNodes;
@@ -5009,6 +5065,7 @@ function clearInhale(stackId) {
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
+          onNodeClick={onNodeClick}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onReconnect={onReconnect}
@@ -5033,6 +5090,8 @@ function clearInhale(stackId) {
           panOnScroll={false}
           selectionOnDrag={!penToolActive && tool === "select"}
           nodesDraggable={!penToolActive}
+          // selectionKeyCode 必须显式关闭：React Flow v12 默认把它设成 Shift，会劫持 Shift 点击、丢掉累加多选（#11）。
+          selectionKeyCode={null}
           multiSelectionKeyCode={["Shift", "Control", "Meta"]}
           zoomOnDoubleClick={false}
           minZoom={narrow ? 0.12 : 0.2}

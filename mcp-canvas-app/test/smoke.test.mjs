@@ -30,6 +30,10 @@ import {
   zoomTierOf,
 } from "../src/ui/canvas-model.js";
 import { blueprintTitleOf, sanitizeBlueprintSvg } from "../src/core/blueprint.js";
+import {
+  findOpenViewportSlot,
+  viewportWorldRect,
+} from "../src/core/layout.js";
 import { isConflictCopyPath } from "../src/core/conflict-policy.js";
 import {
   buildCanvasUrl,
@@ -12833,6 +12837,167 @@ async function main() {
       assert.ok(cssSrc59.includes(".canvas-loading") && cssSrc59.includes(".external-sync-bar") && cssSrc59.includes('.shell-save-dot[data-state="external"]'), "styles.css 缺加载占位 / 外部同步条 / 外部状态点样式");
       assert.equal(/#[fF]{3}\b|#[fF]{6}\b/.test(cssSrc59), false, "styles.css 出现纯白字面量");
       ok("T03 前端接线：URL 与 sessionStorage 持久化、加载占位不闪未命名、找不到画布明确回退、2.5 秒轮询、干净自动同步 / dirty 提醒条与暂停自动保存、样式红线全部核验");
+    }
+
+    console.log("60) T04 基础编辑交互回归：多选、标题编辑、新卡落位（Issue #36，关联旧 #11）");
+    {
+      const appSrc60 = await fs.readFile(path.join(HERE, "..", "src", "ui", "App.jsx"), "utf8");
+      const cardSrc60 = await fs.readFile(path.join(HERE, "..", "src", "ui", "CardNode.jsx"), "utf8");
+      const cssSrc60 = await fs.readFile(path.join(HERE, "..", "src", "styles.css"), "utf8");
+      const layoutSrc60 = await fs.readFile(path.join(HERE, "..", "src", "core", "layout.js"), "utf8");
+
+      // 60.1 Shift 与 Ctrl / Meta 都能累加多选（引用旧 #11）
+      assert.ok(appSrc60.includes("selectionKeyCode={null}"), "ReactFlow 未显式关闭 selectionKeyCode，默认 Shift 会劫持点击、丢掉累加多选");
+      const t04Multi60 = appSrc60.match(/multiSelectionKeyCode=\{\[([^\]]*)\]\}/);
+      assert.ok(
+        t04Multi60 && t04Multi60[1].includes('"Shift"') && t04Multi60[1].includes('"Control"') && t04Multi60[1].includes('"Meta"'),
+        "multiSelectionKeyCode 未同时包含 Shift / Control / Meta",
+      );
+      assert.ok(appSrc60.includes("onNodeClick={onNodeClick}"), "ReactFlow 未接入 onNodeClick 多选兜底");
+      const t04ClickStart60 = appSrc60.indexOf("function onNodeClick(");
+      assert.ok(t04ClickStart60 > 0, "App.jsx 缺 onNodeClick 多选兜底函数");
+      const t04ClickBody60 = appSrc60.slice(t04ClickStart60, t04ClickStart60 + 1400);
+      assert.ok(t04ClickBody60.includes("event.shiftKey || event.ctrlKey || event.metaKey"), "onNodeClick 未识别 Shift / Ctrl / Meta 修饰键");
+      assert.ok(t04ClickBody60.includes("node.selected") && t04ClickBody60.includes("selected: false"), "onNodeClick 缺修饰键再点摘除单张的分支");
+      assert.ok(t04ClickBody60.includes("nodesRef.current.filter") && t04ClickBody60.includes("selected: true"), "onNodeClick 未按点击前选中集补回累加结果");
+      assert.ok(appSrc60.includes('const selectedCards = useMemo(') && appSrc60.includes('node.selected && node.type !== "frame"'), "选中卡片集合口径缺失");
+      assert.ok(appSrc60.includes("const singleSelected = selectedCards.length <= 1;"), "多选判定阈值不对，2 张以上不应回退到单选");
+      assert.ok(
+        appSrc60.includes("{selectedCards.length >= 2 ? (") && appSrc60.includes('className="multi-count"') && appSrc60.includes("已选 {selectedCards.length} 张") && appSrc60.includes("Shift / Ctrl + 点选"),
+        "多选计数条 / 文案缺失或回退为单选",
+      );
+      assert.ok(appSrc60.includes("selectedNodes={selectedCards}"), "底部上下文胶囊未接收多选卡片集合");
+
+      // 60.2 选中态可直接点击 / 双击 / F2 编辑标题，无需先按 Esc
+      const t04TitleStart60 = cardSrc60.indexOf('className="card-title"');
+      const t04TitleBlock60 = cardSrc60.slice(t04TitleStart60, t04TitleStart60 + 520);
+      assert.ok(t04TitleStart60 > 0 && t04TitleBlock60.includes("onClick={onTitleClick}"), "card-title 未绑定 onClick 进入标题编辑");
+      assert.ok(t04TitleBlock60.includes("onDoubleClick") && t04TitleBlock60.includes("startTitleEdit()"), "card-title 双击标题编辑入口缺失");
+      const t04TitleClickStart60 = cardSrc60.indexOf("const onTitleClick = (event) => {");
+      assert.ok(t04TitleClickStart60 > 0, "CardNode 缺 onTitleClick 回调");
+      const t04TitleClickBody60 = cardSrc60.slice(t04TitleClickStart60, t04TitleClickStart60 + 640);
+      assert.ok(t04TitleClickBody60.includes("event.shiftKey || event.ctrlKey || event.metaKey"), "标题 onClick 未放行 Shift / Ctrl / Meta 修饰键，会拦截多选点选");
+      assert.ok(t04TitleClickBody60.includes("if (!selected) return;"), "标题 onClick 未限定选中态单击直接编辑");
+      assert.ok(t04TitleClickBody60.includes('if (editor === "body") finishBodyEdit();'), "正文编辑态点标题未先提交正文");
+      assert.ok(t04TitleClickBody60.includes("startTitleEdit();"), "标题 onClick 未进入标题编辑");
+      assert.ok(cardSrc60.includes("data.titleEditNonce") && cardSrc60.includes('if (bodyOpenRef.current) finishBodyEdit();'), "CardNode 缺 F2 标题编辑入口或正文交接");
+      const t04F2Start60 = appSrc60.indexOf('if (key === "f2")');
+      const t04F2Body60 = appSrc60.slice(t04F2Start60, t04F2Start60 + 1300);
+      assert.ok(t04F2Start60 > 0 && t04F2Body60.includes('node.selected && node.type === "card"'), "F2 未覆盖选中卡片的标题编辑");
+      assert.ok(t04F2Body60.includes("setCardTitleEdit((prev) =>") && t04F2Body60.includes("beginRenameStack(candidate)"), "F2 缺卡片标题编辑触发或文件夹改名兼容");
+      assert.ok(appSrc60.includes("cardTitleEdit.id === node.id") && appSrc60.includes("data.titleEditNonce = cardTitleEdit.nonce"), "App 未把 F2 标记透传给对应卡片");
+
+      const t04HeadRule60 = (cssSrc60.match(/\.card-head\s*\{[^}]*\}/) || [""])[0];
+      const t04TitleRule60 = (cssSrc60.match(/\n\.card-title\s*\{[^}]*\}/) || [""])[0];
+      const t04BodyRule60 = (cssSrc60.match(/\n\.card-body\s*\{[^}]*\}/) || [""])[0];
+      const t04Z60 = (rule, re) => Number((rule.match(re) || [])[1]);
+      assert.ok(t04HeadRule60.includes("position: relative") && t04HeadRule60.includes("pointer-events: auto"), "card-head 缺定位或可点击声明");
+      assert.ok(t04Z60(t04HeadRule60, /z-index:\s*(\d+)/) > 6, "card-head 层级未高于缩放线 z-index 6");
+      assert.ok(t04TitleRule60.includes("position: relative") && t04TitleRule60.includes("pointer-events: auto"), "card-title 缺图层或可点击声明");
+      assert.ok(t04Z60(t04TitleRule60, /z-index:\s*(\d+)/) >= t04Z60(t04HeadRule60, /z-index:\s*(\d+)/), "card-title 层级低于标题区容器");
+      assert.ok(t04BodyRule60.includes("position: relative") && t04Z60(t04BodyRule60, /z-index:\s*(\d+)/) < t04Z60(t04HeadRule60, /z-index:\s*(\d+)/), "card-body 层级未压在标题区之下");
+      const t04SelTitleRule60 = (cssSrc60.match(/\.react-flow__node\.selected \.card-title\s*\{[^}]*\}/) || [""])[0];
+      assert.ok(t04SelTitleRule60.includes("cursor: text"), "选中态标题光标不是 text");
+
+      // 60.3 纯函数实测：连续新建 6 张卡全部落在视口安全区、避开底部 dock、两两 AABB 零重叠
+      assert.ok(layoutSrc60.includes("export function findOpenViewportSlot("), "layout.js 缺 findOpenViewportSlot 导出");
+      assert.equal((layoutSrc60.match(/function rectsOverlap\b/g) || []).length, 1, "layout.js 重复声明了 rectsOverlap");
+      const t04AddStart60 = appSrc60.indexOf("function addCard(");
+      const t04AddEnd60 = appSrc60.indexOf("function addGroup(", t04AddStart60);
+      const t04AddBody60 = appSrc60.slice(t04AddStart60, t04AddEnd60);
+      assert.ok(t04AddBody60.includes("findOpenViewportSlot({") && t04AddBody60.includes("viewport: viewportStateNow()") && t04AddBody60.includes("nodes: nodesRef.current"), "addCard 未接入视口安全区空位查找");
+      assert.ok(t04AddBody60.includes("autoFocus: options.autoFocus || undefined"), "addCard 丢了 autoFocus 透传");
+      assert.equal(t04AddBody60.includes("selectNode("), false, "addCard 不应调用 selectNode 抢视野");
+
+      const t04Viewport60 = { x: 0, y: 0, zoom: 1, w: 1440, h: 900 };
+      const t04Rect60 = viewportWorldRect(t04Viewport60);
+      const t04Placed60 = [];
+      for (let i = 0; i < 6; i += 1) {
+        const slot60 = findOpenViewportSlot({
+          viewport: t04Viewport60,
+          nodes: t04Placed60,
+          preferred: { x: 560, y: 300 },
+          width: 320,
+          height: 180,
+        });
+        assert.equal(slot60.usedViewport, true, `第 ${i + 1} 张新卡未使用当前视口`);
+        assert.equal(slot60.fitSafe, true, `第 ${i + 1} 张新卡溢出了视口安全区`);
+        t04Placed60.push({ id: `t04-card-${i}`, x: slot60.x, y: slot60.y, width: 320, height: 180 });
+      }
+      const t04Safe60 = {
+        left: t04Rect60.left + 16,
+        right: t04Rect60.right - 16,
+        top: t04Rect60.top + 72,
+        bottom: t04Rect60.bottom - 104,
+      };
+      for (const box60 of t04Placed60) {
+        assert.ok(box60.x >= t04Safe60.left && box60.x + box60.width <= t04Safe60.right, `卡片横向越出视口安全区：${JSON.stringify(box60)}`);
+        assert.ok(box60.y >= t04Safe60.top, `卡片压住顶边安全区：${JSON.stringify(box60)}`);
+        assert.ok(box60.y + box60.height <= t04Safe60.bottom, `卡片被底部工具坞挡住：${JSON.stringify(box60)}`);
+        assert.equal(box60.x % 8, 0, "新卡落点未吸附 8px 栅格");
+        assert.equal(box60.y % 8, 0, "新卡落点未吸附 8px 栅格");
+      }
+      for (let i = 0; i < t04Placed60.length; i += 1) {
+        for (let j = i + 1; j < t04Placed60.length; j += 1) {
+          const a60 = t04Placed60[i];
+          const b60 = t04Placed60[j];
+          const overlap60 = a60.x < b60.x + b60.width && b60.x < a60.x + a60.width && a60.y < b60.y + b60.height && b60.y < a60.y + a60.height;
+          assert.equal(overlap60, false, `第 ${i + 1} 张与第 ${j + 1} 张新卡 AABB 重叠`);
+          const gapX60 = Math.max(b60.x - (a60.x + a60.width), a60.x - (b60.x + b60.width));
+          const gapY60 = Math.max(b60.y - (a60.y + a60.height), a60.y - (b60.y + b60.height));
+          assert.ok(Math.max(gapX60, gapY60) >= 16, `第 ${i + 1} 张与第 ${j + 1} 张新卡间距不足 16px`);
+        }
+      }
+      assert.equal(new Set(t04Placed60.map((box60) => `${box60.x},${box60.y}`)).size, 6, "连续新建的 6 张卡落点未分散");
+
+      // 期望落点已有卡片时自动挪到相邻空位，绝不压上去。
+      const t04Bump60 = findOpenViewportSlot({
+        viewport: t04Viewport60,
+        nodes: [{ id: "occupied", x: 560, y: 300, width: 320, height: 180 }],
+        preferred: { x: 560, y: 300 },
+        width: 320,
+        height: 180,
+      });
+      assert.equal(t04Bump60.x === 560 && t04Bump60.y === 300, false, "期望落点被占用时新卡仍压在已有节点上");
+      const t04BumpOverlap60 = t04Bump60.x < 560 + 320 && 560 < t04Bump60.x + 320 && t04Bump60.y < 300 + 180 && 300 < t04Bump60.y + 180;
+      assert.equal(t04BumpOverlap60, false, "挪位后的新卡仍与已有节点重叠");
+
+      // 缩放 + 平移后的视口：屏幕像素安全区要按 zoom 换算成世界坐标，6 张卡仍全部落在安全区且零重叠。
+      const t04ZoomVp60 = { x: 120, y: 80, zoom: 0.8, w: 1280, h: 800 };
+      const t04ZoomRect60 = viewportWorldRect(t04ZoomVp60);
+      const t04ZoomPlaced60 = [];
+      for (let i = 0; i < 6; i += 1) {
+        const slot60 = findOpenViewportSlot({
+          viewport: t04ZoomVp60,
+          nodes: t04ZoomPlaced60,
+          preferred: { x: 100, y: 90 },
+          width: 320,
+          height: 180,
+        });
+        assert.equal(slot60.usedViewport, true, `缩放视口下第 ${i + 1} 张卡未使用视口`);
+        assert.equal(slot60.fitSafe, true, `缩放视口下第 ${i + 1} 张卡溢出了安全区`);
+        t04ZoomPlaced60.push({ id: `t04-zoom-${i}`, x: slot60.x, y: slot60.y, width: 320, height: 180 });
+      }
+      const t04ZoomSafe60 = {
+        left: t04ZoomRect60.left + 16 / 0.8,
+        right: t04ZoomRect60.right - 16 / 0.8,
+        top: t04ZoomRect60.top + 72 / 0.8,
+        bottom: t04ZoomRect60.bottom - 104 / 0.8,
+      };
+      for (const box60 of t04ZoomPlaced60) {
+        assert.ok(box60.x >= t04ZoomSafe60.left - 0.001 && box60.x + box60.width <= t04ZoomSafe60.right + 0.001, `缩放视口下卡片横向越出安全区：${JSON.stringify(box60)}`);
+        assert.ok(box60.y >= t04ZoomSafe60.top - 0.001 && box60.y + box60.height <= t04ZoomSafe60.bottom + 0.001, `缩放视口下卡片越出上下安全区：${JSON.stringify(box60)}`);
+      }
+      for (let i = 0; i < t04ZoomPlaced60.length; i += 1) {
+        for (let j = i + 1; j < t04ZoomPlaced60.length; j += 1) {
+          const a60 = t04ZoomPlaced60[i];
+          const b60 = t04ZoomPlaced60[j];
+          const overlap60 = a60.x < b60.x + b60.width && b60.x < a60.x + a60.width && a60.y < b60.y + b60.height && b60.y < a60.y + a60.height;
+          assert.equal(overlap60, false, `缩放视口下第 ${i + 1} 张与第 ${j + 1} 张新卡重叠`);
+        }
+      }
+      assert.equal(new Set(t04ZoomPlaced60.map((box60) => `${box60.x},${box60.y}`)).size, 6, "缩放视口下连续新建的 6 张卡落点未分散");
+      ok("T04 基础编辑交互回归：selectionKeyCode 显式关闭且 Shift / Control / Meta 均累加多选、多选计数条保持 2 张以上口径；选中态标题区层级高于缩放线与正文覆盖层，单击 / 双击 / F2 直达标题编辑且放行修饰键；findOpenViewportSlot 在视口与缩放视口下连续新建 6 张卡全部落在安全区（避开底部 dock 104px 与顶边 72px）、8px 吸附、两两 AABB 零重叠且间距 >= 16px");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);
