@@ -2,20 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isConflictCopyPath } from "../core/conflict-policy.js";
 import { copyOf } from "./home-copy.js";
 import { demoOverview } from "./home-demo.js";
-import { readProfile, writeProfile } from "./home-profile.js";
-import { XhMark, ChannelRow, DefaultGreetInk } from "./HomeMarks.jsx";
-import { FolderCard, NewTopicSlot, SkillSlab } from "./FolderCards.jsx";
-import { SignatureModal } from "./SignatureModal.jsx";
+import { readProfile } from "./home-profile.js";
+import { FolderCard, NewTopicSlot, AgentGuideCard } from "./FolderCards.jsx";
 import { SailingToc } from "./guide/SailingToc.tsx";
 import { themeToggleLabel } from "./labels.js";
 import { ThemeGlyph } from "./ThemeGlyph.jsx";
 
 /** 每页固定 6 个槽位：3 列 × 2 行，超过就翻页，绝不长纵向滚动条。 */
 const PER_PAGE = 6;
-
-function pad(value) {
-  return String(Math.max(0, Number(value) || 0)).padStart(2, "0");
-}
 
 export function HomePage({
   bridge,
@@ -34,11 +28,8 @@ export function HomePage({
   const [overview, setOverview] = useState(() => demoOverview());
   const [query, setQuery] = useState("");
   const [pageIndex, setPageIndex] = useState(0);
-  const [profile, setProfile] = useState(() => readProfile());
-  const [showSign, setShowSign] = useState(false);
+  const [profile] = useState(() => readProfile());
   const [showGuide, setShowGuide] = useState(false);
-  const [showSkills, setShowSkills] = useState(false);
-  const [openSkill, setOpenSkill] = useState("");
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -82,7 +73,7 @@ export function HomePage({
           .filter((folder) => folder.items.length > 0);
         setOverview({
           folders,
-          skills: Array.isArray(result.skills) ? result.skills : [],
+          skills: [],
           vaultDir: result.vaultDir || "",
         });
       }
@@ -128,21 +119,13 @@ export function HomePage({
     });
   }, [overview.folders, trimmed]);
 
-  const skills = useMemo(() => {
-    const list = Array.isArray(overview.skills) ? overview.skills : [];
-    if (!trimmed) return list;
-    return list.filter((skill) => (
-      String(skill.name || "").toLowerCase().includes(trimmed)
-      || String(skill.summary || "").toLowerCase().includes(trimmed)
-      || String(skill.path || "").toLowerCase().includes(trimmed)
-    ));
-  }, [overview.skills, trimmed]);
-
-  // 槽位顺序：主题匣 → 黑砚台 SKILL 匣 → 新建虚线槽（检索时收起新建槽）。
+  // 槽位顺序：主题匣 → 面向 Agent 的使用指南 → 新建虚线槽（检索时收起指南与新建槽）。
   const slots = useMemo(() => {
     const list = folders.map((folder) => ({ kind: "folder", folder }));
-    list.push({ kind: "skill" });
-    if (!trimmed) list.push({ kind: "new" });
+    if (!trimmed) {
+      list.push({ kind: "agent" });
+      list.push({ kind: "new" });
+    }
     return list;
   }, [folders, trimmed]);
 
@@ -157,15 +140,8 @@ export function HomePage({
 
   const inkPaths = (profile && profile.paths) || [];
   const ownerName = (profile && profile.name) || copy.defaultName;
-
-  function submitProfile(next) {
-    const saved = writeProfile({
-      name: next.skipped ? (profile && profile.name) || copy.defaultName : next.name || (profile && profile.name) || copy.defaultName,
-      paths: next.skipped ? ((profile && profile.paths) || []) : next.paths,
-    });
-    setProfile(saved);
-    setShowSign(false);
-  }
+  // 只有真正盖过章（亲手落款或写过自定义名字）才显示「芯」印；首次启动默认不显示。
+  const stamped = Boolean(profile && (inkPaths.length > 0 || (profile.name && profile.name !== copy.defaultName)));
 
   async function submitNewFolder(raw) {
     const name = String(raw || "").replace(/\s+/g, " ").trim();
@@ -183,10 +159,6 @@ export function HomePage({
     } finally {
       setBusy(false);
     }
-  }
-
-  function openSkillItem(skill) {
-    setOpenSkill((current) => (current === (skill.id || skill.path) ? "" : (skill.id || skill.path)));
   }
 
   /** 顶栏直接开画布：名字当题目，落一张单问题卡画布并直达第 3 页。 */
@@ -218,10 +190,6 @@ export function HomePage({
           <span className="brand-sub">{copy.brandSub}</span>
         </div>
         <div className="home-tools">
-          <span className="home-counts">
-            {pad(folders.length)} {copy.foldersUnit} · {pad(skills.length)} {copy.skillsUnit}
-          </span>
-          <span className="divider" aria-hidden="true" />
           <button
             type="button"
             className="text-btn primary"
@@ -290,55 +258,34 @@ export function HomePage({
       <div className="home-split">
         <section className="home-left">
           <div className="home-left-main">
-            <div className="greet-wrap">
-              <h1 className="greet">
-                {inkPaths.length ? (
-                  <>
-                    <span className="greet-hi">{copy.hi}</span>
-                    <svg
-                      className="greet-ink"
-                      viewBox="0 0 600 200"
-                      preserveAspectRatio="xMinYMid meet"
-                      role="img"
-                      aria-label={ownerName}
-                    >
-                      {inkPaths.map((d, index) => <path key={index} d={d} />)}
-                    </svg>
-                  </>
-                ) : ownerName === "芯火" ? (
-                  <DefaultGreetInk />
-                ) : (
-                  <>
-                    <span className="greet-hi">{copy.hi}</span>
-                    <span className="greet-name">{ownerName}</span>
-                  </>
-                )}
-                <span className="seal" aria-hidden="true">芯</span>
-              </h1>
-              <button
-                type="button"
-                className="resign"
-                title={profile ? copy.resignHint : copy.signPending}
-                onClick={() => setShowSign(true)}
-              >
-                {copy.resign}
-              </button>
-              {profile ? null : <span className="resign-note">{copy.signPending}</span>}
-            </div>
+            <h1 className="greet">
+              {inkPaths.length ? (
+                <>
+                  <span className="greet-hi">{copy.hi}</span>
+                  <svg
+                    className="greet-ink"
+                    viewBox="0 0 600 200"
+                    preserveAspectRatio="xMinYMid meet"
+                    role="img"
+                    aria-label={ownerName}
+                  >
+                    {inkPaths.map((d, index) => <path key={index} d={d} />)}
+                  </svg>
+                </>
+              ) : (
+                <>
+                  <span className="greet-hi">{copy.hi}</span>
+                  <span className="greet-name">{ownerName}</span>
+                </>
+              )}
+              {stamped ? <span className="seal" aria-hidden="true">芯</span> : null}
+            </h1>
 
             <p className="home-sub">{copy.sub1}</p>
             <p className="home-sub is-quiet">{copy.sub2}</p>
             <button type="button" className="guide-link" onClick={() => setShowGuide((open) => !open)}>
               {copy.guide}
             </button>
-          </div>
-
-          <div className="home-left-foot">
-            <div className="home-sign">
-              <span className="sign-dash" aria-hidden="true">——</span>
-              <XhMark size={16} />
-            </div>
-            <ChannelRow />
           </div>
         </section>
 
@@ -370,15 +317,8 @@ export function HomePage({
                   />
                 );
               }
-              if (slot.kind === "skill") {
-                return (
-                  <SkillSlab
-                    key="skill-slab"
-                    copy={copy}
-                    count={skills.length}
-                    onOpen={() => setShowSkills(true)}
-                  />
-                );
+              if (slot.kind === "agent") {
+                return <AgentGuideCard key="agent-guide" copy={copy} />;
               }
               return (
                 <NewTopicSlot
@@ -437,7 +377,7 @@ export function HomePage({
             </div>
           ) : null}
 
-          {trimmed && !folders.length && !skills.length ? (
+          {trimmed && !folders.length ? (
             <p className="home-empty">{copy.libraryEmpty}</p>
           ) : null}
         </section>
@@ -448,60 +388,6 @@ export function HomePage({
           <SailingToc mode="guide" options={{ height: "100%" }} onClose={() => setShowGuide(false)} />
         </div>
       ) : null}
-
-      {showSkills ? (
-        <>
-          <div className="drawer-scrim" onClick={() => setShowSkills(false)} aria-hidden="true" />
-          <aside className="skill-drawer" role="dialog" aria-label={copy.skillDrawerTitle}>
-            <div className="panel-head">
-              <span>{copy.skillDrawerTitle}</span>
-              <button type="button" className="icon-btn" title={copy.skillClose} onClick={() => setShowSkills(false)}>×</button>
-            </div>
-            <p className="drawer-lead">{copy.skillDrawerLead}</p>
-            {skills.length ? (
-              <ul className="skill-list">
-                {skills.map((skill) => {
-                  const key = skill.id || skill.path;
-                  const expanded = openSkill === key;
-                  return (
-                    <li key={key} className="skill-item">
-                      <button type="button" className="skill-row" data-open={expanded ? "true" : "false"} onClick={() => openSkillItem(skill)}>
-                        <span className="skill-kind">{skill.kind === "layout" ? copy.skillKindLayout : copy.skillKindSkill}</span>
-                        <span className="skill-name">{skill.name}</span>
-                        <span className="skill-path">{skill.path}</span>
-                      </button>
-                      {expanded ? (
-                        <div className="skill-body">
-                          <p>{skill.summary}</p>
-                          <div className="skill-acts">
-                            <button
-                              type="button"
-                              className="text-btn"
-                              onClick={() => { setShowSkills(false); submitNewFolder(`${skill.name}`); }}
-                            >
-                              {copy.skillUse}
-                            </button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="empty-note">{copy.skillEmpty}</p>
-            )}
-          </aside>
-        </>
-      ) : null}
-
-      <SignatureModal
-        open={showSign}
-        copy={copy}
-        initialName={(profile && profile.name) || ""}
-        onConfirm={submitProfile}
-        onClose={() => setShowSign(false)}
-      />
 
       {flash ? <div className="home-toast">{flash}</div> : null}
     </div>
