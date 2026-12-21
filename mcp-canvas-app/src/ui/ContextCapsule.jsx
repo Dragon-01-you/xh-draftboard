@@ -1,29 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ColorWheel } from "./ColorWheel.jsx";
-import { ColorDots } from "./CardNode.jsx";
-import { tintKeyOf } from "./canvas-model.js";
 import { useCanvasApi } from "./api.js";
 import { cleanFolderTitle } from "../core/canvas-store.js";
 import {
-  describeFolderColorSelection,
-  readSelectedFolders,
+  describeColorSelection,
+  readSelectedColorables,
 } from "./FolderColorAdapter.js";
 import { prefersReducedMotion } from "./motion.js";
 
 /**
- * T16（#48）唯一选中聚焦操作区：固定在底部 Dock 上方 74px 的 48 ↔ 232px 胶囊。
+ * T18 唯一选中聚焦操作区（沿用 T16 的 48 ↔ 232px 底部胶囊）：
+ * 固定在底部 Dock 上方 74px；只在画布有选中对象时显示，选中后不再另起第二套工具条。
  *
- * - 只在画布有选中对象时显示；选中卡片后不再在卡顶或顶部另起第二套工具条；
  * - 默认 48px 圆点态，选中后以 220ms（--dur-capsule + --ease-viscous）展开成 232px 胶囊，
  *   收起 160ms；展开用 clip-path 揭幕而不是宽过渡，避开 V10 的 left/width 过渡红线；
- * - 单选文件夹：调色（18 色色轮）/ 弹出 / 更多；
- * - 单选普通卡等：改色（6 档纸色）/ 锁定 / 纸面 / 更多；
- * - 多选：收成夹 / 改色 / 更多（对齐与批量删除收进「更多」菜单），全选文件夹时保留 调色 / 弹出；
+ * - T18 统一调色入口：只要选中集合里有普通卡 / 问题卡 / 文件夹（含混合选择），
+ *   就常驻「调色」按钮（带当前色圆点，混色显示多色环），点开同一只底部 ColorWheel；
+ *   低饱和 Flexoki 18 色预设与「恢复预设」护栏都在色轮里，不再另设「改色」纸色条；
+ * - 单选普通卡 / 问题卡：调色 / 锁定 / 纸面 / 更多；
+ * - 单选文件夹：调色 / 弹出 / 锁定 / 更多；
+ * - 多选：调色 / 收成夹 / 更多，含可弹出文件夹时再带「弹出」；
  * - 每屏最多四枚胶囊按钮，语义与顺序稳定；单卡导出入口已移除，导出与备份统一走右上「更多」菜单或 ⌘/Ctrl+E。
  */
 
 const CAPSULE_CLOSE_MS = 160;
 const SHEET_KINDS = new Set(["card", "media", "blueprint"]);
+const MIXED_SWATCH_BG = "conic-gradient(#8E6F61, #A6816F, #7D9276, #6C8294, #8A8196, #A67B7F, #8E6F61)";
 
 export function ContextCapsule({
   selectedNodes = [],
@@ -43,7 +45,6 @@ export function ContextCapsule({
   const [mounted, setMounted] = useState(hasSelection);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
-  const [tintOpen, setTintOpen] = useState(false);
   const reducedRef = useRef(prefersReducedMotion());
   reducedRef.current = prefersReducedMotion();
 
@@ -75,17 +76,8 @@ export function ContextCapsule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasSelection]);
 
-  const selectionKey = useMemo(
-    () => selectedNodes.map((node) => (node && node.id ? node.id : "")).join("\u0001"),
-    [selectedNodes],
-  );
-  // 选中集合一换，纸色色点条立即收起：只服务当前这批对象。
-  useEffect(() => {
-    setTintOpen(false);
-  }, [selectionKey]);
-
-  const info = useMemo(() => describeFolderColorSelection(selectedNodes), [selectedNodes]);
-  const folders = useMemo(() => readSelectedFolders(selectedNodes).folders, [selectedNodes]);
+  const info = useMemo(() => describeColorSelection(selectedNodes), [selectedNodes]);
+  const folders = useMemo(() => readSelectedColorables(selectedNodes).folders, [selectedNodes]);
 
   if (!mounted) return null;
 
@@ -105,7 +97,7 @@ export function ContextCapsule({
   const labelTitle = single
     ? `已选 1 项${singleTitle ? `：${singleTitle}` : ""}`
     : multi
-      ? "按住 Shift 或 Ctrl 点选多张卡，也可以在空白处拉框多选"
+      ? "按住 Shift 或 Ctrl 点选多张卡或文件夹，也可以在空白处拉框多选"
       : labelText;
   const showColor = info.canColor;
   const ejectable = showColor
@@ -115,17 +107,13 @@ export function ContextCapsule({
   const showMore = selectedNodes.length === 1 && Boolean(single) && typeof onMore === "function";
   const showMoreMulti = multi && typeof onMoreMulti === "function";
   const swatchHex = info.mixed ? "" : info.currentHex;
-  const singleCard = Boolean(single && single.type === "card");
+  const swatchEmpty = !swatchHex && !info.mixed;
+  const swatchStyle = swatchHex
+    ? { background: swatchHex }
+    : (info.mixed ? { background: MIXED_SWATCH_BG } : undefined);
   const singleLocked = Boolean(single && single.data?.locked);
   const singleSheet = Boolean(single && SHEET_KINDS.has(single.type));
-  const multiCardIds = multi
-    ? selectedNodes.filter((node) => node && node.type === "card").map((node) => node.id)
-    : [];
-  const showMultiTint = multi && !showColor && multiCardIds.length > 0;
-  const showMultiStack = multi && !showColor && typeof onStackSelected === "function";
-  const showTint = Boolean(singleCard || showMultiTint);
-  const tintCurrent = singleCard ? tintKeyOf(single.data?.color) : "none";
-  const tintVisible = showTint && tintOpen && !colorWheelOpen;
+  const showMultiStack = multi && typeof onStackSelected === "function";
 
   return (
     <div
@@ -133,7 +121,6 @@ export function ContextCapsule({
       data-open={open ? "true" : "false"}
       data-closing={closing ? "true" : "false"}
       data-wheel-open={colorWheelOpen && showColor ? "true" : "false"}
-      data-tint-open={tintVisible ? "true" : "false"}
     >
       {showColor && colorWheelOpen ? (
         <ColorWheel
@@ -146,29 +133,13 @@ export function ContextCapsule({
         />
       ) : null}
 
-      {tintVisible ? (
-        <div className="context-capsule-tint">
-          <ColorDots
-            current={tintCurrent}
-            onPick={(value) => {
-              setTintOpen(false);
-              if (singleCard) {
-                const id = single.id;
-                api.setNodeColor(id, value);
-              } else if (showMultiTint) {
-                api.setColorForIds(multiCardIds, value);
-              }
-            }}
-          />
-        </div>
-      ) : null}
-
       <div className="context-capsule" role="toolbar" aria-label="选中对象聚焦操作区">
         <span className="context-capsule-rest" aria-hidden="true">
           <span
             className="context-capsule-rest-dot"
-            data-empty={!swatchHex ? "true" : undefined}
-            style={swatchHex ? { background: swatchHex } : undefined}
+            data-empty={swatchEmpty ? "true" : undefined}
+            data-mixed={info.mixed ? "true" : undefined}
+            style={swatchStyle}
           />
         </span>
         <div className="context-capsule-body">
@@ -180,9 +151,8 @@ export function ContextCapsule({
               data-action="color"
               aria-haspopup="dialog"
               aria-expanded={colorWheelOpen ? "true" : "false"}
-              title="调色：悬停色点磁吸预览，单击落色；按住拖出原子球，松手在色点上落色，Esc 取消"
+              title={`调色：普通卡 / 问题卡 / 文件夹共用 18 色低饱和 Flexoki 预设与恢复预设；悬停色点磁吸预览，单击落色；按住拖出原子球，松手在色点上落色，Esc 取消${info.mixed ? "（当前为混合色）" : ""}`}
               onClick={() => {
-                setTintOpen(false);
                 if (colorWheelOpen) {
                   if (typeof onCloseColor === "function") onCloseColor();
                 } else if (typeof onOpenColor === "function") {
@@ -192,8 +162,9 @@ export function ContextCapsule({
             >
               <span
                 className="context-capsule-swatch"
-                data-empty={!swatchHex ? "true" : undefined}
-                style={swatchHex ? { background: swatchHex } : undefined}
+                data-empty={swatchEmpty ? "true" : undefined}
+                data-mixed={info.mixed ? "true" : undefined}
+                style={swatchStyle}
                 aria-hidden="true"
               />
               调色
@@ -208,23 +179,6 @@ export function ContextCapsule({
               onClick={() => onEject(ejectable.map((folder) => folder.id))}
             >
               弹出
-            </button>
-          ) : null}
-          {showTint ? (
-            <button
-              type="button"
-              className="context-capsule-btn"
-              data-action="tint"
-              aria-expanded={tintVisible ? "true" : "false"}
-              title={singleCard
-                ? "改色：给卡面换一层极淡的纸色，6 档可选"
-                : "改色：给选中的普通卡统一换一层极淡的纸色（跳过锁卡）"}
-              onClick={() => {
-                if (colorWheelOpen && typeof onCloseColor === "function") onCloseColor();
-                setTintOpen((wasOpen) => !wasOpen);
-              }}
-            >
-              改色
             </button>
           ) : null}
           {single ? (
@@ -266,10 +220,7 @@ export function ContextCapsule({
               className="context-capsule-btn"
               data-action="more"
               title="更多操作（问 AI、拍板 / 否决、确认上游、降权、删卡…）"
-              onClick={() => {
-                setTintOpen(false);
-                onMore(single.id);
-              }}
+              onClick={() => onMore(single.id)}
             >
               更多
             </button>
@@ -280,10 +231,7 @@ export function ContextCapsule({
               className="context-capsule-btn"
               data-action="more-multi"
               title="更多批量操作（左对齐、顶对齐、批量删卡）"
-              onClick={() => {
-                setTintOpen(false);
-                onMoreMulti();
-              }}
+              onClick={() => onMoreMulti()}
             >
               更多
             </button>

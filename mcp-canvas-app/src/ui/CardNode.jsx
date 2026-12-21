@@ -15,6 +15,7 @@ import { MarkdownView } from "./MarkdownView.jsx";
 import { ProposalOverlay } from "./ProposalOverlay.jsx";
 import { HarnessShell } from "./HarnessShell.jsx";
 import { hasUnclarifiedSkip } from "../core/harness-shell.js";
+import { folderInkWashStyle, wheelColorOf } from "../core/color-wheel.js";
 import {
   clampInlineEditorHeight,
   guardInlineEdit,
@@ -310,6 +311,11 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
   const depTitles = Array.isArray(data.dependsOnTitles) ? data.dependsOnTitles : [];
   const depCount = Array.isArray(data.dependsOn) ? data.dependsOn.length : 0;
   const tint = tintKeyOf(data.color);
+  // T18：普通卡 / 问题卡接入同一只 18 色低饱和 Flexoki 色轮——色轮白名单色走与文件夹相同的淡墨洗，
+  // 保证亮暗两套主题下标题墨色对比度 >= 4.5:1；旧 6 档纸色仍按 data-tint 兼容渲染。
+  const wheelEntry = wheelColorOf(data.color);
+  const wheelTheme = data.theme === "dark" ? "dark" : "light";
+  const wheelInkStyle = wheelEntry ? folderInkWashStyle(wheelEntry.hex, wheelTheme) : null;
   const charCount = Array.from(String(data.text || "").replace(/\s+/g, "")).length;
 
   return (
@@ -333,6 +339,8 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
         data-muted={data.muted ? "true" : undefined}
         data-height-locked={data.heightLocked ? "true" : undefined}
         data-tint={tint === "none" ? undefined : tint}
+        data-wheel-color={wheelEntry ? wheelEntry.hex : undefined}
+        style={wheelInkStyle || undefined}
         data-inline-editing={editor === "body" ? "true" : undefined}
         data-inline-long={longForm ? "true" : undefined}
         data-harness={harnessExt ? "true" : undefined}

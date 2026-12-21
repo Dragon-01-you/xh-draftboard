@@ -1,31 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  APPEARANCE_FIELDS,
-  DEFAULT_THEME_CONFIG,
+  APPEARANCE_PRESETS,
+  appearancePresetIdOf,
   applyThemeConfig,
   clearThemeOverrides,
   readThemeOverrides,
   saveThemeOverrides,
-  themeTokensOf,
-  validateThemeOverrideValue,
 } from "./theme-config.js";
-
-function dropKey(map, id) {
-  if (!(id in map)) return map;
-  const next = { ...map };
-  delete next[id];
-  return next;
-}
-
-function withThemePatch(base, themeName, key, value) {
-  const next = { ...(base || {}) };
-  const nested = { ...(next[themeName] && typeof next[themeName] === "object" ? next[themeName] : {}) };
-  if (value === null) delete nested[key];
-  else nested[key] = value;
-  if (Object.keys(nested).length) next[themeName] = nested;
-  else delete next[themeName];
-  return next;
-}
 
 function countOverrides(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return 0;
@@ -41,30 +22,28 @@ function countOverrides(raw) {
 }
 
 /**
- * 外观面板（V07）：只改固定白名单 token，值先过校验再写 localStorage。
- * 复用 theme-config.js 的读写 / 应用 / 清零能力；改动即时预览，Esc 或「完成」关闭。
+ * 外观面板（T18）：不再提供手填十六进制 / CSS 色值的输入框，
+ * 只保留几组预先校验过的低饱和 Flexoki 主题预设，以及「恢复默认 Flexoki」一键清零。
+ * 复用 theme-config.js 的读写 / 应用 / 清零能力；改动即时生效，Esc 或「完成」关闭。
+ * 画布对象（普通卡 / 问题卡 / 文件夹）的颜色入口统一在选中后的底部色轮。
  */
 export function AppearancePanel({ theme, metaOverrides, onOverridesChange, onClose }) {
   const activeTheme = theme === "dark" ? "dark" : "light";
-  const [editTheme, setEditTheme] = useState(activeTheme);
   const [overrides, setOverrides] = useState(() => readThemeOverrides());
-  const [drafts, setDrafts] = useState({});
-  const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState("");
   const rootRef = useRef(null);
-  const firstInputRef = useRef(null);
+  const firstPresetRef = useRef(null);
 
-  const tokens = useMemo(() => themeTokensOf(editTheme, overrides), [editTheme, overrides]);
-  const defaults = DEFAULT_THEME_CONFIG[editTheme] || {};
-  const metaCount = countOverrides(metaOverrides);
-  const overrideCount = countOverrides(overrides);
+  const overrideCount = useMemo(() => countOverrides(overrides), [overrides]);
+  const metaCount = useMemo(() => countOverrides(metaOverrides), [metaOverrides]);
+  const currentPresetId = useMemo(() => appearancePresetIdOf(overrides), [overrides]);
+  const currentPreset = APPEARANCE_PRESETS.find((preset) => preset.id === currentPresetId) || null;
 
   useEffect(() => {
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      // 丢弃未提交的实时预览，回到已保存覆写后再关闭。
       applyThemeConfig(activeTheme, overrides);
       if (typeof onClose === "function") onClose();
     };
@@ -73,76 +52,34 @@ export function AppearancePanel({ theme, metaOverrides, onOverridesChange, onClo
   }, [activeTheme, overrides, onClose]);
 
   useEffect(() => {
-    if (firstInputRef.current && typeof firstInputRef.current.focus === "function") {
-      firstInputRef.current.focus();
+    if (firstPresetRef.current && typeof firstPresetRef.current.focus === "function") {
+      firstPresetRef.current.focus();
     }
   }, []);
 
-  const fieldId = (field) => `${editTheme}:${field.key}`;
-
-  const valueOf = (field) => {
-    const id = fieldId(field);
-    if (id in drafts) return drafts[id];
-    return tokens[field.key] || "";
-  };
-
-  const commitField = (field, rawOverride) => {
-    const id = fieldId(field);
-    const raw = String(rawOverride !== undefined ? rawOverride : valueOf(field)).trim();
-    const def = String(defaults[field.key] || "");
-    let nextOverrides;
-    if (!raw || raw === def) {
-      nextOverrides = saveThemeOverrides({ [field.key]: null, [editTheme]: { [field.key]: null } });
-    } else {
-      const verdict = validateThemeOverrideValue(field.key, raw, field.kind);
-      if (!verdict.ok) {
-        setErrors((prev) => ({ ...prev, [id]: verdict.reason }));
-        applyThemeConfig(activeTheme, overrides);
-        return;
-      }
-      nextOverrides = saveThemeOverrides({ [editTheme]: { [field.key]: verdict.value } });
-    }
-    setOverrides(nextOverrides);
-    setDrafts((prev) => dropKey(prev, id));
-    setErrors((prev) => dropKey(prev, id));
-    applyThemeConfig(activeTheme, nextOverrides);
-    if (typeof onOverridesChange === "function") onOverridesChange(nextOverrides);
-    const saved = themeTokensOf(editTheme, nextOverrides)[field.key];
-    setNotice(!raw || raw === def
-      ? `「${field.label}」已回默认：${def}`
-      : `已应用「${field.label}」：${saved}`);
-  };
-
-  const changeField = (field, raw) => {
-    const id = fieldId(field);
-    setDrafts((prev) => ({ ...prev, [id]: raw }));
-    const def = String(defaults[field.key] || "");
-    const text = raw.trim();
-    if (!text || text === def) {
-      setErrors((prev) => dropKey(prev, id));
-      const preview = withThemePatch(overrides, editTheme, field.key, null);
-      delete preview[field.key];
-      applyThemeConfig(activeTheme, preview);
+  const applyPreset = (preset) => {
+    if (preset.id === "flexoki") {
+      const next = clearThemeOverrides();
+      setOverrides(next);
+      applyThemeConfig(activeTheme, next);
+      if (typeof onOverridesChange === "function") onOverridesChange(next, { reset: true });
+      setNotice("已恢复预设：默认 Flexoki 主题");
       return;
     }
-    const verdict = validateThemeOverrideValue(field.key, text, field.kind);
-    if (!verdict.ok) {
-      setErrors((prev) => ({ ...prev, [id]: verdict.reason }));
-      applyThemeConfig(activeTheme, overrides);
-      return;
-    }
-    setErrors((prev) => dropKey(prev, id));
-    applyThemeConfig(activeTheme, withThemePatch(overrides, editTheme, field.key, verdict.value));
+    clearThemeOverrides();
+    const next = saveThemeOverrides(JSON.parse(JSON.stringify(preset.overrides)));
+    setOverrides(next);
+    applyThemeConfig(activeTheme, next);
+    if (typeof onOverridesChange === "function") onOverridesChange(next);
+    setNotice(`已切换预设：${preset.label}`);
   };
 
   const resetAll = () => {
     const next = clearThemeOverrides();
     setOverrides(next);
-    setDrafts({});
-    setErrors({});
     applyThemeConfig(activeTheme, next);
     if (typeof onOverridesChange === "function") onOverridesChange(next, { reset: true });
-    setNotice("已一键清零：恢复默认 Flexoki 主题");
+    setNotice("已恢复预设：默认 Flexoki 主题");
   };
 
   const closePanel = () => {
@@ -161,7 +98,7 @@ export function AppearancePanel({ theme, metaOverrides, onOverridesChange, onClo
       <header className="appearance-head">
         <div>
           <span className="appearance-kicker">外观</span>
-          <h3 id="appearance-title" className="appearance-title">主题 token 覆写</h3>
+          <h3 id="appearance-title" className="appearance-title">低饱和主题预设</h3>
         </div>
         <button
           type="button"
@@ -174,70 +111,44 @@ export function AppearancePanel({ theme, metaOverrides, onOverridesChange, onClo
         </button>
       </header>
 
-      <div className="appearance-tabs" role="tablist" aria-label="选择要覆写的主题">
-        {["light", "dark"].map((name) => (
-          <button
-            key={name}
-            type="button"
-            role="tab"
-            className="text-btn"
-            aria-selected={editTheme === name}
-            data-on={editTheme === name ? "true" : "false"}
-            onClick={() => setEditTheme(name)}
-          >
-            {name === "light" ? "日间令牌" : "夜间令牌"}
-          </button>
-        ))}
-        <span className="appearance-current">
-          当前生效：{activeTheme === "light" ? "日间" : "夜间"} · 已覆写 {overrideCount} 项
-        </span>
-      </div>
+      <p className="appearance-current">
+        当前生效：{activeTheme === "light" ? "日间" : "夜间"} · {currentPreset ? currentPreset.label : "自定义残留"} · 已覆写 {overrideCount} 项
+      </p>
 
-      <div className="appearance-fields">
-        {APPEARANCE_FIELDS.map((field, index) => {
-          const id = fieldId(field);
-          const inputId = `appearance-${editTheme}-${field.key.replace(/^--/, "")}`;
-          const errorText = errors[id] || "";
-          const overridden = Boolean(overrides[editTheme] && typeof overrides[editTheme][field.key] === "string");
+      <div className="appearance-presets" role="radiogroup" aria-label="低饱和 Flexoki 主题预设">
+        {APPEARANCE_PRESETS.map((preset, index) => {
+          const active = preset.id === currentPresetId;
           return (
-            <div key={id} className="appearance-field" data-error={errorText ? "true" : undefined}>
-              <label className="appearance-field-head" htmlFor={inputId}>
-                <span className="appearance-field-label">
-                  {field.label}
-                  <code className="appearance-token">{field.key}</code>
-                </span>
-                <span className="appearance-field-state" data-on={overridden ? "true" : "false"}>
-                  {overridden ? "已覆写" : "默认"}
-                </span>
-              </label>
-              <input
-                ref={index === 0 ? firstInputRef : undefined}
-                id={inputId}
-                className="appearance-input"
-                type="text"
-                value={valueOf(field)}
-                placeholder={defaults[field.key] || ""}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={errorText ? "true" : "false"}
-                aria-describedby={errorText ? `${inputId}-err` : undefined}
-                title={field.hint}
-                onChange={(event) => changeField(field, event.target.value)}
-                onBlur={() => commitField(field)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-              {errorText ? (
-                <p id={`${inputId}-err`} className="appearance-error" role="alert">{errorText}</p>
-              ) : null}
-            </div>
+            <button
+              key={preset.id}
+              ref={index === 0 ? firstPresetRef : undefined}
+              type="button"
+              role="radio"
+              aria-checked={active ? "true" : "false"}
+              className="appearance-preset"
+              data-on={active ? "true" : "false"}
+              title={preset.note}
+              onClick={() => applyPreset(preset)}
+            >
+              <span className="appearance-preset-swatches" aria-hidden="true">
+                {preset.swatches.map((swatch) => (
+                  <span key={swatch} className="appearance-preset-chip" style={{ background: swatch }} />
+                ))}
+              </span>
+              <span className="appearance-preset-text">
+                <strong>{preset.label}</strong>
+                <small>{preset.note}</small>
+              </span>
+              <span className="appearance-preset-state">{active ? "使用中" : "选用"}</span>
+            </button>
           );
         })}
       </div>
+
+      <p className="appearance-guide" role="note">
+        普通卡、问题卡与文件夹的颜色统一在选中后的底部色轮里调，内置低饱和 Flexoki 预设与「恢复预设」护栏；
+        需要更深层的主题定制可交给 Agent Skill（智能体技能）。
+      </p>
 
       <footer className="appearance-foot">
         <p className="appearance-status" role="status">{notice || `画布侧车留存：${metaCount ? `${metaCount} 项覆写` : "无覆写（默认）"}`}</p>
@@ -256,3 +167,5 @@ export function AppearancePanel({ theme, metaOverrides, onOverridesChange, onClo
     </aside>
   );
 }
+
+export default AppearancePanel;
