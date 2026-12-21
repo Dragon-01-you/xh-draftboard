@@ -149,7 +149,10 @@ export function TopLeft({ canvasName, problemQuestion, saveState, onBack, onOpen
   );
 }
 
-/** 右上角：搜索胶囊 + ⋯ 更多菜单（导出与备份 / 外观 / 权限两档 / 待审 / 键鼠帮助 / 昼夜 / 收口）。 */
+/**
+ * 右上角：搜索胶囊 + ⋯ 更多菜单（导出与备份 / 权限两档 / 非零待审提案 / 昼夜 / 收口）。
+ * T16：外观与键鼠帮助只在左下圆钮保留唯一主入口；待审提案为 0 时不再渲染空壳条目。
+ */
 export function TopRight({
   permissionMode,
   onPermission,
@@ -158,11 +161,9 @@ export function TopRight({
   theme,
   lang,
   onToggleTheme,
-  onOpenAppearance,
   onOpenExport,
   onClose,
   onOpenSearch,
-  onOpenHelp,
   moreOpen = false,
   onToggleMore,
   onCloseMore,
@@ -203,7 +204,7 @@ export function TopRight({
       <button
         type="button"
         className="shell-round"
-        title="更多：导出与备份 / 外观 / 权限 / 待审 / 键鼠帮助 / 昼夜 / 收口"
+        title="更多：导出与备份 / 权限 / 待审 / 昼夜 / 收口"
         aria-label="更多菜单"
         aria-haspopup="menu"
         aria-expanded={moreOpen ? "true" : "false"}
@@ -231,19 +232,6 @@ export function TopRight({
               <span>导出与备份</span>
               <kbd className="shell-kbd">⌘E</kbd>
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="shell-menu-item"
-              title="外观：改背景 / 纸面 / 强调色 / 字体，可一键恢复默认"
-              aria-label="外观面板"
-              onClick={() => {
-                closeMore();
-                if (typeof onOpenAppearance === "function") onOpenAppearance();
-              }}
-            >
-              <span>外观</span>
-            </button>
           </div>
 
           <div className="shell-perm-group" role="group" aria-label="写入权限两档">
@@ -267,36 +255,24 @@ export function TopRight({
             </span>
           </div>
 
-          <div className="shell-menu-row">
-            <button
-              type="button"
-              role="menuitem"
-              className="shell-menu-item"
-              data-on={pendingCount > 0 ? "true" : "false"}
-              title={pendingCount > 0 ? "点一下飞到待审提案卡" : "当前没有待审提案"}
-              aria-label="待审提案"
-              onClick={pendingCount > 0 ? () => {
-                closeMore();
-                if (typeof onLocateProposal === "function") onLocateProposal();
-              } : undefined}
-            >
-              <span>待审提案 {pendingCount}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="shell-menu-item"
-              title="键鼠帮助（?）：鼠标动作与键盘快捷键"
-              aria-label="键鼠帮助"
-              onClick={() => {
-                closeMore();
-                if (typeof onOpenHelp === "function") onOpenHelp();
-              }}
-            >
-              <span>键鼠帮助</span>
-              <kbd className="shell-kbd">?</kbd>
-            </button>
-          </div>
+          {pendingCount > 0 ? (
+            <div className="shell-menu-row">
+              <button
+                type="button"
+                role="menuitem"
+                className="shell-menu-item"
+                data-on="true"
+                title="点一下飞到待审提案卡"
+                aria-label="待审提案"
+                onClick={() => {
+                  closeMore();
+                  if (typeof onLocateProposal === "function") onLocateProposal();
+                }}
+              >
+                <span>待审提案 {pendingCount}</span>
+              </button>
+            </div>
+          ) : null}
 
           <div className="shell-menu-row">
             <button
@@ -366,7 +342,10 @@ export function BottomLeft({ onOpenAppearance, onOpenHelp }) {
   );
 }
 
-/** 右下角：缩放 / 适应全览 / 撤销重做胶囊 + 圆形 + 新建入口。 */
+/**
+ * 右下角：缩放 / 适应全览 / 撤销重做胶囊 + 圆形新建入口。
+ * T16：缩放、全览、撤销重做与四种新建只在这里保留唯一主入口，底部工具坞不再重复摆放。
+ */
 export function BottomRight({
   zoomPct,
   onZoomIn,
@@ -409,16 +388,16 @@ export function BottomRight({
     <div className="shell-corner shell-bottom-right" ref={rootRef}>
       {newMenuOpen ? (
         <div className="shell-new-menu" role="menu" aria-label="新建菜单">
-          <button type="button" role="menuitem" className="shell-menu-item" onClick={() => runCreate(onAddCard)}>
+          <button type="button" role="menuitem" className="shell-menu-item" aria-label="新建卡" onClick={() => runCreate(onAddCard)}>
             <span>新建卡</span>
           </button>
-          <button type="button" role="menuitem" className="shell-menu-item" onClick={() => runCreate(onAddProblem)}>
+          <button type="button" role="menuitem" className="shell-menu-item" aria-label="新建问题卡" onClick={() => runCreate(onAddProblem)}>
             <span>新建问题卡</span>
           </button>
-          <button type="button" role="menuitem" className="shell-menu-item" onClick={() => runCreate(onAddGroup)}>
+          <button type="button" role="menuitem" className="shell-menu-item" aria-label="新建分组" onClick={() => runCreate(onAddGroup)}>
             <span>新建分组</span>
           </button>
-          <button type="button" role="menuitem" className="shell-menu-item" onClick={() => runCreate(onAddFolder)}>
+          <button type="button" role="menuitem" className="shell-menu-item" aria-label="新建文件夹" onClick={() => runCreate(onAddFolder)}>
             <span>新建文件夹</span>
             <kbd className="shell-kbd">⌘D</kbd>
           </button>

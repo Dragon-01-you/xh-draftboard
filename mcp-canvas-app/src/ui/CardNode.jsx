@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Handle, NodeResizer, NodeToolbar, Position } from "@xyflow/react";
+import { Handle, NodeResizer, Position } from "@xyflow/react";
 import {
   CARD_TINTS,
   SIDES,
@@ -43,7 +43,7 @@ function LockIcon({ locked }) {
 
 /**
  * 克制色点小条：无色 + 5 档低饱和纸色，点一下写官方 color 字段。
- * 单卡浮条与多选批量条共用同一条，行为一致。
+ * T16：只由底部唯一聚焦操作区（ContextCapsule）展开，卡顶不再另挂第二套浮条。
  */
 export function ColorDots({ current, onPick }) {
   return (
@@ -75,7 +75,6 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
   const [bodyDraft, setBodyDraft] = useState("");
   // 退出原地编辑后给 Markdown 视图补一段收缩动效（var(--dur-close)），动画结束即摘掉标记。
   const [bodyExited, setBodyExited] = useState(false);
-  const [colorOpen, setColorOpen] = useState(false);
   const composing = useRef(false);
   const autoFocused = useRef(false);
   // 原地编辑会话：用 ref 做同步守卫，失焦与点外面几乎同时到达也只提交一次。
@@ -112,11 +111,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
     if (editor === "body") autoSizeInlineEditor(field);
   }, [editor]);
 
-  // 选中一撤，色点小条跟着收起：浮条只服务当前这张卡。
-  useEffect(() => {
-    if (!selected) setColorOpen(false);
-  }, [selected]);
-
+  
   // 点旁边（画布空白或其他卡）：捕获阶段先收原地编辑并保存，失焦同路只提交一次。
   useEffect(() => {
     if (editor !== "body") return undefined;
@@ -141,7 +136,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
 
   const startBodyEdit = () => {
     if (data.locked) {
-      api.notify("这张卡已锁定：选中后在卡外上方浮条或右键解锁，再改字");
+      api.notify("这张卡已锁定：选中后在底部操作区或右键解锁，再改字");
       return;
     }
     const draft = inlineDraftOf(rawText, Boolean(ownTitle));
@@ -456,9 +451,9 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
           />
         ) : null}
 
-        {/* 卡面只留纯被动状态提示，不放小按钮：确认 / 拍板 / 否决统一走选中后的卡外浮条。 */}
+        {/* 卡面只留纯被动状态提示，不放小按钮：确认 / 拍板 / 否决统一走选中后底部聚焦操作区的「更多」。 */}
         {data.stale ? (
-          <span className="card-stale-note nodrag" title="上游这张卡改过：选中后在卡外浮条点「确认上游」">
+          <span className="card-stale-note nodrag" title="上游这张卡改过：选中后在底部操作区点「更多」→「确认上游」">
             上游有新改动
           </span>
         ) : null}
@@ -469,7 +464,7 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
               <span className="frontier-state">待拍板</span>
               {data.cost ? <span className="frontier-cost">代价：{data.cost}</span> : null}
             </div>
-            <span className="frontier-tip">选中后在卡外浮条拍板 / 否决</span>
+            <span className="frontier-tip">选中后在底部操作区点「更多」拍板 / 否决</span>
           </div>
         ) : null}
 
@@ -477,119 +472,6 @@ export const CardNode = memo(function CardNode({ id, data, selected }) {
       </div>
 
       <ProposalOverlay proposal={data.proposal} text={data.text} />
-
-      <NodeToolbar
-        isVisible={Boolean(selected && !editor && data.singleSelected)}
-        position={Position.Top}
-        offset={12}
-        className="card-toolbar nodrag nopan"
-      >
-        <button
-          type="button"
-          className="tool-btn"
-          title="给卡面换一层极淡的纸色"
-          aria-expanded={colorOpen}
-          onClick={(event) => {
-            event.stopPropagation();
-            setColorOpen((open) => !open);
-          }}
-        >
-          改色
-        </button>
-        <button
-          type="button"
-          className="tool-btn"
-          title={data.locked ? "已锁定：点一下解锁，AI 才可提案改它" : "点一下锁定：AI 物理改不了这张卡"}
-          onClick={(event) => {
-            event.stopPropagation();
-            api.toggleLock(id);
-          }}
-        >
-          {data.locked ? "解锁" : "锁定"}
-        </button>
-        <button
-          type="button"
-          className="tool-btn"
-          title="在右侧滑入读写栏里读与改；Esc 或点合上回到原位，视野一分不动"
-          onClick={(event) => {
-            event.stopPropagation();
-            api.openSheet(id);
-          }}
-        >
-          展开纸面
-        </button>
-        <button
-          type="button"
-          className="tool-btn"
-          title="只把这条卡与它的上游链路带进 AI 上下文"
-          onClick={(event) => {
-            event.stopPropagation();
-            api.startSpotlight(id);
-          }}
-        >
-          上游问 AI
-        </button>
-        {data.stale ? (
-          <button
-            type="button"
-            className="tool-btn"
-            title="上游这张卡改过：看一眼再确认，角标才会消"
-            onClick={(event) => {
-              event.stopPropagation();
-              api.confirmStale(id);
-            }}
-          >
-            确认上游
-          </button>
-        ) : null}
-        {frontier ? (
-          <>
-            <button
-              type="button"
-              className="tool-btn"
-              title="拍板后这张卡加锁，前置已满足的受阻卡自动升为待定"
-              onClick={(event) => {
-                event.stopPropagation();
-                api.decideFrontier(id);
-              }}
-            >
-              拍板
-            </button>
-            <button
-              type="button"
-              className="tool-btn"
-              title="先不按这条走：标为已否决，卡留在原处，id 一个不删"
-              onClick={(event) => {
-                event.stopPropagation();
-                api.rejectBranch(id);
-              }}
-            >
-              否决
-            </button>
-          </>
-        ) : null}
-        <button
-          type="button"
-          className="tool-btn danger"
-          disabled={data.locked}
-          title={data.locked ? "已锁定，先解锁再删" : "删掉这张卡"}
-          onClick={(event) => {
-            event.stopPropagation();
-            api.deleteNode(id);
-          }}
-        >
-          删除
-        </button>
-        {colorOpen ? (
-          <ColorDots
-            current={tint}
-            onPick={(value) => {
-              setColorOpen(false);
-              api.setNodeColor(id, value);
-            }}
-          />
-        ) : null}
-      </NodeToolbar>
     </div>
   );
 });

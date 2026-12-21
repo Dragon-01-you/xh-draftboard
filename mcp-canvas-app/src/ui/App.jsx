@@ -67,7 +67,7 @@ import { applyTheme, nextTheme, readTheme, subscribeTheme } from "./theme.js";
 import { applyThemeConfig, clearThemeOverrides, readThemeOverrides, saveThemeOverrides } from "./theme-config.js";
 import { AppearancePanel } from "./AppearancePanel.jsx";
 import { ExportPanel } from "./ExportPanel.jsx";
-import { CardNode, ColorDots } from "./CardNode.jsx";
+import { CardNode } from "./CardNode.jsx";
 import { MediaNode } from "./MediaNode.jsx";
 import { BlueprintNode } from "./BlueprintNode.jsx";
 import { FrameNode } from "./FrameNode.jsx";
@@ -515,7 +515,6 @@ function Workbench({ bridge, apiRef, mode, setMode, page, theme, lang, onToggleT
   ));
   const [ctxMenu, setCtxMenu] = useState(null);
   const [histTick, setHistTick] = useState(0);
-  const [multiColorOpen, setMultiColorOpen] = useState(false);
   const [edgeEdit, setEdgeEdit] = useState(null);
   const [bgPattern, setBgPattern] = useState(readBgPattern);
   // 缩略导航图：宽屏默认展开，窄栏默认收起成右下角一枚小按钮。
@@ -4442,7 +4441,7 @@ function clearInhale(stackId) {
     openNodeMenuAt(node, event.clientX, event.clientY);
   }
 
-  /** 统一节点右键菜单（画布右键与胶囊「更多」共用同一份结构）。 */
+  /** 统一节点右键菜单（画布右键与底部聚焦胶囊「更多」共用同一份结构）。 */
   function openNodeMenuAt(node, x, y) {
     const picked = nodesRef.current.filter((item) => item.selected && item.type !== "frame");
     const multi = node.selected && picked.length >= 2;
@@ -4455,6 +4454,7 @@ function clearInhale(stackId) {
       nodeId: node.id,
       kind: node.type,
       frontier: node.data && node.data.frontierStatus === "frontier",
+      stale: Boolean(node.data && node.data.stale),
       locked: Boolean((entry && entry.locked === true) || (node.data && node.data.locked)),
       muted: entry.muted === true,
       folded: entry.folded === true,
@@ -4462,6 +4462,11 @@ function clearInhale(stackId) {
       count: picked.length,
       canUnpackGroup: node.type === "stack" && entry.packedFromGroup === true && Boolean(entry.originGroup),
     });
+  }
+
+  /** T16：多选「更多」菜单入口；只收对齐与批量删除，不再重复胶囊上的「收成文件夹 / 改色」。 */
+  function openMultiMenuAt(x, y) {
+    setCtxMenu({ mode: "multi", x, y });
   }
 
   function onEdgeContextMenu(event, edge) {
@@ -5149,6 +5154,7 @@ function clearInhale(stackId) {
     confirmStale,
     startSpotlight,
     setNodeColor,
+    setColorForIds,
     deleteNode,
     toggleEdgeRoute,
     deleteEdge,
@@ -5191,7 +5197,7 @@ function clearInhale(stackId) {
     return computeAncestorSpotlight(spotlightId, nodes, edges, meta);
   }, [spotlightId, nodes, edges, meta]);
 
-  // 多选批量条只管非分组卡：选满 2 张就收起单卡浮条，换成顶部那条。
+  // T16：多选不再另起顶部批量浮条，所有选中动作统一收进底部唯一聚焦操作区（ContextCapsule）。
   const selectedCards = useMemo(
     () => nodes.filter((node) => node.selected && node.type !== "frame"),
     [nodes],
@@ -5738,10 +5744,6 @@ function clearInhale(stackId) {
         theme={theme}
         lang={lang}
         onToggleTheme={onToggleTheme}
-        onOpenAppearance={() => {
-          setMoreMenuOpen(false);
-          setAppearanceOpen(true);
-        }}
         onOpenExport={() => {
           setMoreMenuOpen(false);
           openExportPanel("canvas");
@@ -5754,10 +5756,6 @@ function clearInhale(stackId) {
           setMoreMenuOpen(false);
           setNewMenuOpen(false);
           openSearch();
-        }}
-        onOpenHelp={() => {
-          setMoreMenuOpen(false);
-          setHelpOpen(true);
         }}
         moreOpen={moreMenuOpen}
         onToggleMore={() => {
@@ -5850,23 +5848,6 @@ function clearInhale(stackId) {
         onTool={setTool}
         penColor={penColor}
         onPenColor={setPenColor}
-        onAddCard={() => addCard(projectRef.current
-          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-          : { x: 160, y: 160 }, "claim", { autoFocus: "title" })}
-        onAddProblem={() => addCard(projectRef.current
-          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 190, y: window.innerHeight / 2 - 100 })
-          : { x: 160, y: 160 }, "problem", { autoFocus: "title" })}
-        onAddGroup={() => addGroup(projectRef.current
-          ? projectRef.current.screenToFlowPosition({ x: window.innerWidth / 2 - 260, y: window.innerHeight / 2 - 200 })
-          : { x: 120, y: 120 })}
-        onAddFolder={() => addFolder()}
-        onFit={fitAll}
-        zoomPct={zoomPct}
-        onResetZoom={resetZoom}
-        canUndo={undoRef.current.length > 0}
-        canRedo={redoRef.current.length > 0}
-        onUndo={undo}
-        onRedo={redo}
         detectiveOpen={showDetective}
         onToggleDetective={() => setShowDetective((open) => !open)}
         onAskAi={() => openAskAi()}
@@ -5895,7 +5876,14 @@ function clearInhale(stackId) {
           if (!node) return;
           openNodeMenuAt(node, Math.max(12, Math.round(window.innerWidth / 2 - 96)), Math.max(12, Math.round(window.innerHeight - 360)));
         }}
-        onExport={() => openExportPanel("selection")}
+        onMoreMulti={() => openMultiMenuAt(
+          Math.max(12, Math.round(window.innerWidth / 2 - 96)),
+          Math.max(12, Math.round(window.innerHeight - 300)),
+        )}
+        onStackSelected={(ids) => {
+          const out = stackSelection(ids);
+          if (out && out.ok) setExpandedStackId("");
+        }}
       />
 
       <ShortcutHelp
@@ -5955,70 +5943,7 @@ function clearInhale(stackId) {
         </div>
       ) : null}
 
-      {selectedCards.length >= 2 ? (
-        <div
-          className="panel multi-toolbar nodrag nopan"
-          role="toolbar"
-          aria-label="多选批量动作"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <span className="multi-count">已选 {selectedCards.length} 张</span>
-          <span className="multi-hint" title="按住 Shift 或 Ctrl 点选多张卡，也可以在空白处拉框多选">Shift / Ctrl + 点选 · 或拉框多选</span>
-          <button
-            type="button"
-            className="tool-btn"
-            title="把这批卡收成文件夹：只记元数据，原坐标与连线一条不动"
-            onClick={() => {
-              const out = stackSelection(selectedCards.map((node) => node.id));
-              if (out.ok) setExpandedStackId("");
-            }}
-          >
-            收成文件夹
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            aria-expanded={multiColorOpen}
-            title="给选中的卡统一换一层极淡的纸色（跳过锁卡）"
-            onClick={() => setMultiColorOpen((open) => !open)}
-          >
-            批量改色
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            title="按最左那张的 x 对齐（跳过锁卡）"
-            onClick={() => alignSelected("left")}
-          >
-            左对齐
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            title="按最上面那张的 y 对齐（跳过锁卡）"
-            onClick={() => alignSelected("top")}
-          >
-            顶对齐
-          </button>
-          <button
-            type="button"
-            className="tool-btn danger"
-            title="删掉选中的卡（跳过锁卡）"
-            onClick={() => deleteNodes(selectedCards.map((node) => node.id))}
-          >
-            批量删卡
-          </button>
-          {multiColorOpen ? (
-            <ColorDots
-              current="none"
-              onPick={(value) => {
-                setMultiColorOpen(false);
-                setColorForIds(selectedCards.map((node) => node.id), value);
-              }}
-            />
-          ) : null}
-        </div>
-      ) : null}
+      {/* T16：多选不再另起顶部批量条，动作全部收进底部 ContextCapsule + 它的「更多」菜单。 */}
 
       {ctxMenu ? (
         <div
@@ -6029,14 +5954,6 @@ function clearInhale(stackId) {
         >
           {ctxMenu.mode === "multi" ? (
             <>
-              <button
-                type="button"
-                className="ctx-item"
-                onClick={() => { setCtxMenu(null); stackSelection(selectedCards.map((node) => node.id)); }}
-              >
-                收成文件夹
-                <small>只记元数据：成员原坐标、宽高与连线一条不动</small>
-              </button>
               <button
                 type="button"
                 className="ctx-item"
@@ -6213,6 +6130,26 @@ function clearInhale(stackId) {
                 >
                   拍板这条
                   <small>拍板后加锁，前置已满足的下游自动升为待定</small>
+                </button>
+              ) : null}
+              {ctxMenu.frontier ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); rejectBranch(id); }}
+                >
+                  否决这条
+                  <small>先不按这条走：标为已否决，卡留在原处，id 一个不删</small>
+                </button>
+              ) : null}
+              {ctxMenu.stale ? (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => { const id = ctxMenu.nodeId; setCtxMenu(null); confirmStale(id); }}
+                >
+                  确认上游
+                  <small>上游这张卡改过：看一眼再确认，角标才会消</small>
                 </button>
               ) : null}
               <button
