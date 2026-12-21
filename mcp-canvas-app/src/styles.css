@@ -4871,6 +4871,8 @@ html[data-theme="dark"] {
   .stc-icon-btn:hover { color: var(--ink); border-color: var(--ink-3); }
 }
 .stc-close-btn { color: var(--ink); border-color: var(--rule); }
+.stc-theme-opt { color: var(--ink-3); }
+.stc-theme-opt[data-on="true"] { color: var(--ink); font-weight: 700; }
 
 .stc-mode-btn:focus-visible,
 .stc-icon-btn:focus-visible,

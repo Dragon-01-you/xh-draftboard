@@ -60,7 +60,7 @@ import { classifyFolderDropError } from "../core/folder-spatial.js";
 import { INLINE_EMPTY_NOTICE } from "../core/inline-note.js";
 import { resolveEscLayer } from "../core/interaction-grammar.js";
 import { CanvasCtx } from "./api.js";
-import { applyTheme, readTheme } from "./theme.js";
+import { applyTheme, nextTheme, readTheme, subscribeTheme } from "./theme.js";
 import { applyThemeConfig, clearThemeOverrides, readThemeOverrides, saveThemeOverrides } from "./theme-config.js";
 import { AppearancePanel } from "./AppearancePanel.jsx";
 import { ExportPanel } from "./ExportPanel.jsx";
@@ -294,9 +294,11 @@ function Shell({ bridge }) {
 
   const copy = copyOf(lang);
 
+  // 昼夜主题唯一状态源在 theme.js：挂载时同步持久化值，之后任何入口（含导览与跨标签页）变更都经订阅回流。
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    applyTheme(readTheme(), { source: "boot" });
+    return subscribeTheme((next) => setTheme(next));
+  }, []);
 
   useEffect(() => {
     try {
@@ -307,12 +309,13 @@ function Shell({ bridge }) {
   }, [lang]);
 
   const toggleTheme = useCallback((event) => {
-    const next = theme === "dark" ? "light" : "dark";
+    // 始终从全局状态源取“下一档”，不读可能过期的局部 theme，避免导览切换后外部首击落空。
+    const next = nextTheme();
     const reduced = typeof window !== "undefined"
       && typeof window.matchMedia === "function"
       && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced || typeof document === "undefined" || typeof document.startViewTransition !== "function") {
-      applyTheme(next);
+      applyTheme(next, { source: "entry" });
       setTheme(next);
       return;
     }
@@ -332,8 +335,8 @@ function Shell({ bridge }) {
     root.style.setProperty("--vt-y", `${y}px`);
     root.style.setProperty("--vt-r", `${Math.ceil(maxR)}px`);
     const vt = document.startViewTransition(() => {
-      applyTheme(next);
       flushSync(() => {
+        applyTheme(next, { source: "entry" });
         setTheme(next);
       });
     });
@@ -344,7 +347,7 @@ function Shell({ bridge }) {
         root.style.removeProperty("--vt-r");
       });
     }
-  }, [theme]);
+  }, []);
 
   const notify = useCallback((message) => {
     if (wbRef.current && typeof wbRef.current.notify === "function") wbRef.current.notify(message);

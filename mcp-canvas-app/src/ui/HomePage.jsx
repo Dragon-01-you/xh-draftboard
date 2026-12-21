@@ -239,7 +239,7 @@ export function HomePage({
           >
             {copy.lang}
           </button>
-          <button type="button" className="text-btn" title="切换昼夜" aria-label="切换昼夜" onClick={onToggleTheme}>
+          <button type="button" className="text-btn" data-theme={theme} title="切换昼夜" aria-label="切换昼夜" onClick={onToggleTheme}>
             <span style={{ color: theme === "light" ? "var(--ink)" : "var(--ink-3)" }}>{copy.day}</span>
             {" / "}
             <span style={{ color: theme === "dark" ? "var(--ink)" : "var(--ink-3)" }}>{copy.night}</span>
