@@ -14,9 +14,9 @@ export const FrameNode = memo(function FrameNode({ id, data }) {
     if (typeof api.packGroupToFolder === "function") api.packGroupToFolder(id);
   };
   return (
-    <div className="frame-node" title="拖动空心处：框内卡片整组一起走">
+    <div className="frame-node" data-mat="paper" title="拖动空心处：框内卡片整组一起走">
       <div className="frame-label" title={data.label}>
-        {data.label}
+        <span className="frame-label-text">{data.label}</span>
       </div>
       <button
         type="button"

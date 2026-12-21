@@ -19,6 +19,7 @@ import {
   computeAncestorSpotlight,
   detectFileStacks,
   displayOf,
+  edgeTierOf,
   estimateHeight,
   firstSummaryLineOf,
   isBlueprint,
@@ -26,6 +27,7 @@ import {
   roleOf,
   titleOf,
   toCanvas,
+  toFlowEdges,
   toFlowNodes,
   zoomTierOf,
 } from "../src/ui/canvas-model.js";
@@ -76,6 +78,7 @@ import {
   ROLES,
   buildKnowledgeCardMarkdown,
   cardTitleOf,
+  cleanStandardCanvas,
   createEmptyMeta,
   findPlaceholderHit,
   isStackEntry,
@@ -2632,6 +2635,15 @@ async function main() {
         boundary: "只在已亲手跑通真实结果后使用；回退只新增版本，不覆盖历史。",
         tags: ["重做", "收口"],
       },
+      {
+        file: "05-双轴视觉排布.card.md",
+        title: "05-双轴视觉排布",
+        trigger: "要把一页想法摊成可读画布、或画面同权重卡片挤成矩形墙时触发",
+        solved: "卡片挤成同尺寸同音量矩形墙时，用横轴主线推进加纵轴溯源、推演的十字骨架重排。",
+        how: "横轴主线推进用 2.5px 深墨实线带箭头；向上溯源闸门；向下推演餐垫；删图测试、暖橙面积 5%–10%、单卡字数上限与诚实占位。",
+        boundary: "只有两三张卡时不强套十字骨架；暖橙焦点同屏只留一处。",
+        tags: ["排布", "视觉", "主线"],
+      },
     ];
     for (const spec of methodSpecs) {
       await fs.writeFile(path.join(skillsAbs, spec.file), methodCardMd(spec), "utf8");
@@ -2640,13 +2652,26 @@ async function main() {
     const methodListRes = await client.callTool({ name: "list_method_cards", arguments: {} });
     assert.equal(methodListRes.isError, undefined, `方法卡清单失败：${JSON.stringify(methodListRes)}`);
     const methodList = methodListRes.structuredContent;
-    assert.equal(methodList.count, 4, "默认清单没列全 4 张 .card.md");
+    assert.equal(methodList.count, 5, "默认清单没列全 5 张 .card.md");
     assert.deepEqual(
       methodList.cards.map((item) => item.path).sort(),
       methodSpecs.map((spec) => `skills/${spec.file}`).sort(),
       "清单路径不对",
     );
     assert.ok(methodList.cards.every((item) => item.kind === "method"), "默认清单混进了别的文件类型");
+    const fifthMethod = methodList.cards.find((item) => item.path === "skills/05-双轴视觉排布.card.md");
+    assert.ok(fifthMethod, "清单里没有第五张方法卡 05-双轴视觉排布");
+    assert.equal(fifthMethod.title, "05-双轴视觉排布", "第五张方法卡标题不对");
+    assert.ok(String(fifthMethod.trigger).includes("矩形墙"), "第五张方法卡 trigger 没解析出来");
+    assert.deepEqual(fifthMethod.tags, ["排布", "视觉", "主线"], "第五张方法卡 tags 没解析成数组");
+    const readFifth = await client.callTool({
+      name: "read_method_card",
+      arguments: { path: "05-双轴视觉排布.card.md" },
+    });
+    assert.equal(readFifth.isError, undefined, `读第五张方法卡失败：${JSON.stringify(readFifth)}`);
+    assert.equal(readFifth.structuredContent.path, "skills/05-双轴视觉排布.card.md", "第五张方法卡读回路径不对");
+    assert.ok(String(readFifth.structuredContent.howTo).includes("2.5px"), "第五张方法卡「怎么做」没回读到主干线宽");
+    assert.ok(String(readFifth.structuredContent.content).includes("# 05-双轴视觉排布"), "第五张方法卡完整原文没回传");
     const secondMethod = methodList.cards.find((item) => item.path === "skills/02-双向钢人论证.card.md");
     assert.ok(secondMethod, "清单里没有第二张方法卡");
     assert.equal(secondMethod.id, "skills/02-双向钢人论证.card.md", "id 没回传");
@@ -2658,7 +2683,7 @@ async function main() {
     assert.ok(String(secondMethod.summary).includes("两条路"), "summary 没取到「解决什么」");
     assert.equal(typeof secondMethod.mtimeMs, "number", "清单没带 mtimeMs");
     const methodListAll = await client.callTool({ name: "list_method_cards", arguments: { includeAll: true } });
-    assert.equal(methodListAll.structuredContent.count, 5, "includeAll 没把既有 .skill.md 一起列出");
+    assert.equal(methodListAll.structuredContent.count, 6, "includeAll 没把五张方法卡与既有 .skill.md 一起列出");
     assert.ok(
       methodListAll.structuredContent.cards.some((item) => item.path === "skills/提问先行.skill.md" && item.kind === "skill"),
       "includeAll 没带上既有技能卡",
@@ -2669,7 +2694,7 @@ async function main() {
       assert.ok(exposed, `工具清单缺少 ${toolName}`);
       assert.equal(exposed.annotations && exposed.annotations.readOnlyHint, true, `${toolName} 没标只读`);
     }
-    ok("list_method_cards 默认只列 4 张 .card.md，id / name / title / trigger / version / summary / path 齐全；includeAll 才带出 .skill.md；两工具均标只读");
+    ok("list_method_cards 默认列 5 张 .card.md（含 05-双轴视觉排布可检索可读取），id / name / title / trigger / version / summary / path 齐全；includeAll 才带出 .skill.md；两工具均标只读");
 
     const methodOverview = (await client.callTool({ name: "app_list_workspace_overview", arguments: {} })).structuredContent;
     const overviewMethod = methodOverview.skills.find((item) => item.path === "skills/01-模糊需求澄清.card.md");
@@ -2733,7 +2758,7 @@ async function main() {
       }
       assert.equal(bannedWords.filter((word) => raw.includes(word)).length, 0, `真实方法卡 ${spec.file} 命中禁用词`);
     }
-    ok("总控手册 4 节齐全、篇幅在 70–110 行；4 张真实方法卡前置字段与三章节完整；6 个禁用词 0 命中");
+    ok("总控手册 4 节齐全、篇幅在 70–110 行；5 张真实方法卡前置字段与三章节完整；6 个禁用词 0 命中");
 
     console.log("33) 三档语义缩放、标题兜底与纯净卡壳静态核验");
     assert.equal(zoomTierOf(0.95), "near", "0.95 应归近景");
@@ -13633,6 +13658,285 @@ async function main() {
       assert.equal(pureWhiteHex63.test(self63), false, "smoke.test.mjs 第 63 节出现纯白字面量");
 
       ok("T05 提案撤销与视频占位文案：resolveProposal 落盘分支在 applyLayoutOps 前 pushHistory() 且重载保留撤销栈，应用前快照覆盖 nodes / edges / meta，真实提案印入 → 撤销恢复原卡正文与未批准提案 → 重做再次印入往返一致；图片占位「图片暂时无法显示」、视频占位「视频暂时无法显示」按类型分流且假 .mp4 不再出现「图片」；中英文 README 已写明刷新页面会清空当前会话的内存撤销栈");
+    }
+
+    console.log("64) T10-1 十字双轴真实排布（Issue #54）：外置编排卡、分组餐垫降噪、连线三级与示范画布");
+    {
+      const repoRoot64 = path.join(HERE, "..", "..");
+      const srcDir64 = path.join(HERE, "..", "src");
+      const css64 = await fs.readFile(path.join(srcDir64, "styles.css"), "utf8");
+      const model64 = await fs.readFile(path.join(srcDir64, "ui", "canvas-model.js"), "utf8");
+      const frame64 = await fs.readFile(path.join(srcDir64, "ui", "FrameNode.jsx"), "utf8");
+      const pill64 = await fs.readFile(path.join(srcDir64, "ui", "PillEdge.jsx"), "utf8");
+      const app64 = await fs.readFile(path.join(srcDir64, "ui", "App.jsx"), "utf8");
+      const dist64 = await fs.readFile(path.join(HERE, "..", "dist", "app.html"), "utf8");
+
+      // 64.1 外置双轴编排卡：可替换、不写死教法，默认清单 4 → 5
+      const card64 = await fs.readFile(
+        path.join(repoRoot64, "test-vault", "skills", "05-双轴视觉排布.card.md"),
+        "utf8",
+      );
+      for (const key64 of ['title: "05-双轴视觉排布"', "trigger:", 'version: "v1.0"', "tags:", 'author: "human"']) {
+        assert.ok(card64.includes(key64), `05 方法卡缺字段 ${key64}`);
+      }
+      for (const heading64 of ["## 解决什么", "## 怎么做", "## 适用边界"]) {
+        assert.ok(card64.includes(heading64), `05 方法卡缺章节 ${heading64}`);
+      }
+      for (const needle64 of ["2.5px", "深墨", "向上溯源", "向下推演", "删图测试", "5%–10%", "单卡字数上限", "诚实占位", "<svg>"]) {
+        assert.ok(card64.includes(needle64), `05 方法卡缺少要点 ${needle64}`);
+      }
+      const playbook64 = await fs.readFile(path.join(repoRoot64, "DEFAULT-AGENT-PLAYBOOK.md"), "utf8");
+      assert.ok(playbook64.includes("05-双轴视觉排布"), "总控手册未登记 05 触发入口");
+      assert.ok(playbook64.includes("五张默认卡"), "总控手册默认卡分工未同步为五张");
+      const list64 = await client.callTool({ name: "list_method_cards", arguments: {} });
+      assert.equal(list64.isError, undefined, "方法卡清单调用失败");
+      assert.equal(list64.structuredContent.count, 5, "默认方法卡数量不是 5");
+      const entry64 = list64.structuredContent.cards.find((item) => item.path === "skills/05-双轴视觉排布.card.md");
+      assert.ok(entry64 && entry64.title === "05-双轴视觉排布", "清单没检索到 05-双轴视觉排布");
+      assert.ok(String(entry64.trigger).includes("矩形墙"), "05 触发场景没解析出来");
+      const read64 = await client.callTool({ name: "read_method_card", arguments: { path: "05-双轴视觉排布.card.md" } });
+      assert.equal(read64.isError, undefined, "05-双轴视觉排布读取失败");
+      assert.ok(String(read64.structuredContent.howTo).includes("2.5px"), "05 方法卡怎么做未回读");
+      ok("05-双轴视觉排布外置编排卡入库：字段与三章节齐全，九项要点（2.5px 主线、溯源闸门、推演餐垫、删图测试、暖橙 5%–10%、单卡上限、诚实占位）可读，list_method_cards 默认 5 张可检索，总控手册登记触发入口");
+
+      // 64.2 分组餐垫降噪：低对比暖灰纸底（昼夜双模）、极淡边框、左上清晰标题
+      const lightStart64 = css64.indexOf(':root[data-theme="light"]');
+      const darkStart64 = css64.indexOf(':root[data-theme="dark"]');
+      const light64 = css64.slice(lightStart64, darkStart64);
+      const dark64 = css64.slice(darkStart64, css64.indexOf("* { box-sizing", darkStart64));
+      for (const name64 of ["--mat-bg:", "--mat-border:", "--mat-title:"]) {
+        assert.ok(light64.includes(name64), `昼间餐垫缺变量 ${name64}`);
+        assert.ok(dark64.includes(name64), `夜间餐垫缺变量 ${name64}`);
+      }
+      assert.ok(/\.frame-node\s*\{[^}]*background:\s*var\(--mat-bg\)/.test(css64), "分组餐垫没用低对比暖灰纸底");
+      assert.ok(/\.frame-node\s*\{[^}]*border:\s*1px solid var\(--mat-border\)/.test(css64), "分组餐垫没用极淡实线边框");
+      assert.equal(/\.frame-node\s*\{[^}]*border:\s*1px dashed var\(--rule\)/.test(css64), false, "分组仍在用旧粗黑虚线框");
+      assert.equal(css64.includes("border-width: clamp(1px, calc(1px / var(--scale, 1)), 2.4px)"), false, "远景粗黑分组框没降噪");
+      assert.ok(/\.frame-label\s*\{[^}]*top:\s*14px/.test(css64), "分组标题不在左上角顶部");
+      assert.ok(/\.frame-label\s*\{[^}]*left:\s*16px/.test(css64), "分组标题不在左上角起始位");
+      assert.ok(/\.frame-label\s*\{[^}]*color:\s*var\(--mat-title\)/.test(css64), "分组标题色没走低对比餐垫变量");
+      assert.equal(/\.frame-label\s*\{[^}]*background:\s*var\(--stage\)/.test(css64), false, "分组标题还盖着旧实底贴片");
+      assert.ok(frame64.includes("frame-label-text") && frame64.includes("frame-node"), "FrameNode 没有输出餐垫标题结构");
+      ok("分组餐垫降噪：昼夜双模暖灰纸底 + 极淡实线边框 + 左上低对比标题，旧粗黑虚线框、实底标题贴片与远景 2.4px 加粗全部移除");
+
+      // 64.3 连线三级渲染：主干 / 轻弧 / 旁注，只读 edgesMeta
+      assert.equal(edgeTierOf({ route: "ortho", semantic: "spine", strength: "solid" }), "spine", "spine 没归主干");
+      assert.equal(edgeTierOf({}), "spine", "默认强调没归主干");
+      assert.equal(edgeTierOf({ route: "curve" }), "trace", "curve 路由没归轻弧");
+      assert.equal(edgeTierOf({ semantic: "trace" }), "trace", "trace 语义没归轻弧");
+      assert.equal(edgeTierOf({ semantic: "drill" }), "trace", "drill 语义没归轻弧");
+      assert.equal(edgeTierOf({ semantic: "note", strength: "dashed" }), "note", "note 没归旁注");
+      assert.equal(edgeTierOf({ semantic: "ref" }), "note", "ref 没归旁注");
+      assert.equal(edgeTierOf({ strength: "dashed" }), "note", "dashed 没归旁注");
+
+      const tierNodes64 = [
+        { id: "a64", type: "text", x: 0, y: 0, width: 200, height: 100, text: "甲" },
+        { id: "b64", type: "text", x: 300, y: 0, width: 200, height: 100, text: "乙" },
+      ];
+      const tierCanvas64 = {
+        nodes: tierNodes64,
+        edges: [
+          { id: "e-spine64", fromNode: "a64", toNode: "b64", fromSide: "right", toSide: "left", toEnd: "arrow", label: "主干" },
+          { id: "e-trace64", fromNode: "a64", toNode: "b64", fromSide: "bottom", toSide: "top", toEnd: "arrow", label: "溯源" },
+          { id: "e-note64", fromNode: "a64", toNode: "b64", fromSide: "top", toSide: "bottom", toEnd: "none", label: "旁注" },
+        ],
+      };
+      const tierMeta64 = {
+        ...createEmptyMeta(),
+        edgesMeta: {
+          "e-spine64": { route: "ortho", semantic: "spine", strength: "solid" },
+          "e-trace64": { route: "curve", semantic: "trace", strength: "solid" },
+          "e-note64": { route: "ortho", semantic: "note", strength: "dashed" },
+        },
+      };
+      const flow64 = toFlowEdges(tierCanvas64, tierMeta64);
+      const [feSpine64, feTrace64, feNote64] = flow64;
+      assert.equal(feSpine64.data.tier, "spine", "主干连线数据缺 tier");
+      assert.equal(feSpine64.data.route, "ortho", "主干连线路由不对");
+      assert.equal(feSpine64.markerEnd, "url(#cmv-arrow-spine)", "主干连线没带深墨箭头");
+      assert.equal(feTrace64.data.tier, "trace", "溯源连线数据缺 tier");
+      assert.equal(feTrace64.data.route, "curve", "溯源连线没走贝塞尔轻弧");
+      assert.equal(feTrace64.markerEnd, "url(#cmv-arrow-trace)", "轻弧箭头没分档");
+      assert.equal(feNote64.data.tier, "note", "旁注连线数据缺 tier");
+      assert.equal(feNote64.markerEnd, undefined, "旁注细虚线不该带箭头");
+      const defaultFlow64 = toFlowEdges(
+        { nodes: tierNodes64, edges: [{ id: "e-default64", fromNode: "a64", toNode: "b64" }] },
+        createEmptyMeta(),
+      );
+      assert.equal(defaultFlow64[0].data.tier, "spine", "默认强调连线没归主干");
+      assert.equal(defaultFlow64[0].markerEnd, "url(#cmv-arrow-spine)", "默认强调主干没自动带箭头");
+      const cleanedCanvas64 = cleanStandardCanvas(tierCanvas64);
+      for (const edge64 of cleanedCanvas64.edges) {
+        assert.ok(Object.keys(edge64).every((key64) => EDGE_KEYS.includes(key64)), "连线清洗后混入非官方键");
+      }
+      const recMeta64 = reconcileMeta(tierCanvas64, tierMeta64);
+      for (const [id64, sem64] of [["e-spine64", "spine"], ["e-trace64", "trace"], ["e-note64", "note"]]) {
+        assert.equal(recMeta64.edgesMeta[id64] && recMeta64.edgesMeta[id64].semantic, sem64, `reconcileMeta 丢了 ${sem64} 语义`);
+      }
+      assert.ok(pill64.includes("data-tier={tier}") && pill64.includes('tier === "trace" ? "curve"'), "PillEdge 没接三级线型");
+      assert.ok(pill64.includes('curvature: tier === "trace" ? 0.24 : 0.32'), "PillEdge 轻弧曲率没分档");
+      for (const [sel64, width64] of [['[data-tier="spine"]', "2.5px"], ['[data-tier="trace"]', "1.5px"], ['[data-tier="note"]', "1px"]]) {
+        const idx64 = css64.indexOf(`.edge-line${sel64}`);
+        assert.ok(idx64 >= 0, `styles.css 缺 ${sel64} 样式`);
+        assert.ok(css64.slice(idx64, idx64 + 220).includes(width64), `${sel64} 线宽不是 ${width64}`);
+      }
+      const noteIdx64 = css64.indexOf('.edge-line[data-tier="note"]');
+      assert.ok(css64.slice(noteIdx64, noteIdx64 + 240).includes("stroke-dasharray"), "旁注细线没走虚线");
+      for (const marker64 of ["cmv-arrow-spine", "cmv-arrow-trace", "cmv-arrow-note"]) {
+        assert.ok(app64.includes(marker64) && dist64.includes(marker64), `箭头标记 ${marker64} 未在源码或构建产物中就绪`);
+      }
+      assert.ok(model64.includes("export const EDGE_TIERS") && model64.includes("export function edgeTierOf"), "canvas-model 没导出三级分级函数");
+      ok("连线三级渲染：主干 2.5px 深墨实线带箭头、溯源/拆解 1.5px 贝塞尔轻弧、旁注 1px 细虚线；tier 只读 edgesMeta，官方键与元数据校对无损，构建产物已带上分档箭头");
+
+      // 64.4 十字双轴示范画布：JSON Canvas 1.0 合法、无框主标题、上下餐垫、唯一暖橙焦点、三档连线
+      const demoAbs64 = path.join(repoRoot64, "test-vault", "07-十字双轴示范.canvas");
+      const demoRaw64 = await fs.readFile(demoAbs64, "utf8");
+      const demoMetaRaw64 = await fs.readFile(`${demoAbs64}.meta.json`, "utf8");
+      const demo64 = JSON.parse(demoRaw64);
+      const demoMeta64 = JSON.parse(demoMetaRaw64);
+      assert.deepEqual(Object.keys(demo64).sort(), ["edges", "nodes"], "示范画布顶层混入非 JSON Canvas 键");
+      const nodeIds64 = new Set();
+      for (const node64 of demo64.nodes) {
+        for (const key64 of Object.keys(node64)) {
+          assert.ok(NODE_KEYS.includes(key64), `示范画布节点混入非官方键：${key64}`);
+        }
+        assert.ok(["text", "file", "link", "group"].includes(node64.type), `示范画布节点类型非法：${node64.type}`);
+        assert.equal(typeof node64.id, "string", "示范画布节点缺 id");
+        assert.equal(nodeIds64.has(node64.id), false, `示范画布节点 id 重复：${node64.id}`);
+        nodeIds64.add(node64.id);
+        for (const numKey64 of ["x", "y", "width", "height"]) {
+          assert.equal(Number.isFinite(node64[numKey64]), true, `${node64.id} 的 ${numKey64} 不是数字`);
+        }
+        assert.ok(node64.width > 0 && node64.height > 0, `${node64.id} 宽高非正数`);
+        if (node64.type === "text") assert.equal(typeof node64.text, "string", `${node64.id} 文本节点缺 text`);
+        if (node64.type === "group") assert.equal(typeof node64.label, "string", `${node64.id} 分组节点缺 label`);
+      }
+      const edgeIds64 = new Set();
+      for (const edge64 of demo64.edges) {
+        for (const key64 of Object.keys(edge64)) {
+          assert.ok(EDGE_KEYS.includes(key64), `示范画布连线混入非官方键：${key64}`);
+        }
+        assert.equal(edgeIds64.has(edge64.id), false, `示范画布连线 id 重复：${edge64.id}`);
+        edgeIds64.add(edge64.id);
+        assert.ok(nodeIds64.has(edge64.fromNode), `连线 ${edge64.id} 起点不存在`);
+        assert.ok(nodeIds64.has(edge64.toNode), `连线 ${edge64.id} 终点不存在`);
+        for (const sideKey64 of ["fromSide", "toSide"]) {
+          if (edge64[sideKey64]) {
+            assert.ok(["top", "right", "bottom", "left"].includes(edge64[sideKey64]), `连线 ${edge64.id} 方位非法`);
+          }
+        }
+        for (const endKey64 of ["fromEnd", "toEnd"]) {
+          if (edge64[endKey64]) {
+            assert.ok(["none", "arrow"].includes(edge64[endKey64]), `连线 ${edge64.id} 端点非法`);
+          }
+        }
+      }
+      assert.deepEqual(cleanStandardCanvas(demo64), demo64, "示范画布不是干净的 JSON Canvas 1.0");
+      assert.equal(demoMeta64.version, 2, "示范画布元数据版本不是 2");
+      const recDemo64 = reconcileMeta(demo64, demoMeta64);
+      assert.deepEqual(Object.keys(recDemo64.nodesMeta).sort(), Object.keys(demoMeta64.nodesMeta).sort(), "示范画布 nodesMeta 校对后丢项");
+      assert.deepEqual(recDemo64.edgesMeta, demoMeta64.edgesMeta, "示范画布 edgesMeta 校对后丢字段");
+
+      const groupNodes64 = demo64.nodes.filter((item) => item.type === "group");
+      const textNodes64 = demo64.nodes.filter((item) => item.type === "text");
+      const nodeById64 = new Map(demo64.nodes.map((item) => [item.id, item]));
+      const insideGroup64 = (node64, group64) => node64.x >= group64.x && node64.y >= group64.y
+        && node64.x + node64.width <= group64.x + group64.width
+        && node64.y + node64.height <= group64.y + group64.height;
+
+      // 无框主标题：display=frameless-title，且不落在任何餐垫组里
+      const titleNodes64 = textNodes64.filter((item) => (demoMeta64.nodesMeta[item.id] || {}).display === "frameless-title");
+      assert.equal(titleNodes64.length, 1, "示范画布应恰有 1 张无框主标题");
+      const titleNode64 = titleNodes64[0];
+      assert.ok(titleNode64.text.startsWith("# "), "无框主标题不是一级标题写法");
+      assert.equal(groupNodes64.some((item) => insideGroup64(titleNode64, item)), false, "无框主标题被框进了分组");
+
+      // 向上溯源餐垫组：在主线上方，至少 2 张卡，含两路闸门
+      const traceGroup64 = groupNodes64.find((item) => item.label.includes("向上溯源"));
+      assert.ok(traceGroup64, "缺向上溯源餐垫组");
+      const traceCards64 = textNodes64.filter((item) => item.id !== titleNode64.id && insideGroup64(item, traceGroup64));
+      assert.ok(traceCards64.length >= 2, "向上溯源餐垫组内卡片不足 2 张");
+      const traceText64 = traceCards64.map((item) => item.text).join("\n");
+      assert.ok(traceText64.includes("背景") && traceText64.includes("真目标"), "向上溯源组缺描述模糊时追背景与真目标");
+      assert.ok(traceText64.includes("频率") && traceText64.includes("代价"), "向上溯源组缺描述具体时核频率与代价");
+
+      // 向下推演餐垫组：在主线下方，三步齐全
+      const deduceGroup64 = groupNodes64.find((item) => item.label.includes("向下推演"));
+      assert.ok(deduceGroup64, "缺向下推演餐垫组");
+      const deduceCards64 = textNodes64.filter((item) => insideGroup64(item, deduceGroup64));
+      assert.ok(deduceCards64.length >= 3, "向下推演餐垫组内卡片不足 3 张");
+      const deduceText64 = deduceCards64.map((item) => item.text).join("\n");
+      for (const step64 of ["猜想", "证据", "纠偏"]) {
+        assert.ok(deduceText64.includes(step64), `向下推演组缺步骤：${step64}`);
+      }
+
+      // 主线与三档连线
+      const tierById64 = new Map(demo64.edges.map((edge64) => [edge64.id, edgeTierOf(demoMeta64.edgesMeta[edge64.id] || {})]));
+      const spineEdges64 = demo64.edges.filter((edge64) => tierById64.get(edge64.id) === "spine");
+      const traceEdges64 = demo64.edges.filter((edge64) => tierById64.get(edge64.id) === "trace");
+      const noteEdges64 = demo64.edges.filter((edge64) => tierById64.get(edge64.id) === "note");
+      assert.ok(spineEdges64.length >= 4, "主线主干连线少于 4 段");
+      assert.ok(traceEdges64.length >= 2, "向上/向下轻弧连线少于 2 条");
+      assert.ok(noteEdges64.length >= 1, "旁注细虚线缺失");
+      for (const edge64 of spineEdges64) {
+        assert.equal(edge64.toEnd, "arrow", `主干连线 ${edge64.id} 没带箭头`);
+        assert.equal(demoMeta64.edgesMeta[edge64.id].route, "ortho", `主干连线 ${edge64.id} 不是直线推进`);
+        assert.equal(demoMeta64.edgesMeta[edge64.id].strength, "solid", `主干连线 ${edge64.id} 不是实线`);
+      }
+      for (const edge64 of traceEdges64) {
+        assert.equal(demoMeta64.edgesMeta[edge64.id].route, "curve", `溯源/拆解连线 ${edge64.id} 没走曲线`);
+      }
+      for (const edge64 of noteEdges64) {
+        assert.equal(demoMeta64.edgesMeta[edge64.id].strength, "dashed", `旁注连线 ${edge64.id} 不是虚线`);
+        assert.notEqual(edge64.toEnd, "arrow", `旁注连线 ${edge64.id} 不该带箭头`);
+      }
+      const spineChainNodes64 = new Set();
+      for (const edge64 of spineEdges64) {
+        spineChainNodes64.add(edge64.fromNode);
+        spineChainNodes64.add(edge64.toNode);
+      }
+      assert.ok(spineChainNodes64.size >= 5, "主线没串起至少 5 站");
+      const spineY64 = [...spineChainNodes64].map((id64) => nodeById64.get(id64).y);
+      assert.equal(new Set(spineY64).size, 1, "主线各站没落在同一条横轴上");
+      const mainRowY64 = spineY64[0];
+      const mainRowHeight64 = nodeById64.get([...spineChainNodes64][0]).height;
+      assert.ok(traceGroup64.y + traceGroup64.height <= mainRowY64, "向上溯源餐垫组不在主线上方");
+      assert.ok(deduceGroup64.y >= mainRowY64 + mainRowHeight64, "向下推演餐垫组不在主线下方");
+
+      // 唯一暖橙焦点：全板只有一个橙色节点，且落在横轴主线上，面积不超卡片总面积 10%
+      const orangeHexes64 = ["#bc5215", "#da702c"];
+      const orangeNodes64 = demo64.nodes.filter((item) => orangeHexes64.includes(String(item.color || "").toLowerCase()));
+      assert.equal(orangeNodes64.length, 1, `暖橙焦点节点应恰有 1 个，实际 ${orangeNodes64.length}`);
+      const focusNode64 = orangeNodes64[0];
+      assert.ok(spineChainNodes64.has(focusNode64.id), "唯一暖橙焦点不在横轴主线上");
+      assert.equal(demoMeta64.nodesMeta[focusNode64.id].isFocus, true, "唯一暖橙焦点没记 isFocus");
+      const cardArea64 = textNodes64.reduce((sum, item) => sum + item.width * item.height, 0);
+      const orangeAreaRatio64 = (focusNode64.width * focusNode64.height) / cardArea64;
+      assert.ok(orangeAreaRatio64 <= 0.1, `暖橙面积占比 ${(orangeAreaRatio64 * 100).toFixed(1)}% 超过 10%`);
+
+      // 单卡字数上限、零废 SVG、零纯白、零禁用词
+      for (const node64 of textNodes64) {
+        const chars64 = Array.from(String(node64.text).replace(/\s+/g, "")).length;
+        assert.ok(chars64 > 0 && chars64 <= 60, `${node64.id} 字数 ${chars64} 超过单卡 60 字上限`);
+        assert.equal(/<svg/i.test(node64.text), false, `${node64.id} 含装饰性 SVG`);
+      }
+      const pureWhiteHex64 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      for (const [name64, text64] of [
+        ["07-十字双轴示范.canvas", demoRaw64],
+        ["07-十字双轴示范.canvas.meta.json", demoMetaRaw64],
+        ["05-双轴视觉排布.card.md", card64],
+        ["DEFAULT-AGENT-PLAYBOOK.md", playbook64],
+        ["FrameNode.jsx", frame64],
+        ["PillEdge.jsx", pill64],
+        ["canvas-model.js", model64],
+        ["styles.css", css64],
+      ]) {
+        assert.equal(pureWhiteHex64.test(text64), false, `${name64} 出现纯白字面量`);
+        for (const word64 of bannedWords) {
+          assert.equal(text64.includes(word64), false, `${name64} 命中禁用词`);
+        }
+      }
+      ok("07-十字双轴示范画布：JSON Canvas 1.0 官方键零私有字段，无框主标题不落组，向上溯源 2 卡 + 向下推演 3 步，5 站主线同轴、唯一暖橙焦点占比 ≤10%，spine/trace/note 三档连线齐全，单卡 ≤60 字、零废 SVG、零纯白、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

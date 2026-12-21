@@ -27,9 +27,13 @@ export function PillEdge({
   // 与卡片 / 蓝图同一套三档阈值：只订阅档位字符串，跨档才重渲染，滚动缩放不逐帧抖动。
   const zoomTier = useStore((state) => zoomTierOf(state.transform ? state.transform[2] : 1));
 
-  const route = (data && data.route) || "ortho";
+  const tier = (data && data.tier) || "spine";
+  const route = (data && data.route) || (tier === "trace" ? "curve" : "ortho");
   const [path, labelX, labelY] = route === "curve"
-    ? getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: 0.32 })
+    ? getBezierPath({
+      sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition,
+      curvature: tier === "trace" ? 0.24 : 0.32,
+    })
     : getSmoothStepPath({
       sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition,
       borderRadius: 14, offset: 18,
@@ -59,6 +63,7 @@ export function PillEdge({
       <path
         id={id}
         className={`edge-line ${selected ? "is-selected" : ""} ${strength}`}
+        data-tier={tier}
         data-route={route}
         data-zoom-tier={zoomTier}
         d={path}
@@ -69,6 +74,7 @@ export function PillEdge({
         <EdgeLabelRenderer>
           <div
             className={`edge-pill nodrag nopan${selected ? " is-selected" : ""}`}
+            data-tier={tier}
             data-zoom-tier={zoomTier}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
             onDoubleClick={(event) => {
