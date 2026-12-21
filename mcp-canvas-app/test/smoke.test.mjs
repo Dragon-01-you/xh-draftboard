@@ -3834,8 +3834,9 @@ async function main() {
     const selfTestSrc = await fs.readFile(path.join(HERE, "smoke.test.mjs"), "utf8");
 
     assert.equal(/readProfile\(\)\s*\)\s*setShowSign/.test(homeSrc), false, "首屏还挂着自动弹出签名遮罩的逻辑");
-    assert.ok(homeSrc.includes("<SignatureModal"), "签名弹窗本体不见了");
-    assert.ok(homeSrc.includes("onClick={() => setShowSign(true)}"), "重签按钮没有保留");
+    // T13 收口后玄关不再有签名 / 重签流程：旧断言改为确认它们已移除。
+    assert.equal(homeSrc.includes("SignatureModal"), false, "T13 后玄关仍引用签名弹窗");
+    assert.equal(homeSrc.includes("setShowSign") || homeSrc.includes("copy.resign"), false, "T13 后玄关仍保留签名 / 重签入口");
     assert.equal(deckSrc.includes("SpecimenPlot"), false, "SpecimenDeck 里还留着线稿函数");
     assert.equal(deckSrc.includes("spec-plot"), false, "SpecimenDeck 里还在渲染线稿");
     assert.equal(deckSrc.includes("wing-seal"), false, "侧翼还在重复画封存状态点");
@@ -15486,6 +15487,101 @@ async function main() {
       assert.equal(pureWhiteHex70.test(selfT18Src70), false, "T18 smoke.test.mjs 第 70 节出现纯白字面量");
       assert.equal(pureWhiteRgb70.test(selfT18Src70), false, "T18 smoke.test.mjs 第 70 节出现纯白 rgb 写法");
       ok("T18 静态红线：改动的 9 个源文件、构建产物与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
+    }
+
+    console.log("71) T13：首次启动与默认工作区收口（Issue #45，覆盖 U-001 / U-002 / U-003 / U-005 / U-006 / U-012 / U-013 / U-015）");
+    {
+      const appDir71 = path.join(HERE, "..");
+      const uiDir71 = path.join(appDir71, "src", "ui");
+      const homeSrc71 = await fs.readFile(path.join(uiDir71, "HomePage.jsx"), "utf8");
+      const cardsSrc71 = await fs.readFile(path.join(uiDir71, "FolderCards.jsx"), "utf8");
+      const copySrc71 = await fs.readFile(path.join(uiDir71, "home-copy.js"), "utf8");
+      const demoSrc71 = await fs.readFile(path.join(uiDir71, "home-demo.js"), "utf8");
+      const labelsSrc71 = await fs.readFile(path.join(uiDir71, "labels.js"), "utf8");
+      const cssSrc71 = await fs.readFile(path.join(appDir71, "src", "styles.css"), "utf8");
+      const distSrc71 = await fs.readFile(path.join(appDir71, "dist", "app.html"), "utf8");
+      const copy71 = (await import(new URL("../src/ui/home-copy.js", import.meta.url).href)).COPY;
+      const demo71 = (await import(new URL("../src/ui/home-demo.js", import.meta.url).href)).demoOverview();
+
+      // 71.1 首启只留必要内容：去掉计数胶囊、社交脚注、装饰线稿与旧 SKILL 黑匣。
+      assert.equal(homeSrc71.includes("home-counts"), false, "T13 玄关顶栏还残留「主题匣 · 技能」计数标签");
+      assert.equal(homeSrc71.includes("foldersUnit") || homeSrc71.includes("skillsUnit"), false, "T13 玄关仍引用旧计数单位");
+      assert.equal(copySrc71.includes("foldersUnit") || copySrc71.includes("skillsUnit"), false, "T13 文案仍留旧计数单位");
+      assert.equal(homeSrc71.includes("home-left-foot") || homeSrc71.includes("ChannelRow") || homeSrc71.includes("XhMark"), false, "T13 玄关左下仍挂装饰落款与社交图标");
+      assert.equal(homeSrc71.includes("DefaultGreetInk"), false, "T13 玄关仍渲染默认手写线稿装饰");
+      assert.equal(homeSrc71.includes("SkillSlab") || homeSrc71.includes("skill-drawer"), false, "T13 玄关仍挂旧 SKILL 黑匣或抽屉");
+      assert.equal(cardsSrc71.includes("SkillSlab") || cardsSrc71.includes("slab-blueprint"), false, "T13 FolderCards 仍留旧 SKILL 装饰卡");
+      assert.equal(labelsSrc71.includes("主题匣") || labelsSrc71.includes("沉淀"), false, "T13 labels.js 残留多余标签");
+      for (const [name71, text71] of [["HomePage.jsx", homeSrc71], ["FolderCards.jsx", cardsSrc71], ["home-copy.js", copySrc71], ["home-demo.js", demoSrc71]]) {
+        for (const extraLabel71 of ["主题匣 · ", "沉淀", "我的方法与技能", "本地技能方法"]) {
+          assert.equal(text71.includes(extraLabel71), false, `T13 ${name71} 仍残留多余标签：${extraLabel71}`);
+        }
+      }
+      ok("T13 首启极简：玄关去掉「主题匣 · 技能」计数、左下装饰落款与社交图标、默认手写线稿和旧 SKILL 黑匣，多余标签清零");
+
+      // 71.2 根目录「怎么使用画布」入口：短文案直达五幕导览。
+      assert.equal(copy71.zh.guide, "怎么使用画布 →", "T13 中文导览入口文案不够直达");
+      assert.equal(copy71.en.guide, "How to use the canvas →", "T13 英文导览入口文案不够直达");
+      assert.equal(copy71.zh.guideTitle, "怎么使用画布", "T13 导览 aria 标题不是「怎么使用画布」");
+      assert.equal(copy71.en.guideTitle, "How to use the canvas", "T13 英文导览 aria 标题不对");
+      assert.ok(homeSrc71.includes('className="guide-link"') && homeSrc71.includes("{copy.guide}") && homeSrc71.includes('<SailingToc mode="guide"'), "T13 玄关缺少直达使用说明 / 导览入口");
+      assert.equal(homeSrc71.includes("00 · 导览"), false, "T13 玄关仍用旧暗号式导览文案");
+      ok("T13 使用入口：「怎么使用画布 →」直达五幕导览，中英一致，旧暗号式「00 · 导览」已清除");
+
+      // 71.3 默认名字干净、签名 / 重签流程移除。
+      assert.equal(homeSrc71.includes("SignatureModal") || homeSrc71.includes("setShowSign") || homeSrc71.includes("signPending") || homeSrc71.includes("resign"), false, "T13 玄关仍残留签名 / 重签流程");
+      assert.equal(copySrc71.includes("重签") || copySrc71.includes("还没签名") || copySrc71.includes("确认签名") || copySrc71.includes("sigTitle"), false, "T13 文案仍残留签名 / 重签引导");
+      assert.equal(copySrc71.includes("re-sign") || copySrc71.includes("Not signed yet") || copySrc71.includes("Sign here"), false, "T13 英文文案仍残留签名 / 重签引导");
+      assert.ok(homeSrc71.includes("const ownerName = (profile && profile.name) || copy.defaultName;"), "T13 默认名字没有回落到干净默认名");
+      assert.equal(copy71.zh.defaultName, "芯火", "T13 中文默认名不对");
+      assert.equal(copy71.en.defaultName, "Xinhuo", "T13 英文默认名不对");
+      assert.ok(homeSrc71.includes('{inkPaths.length ? (') && homeSrc71.includes('<span className="greet-name">{ownerName}</span>'), "T13 玄关没有用干净文字名字渲染默认态");
+      ok("T13 默认名字干净：首次启动直接显示默认名「芯火 / Xinhuo」，签名与重签流程、引导文案全部移除");
+
+      // 71.4 Skill 区改为面向 Agent 的使用指南，不再预置或堆叠技能卡。
+      assert.ok(cardsSrc71.includes("export function AgentGuideCard"), "T13 缺面向 Agent 的指南卡组件");
+      assert.ok(cardsSrc71.includes('className="agent-guide-card"') && cardsSrc71.includes("agentGuideSteps"), "T13 指南卡没有渲染简洁步骤");
+      assert.equal(cardsSrc71.includes(".skill.md"), false, "T13 指南卡仍在宣传旧 .skill.md 卡片");
+      assert.ok(homeSrc71.includes("<AgentGuideCard") && homeSrc71.includes('{ kind: "agent" }'), "T13 玄关没有挂 Agent 使用指南");
+      assert.equal(homeSrc71.includes("setShowSkills") || homeSrc71.includes("openSkill"), false, "T13 玄关仍保留技能卡抽屉 / 展开逻辑");
+      assert.equal(homeSrc71.includes("result.skills"), false, "T13 玄关仍把扫描到的技能清单塞进界面状态");
+      assert.ok(Array.isArray(demo71.skills) && demo71.skills.length === 0, "T13 独立预览仍预置技能卡列表");
+      assert.equal(demoSrc71.includes(".skill.md"), false, "T13 home-demo.js 仍预置技能卡数据");
+      const guideSteps71 = copy71.zh.agentGuideSteps.join("\n") + "\n" + copy71.en.agentGuideSteps.join("\n");
+      for (const key71 of ["list_method_cards", "read_method_card", "skills/*.card.md", "mtimeMs"]) {
+        assert.ok(guideSteps71.includes(key71), `T13 Agent 指南缺读写要点：${key71}`);
+      }
+      assert.ok(cssSrc71.includes(".agent-guide-card") && cssSrc71.includes(".agent-guide-list"), "T13 缺 Agent 指南卡样式");
+      ok("T13 Skill 区改版：不预置、不堆叠技能卡，玄关改为一张 Agent 使用指南卡，写清 list_method_cards / read_method_card / skills/*.card.md / mtimeMs 读写要点");
+
+      // 71.5 印章只用单字「芯」，未盖章不渲染，盖过才显示。
+      assert.equal((homeSrc71.match(/className="seal"/g) || []).length, 1, "T13 玄关应只有一处印章");
+      const sealIdx71 = homeSrc71.indexOf('<span className="seal"');
+      assert.equal(homeSrc71.slice(sealIdx71 - 11, sealIdx71), "{stamped ? ", "T13 印章没有包在 stamped 条件里");
+      assert.ok(homeSrc71.includes(">芯</span>"), "T13 印章不是单字「芯」");
+      assert.ok(/const stamped = Boolean\(profile && \(inkPaths\.length > 0 \|\| \(profile\.name && profile\.name !== copy\.defaultName\)\)\);/.test(homeSrc71), "T13 盖章判定没有排除默认名与未落款状态");
+      const sealMatches71 = [...homeSrc71.matchAll(/className="seal"[^>]*>([^<]*)</g)].map((match71) => match71[1]);
+      assert.deepEqual(sealMatches71, ["芯"], "T13 印章文字必须是单字「芯」");
+      ok("T13 印章：未盖章（首次启动默认名）不渲染，盖过章才显示单字「芯」");
+
+      // 71.6 静态红线：改动文件与构建产物零纯白、零禁用词。
+      const pureWhiteHex71 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb71 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned71 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      for (const [name71, text71] of [
+        ["HomePage.jsx", homeSrc71],
+        ["FolderCards.jsx", cardsSrc71],
+        ["home-copy.js", copySrc71],
+        ["home-demo.js", demoSrc71],
+        ["labels.js", labelsSrc71],
+        ["styles.css", cssSrc71],
+        ["dist/app.html", distSrc71.replace(/--xy-(?:node-boxshadow-hover|attribution-background-color)-default:\s*[^;]+;/g, "")],
+      ]) {
+        assert.equal(pureWhiteHex71.test(text71), false, `T13 ${name71} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb71.test(text71), false, `T13 ${name71} 出现纯白 rgb 写法`);
+        for (const word71 of banned71) assert.equal(text71.includes(word71), false, `T13 ${name71} 命中禁用词`);
+      }
+      ok("T13 静态红线：改动的源文件、构建产物零纯白字面量、零纯白 rgb 写法、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

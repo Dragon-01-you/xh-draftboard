@@ -66,35 +66,23 @@ export function FolderCard({ folder, copy, onOpen }) {
   );
 }
 
-/** 深松烟墨 SKILL 匣：暗底、顶部对称抽纸、极微朱砂胶囊标、暗底线稿蓝图。 */
-export function SkillSlab({ copy, count, onOpen }) {
+/**
+ * 面向 Agent 的使用指南：一张素纸说明，不摆黑砚台、不堆技能卡片。
+ * 只讲清三件事：去哪读、怎么挑、写回时怎么不覆盖。
+ */
+export function AgentGuideCard({ copy }) {
+  const steps = Array.isArray(copy.agentGuideSteps) ? copy.agentGuideSteps : [];
   return (
-    <button type="button" className="folder-card is-slab" onClick={onOpen} title={copy.skillDrawerTitle}>
-      <span className="folder-slip is-slab">
-        <span className="slip-no">SKILL</span>
-        <span className="slip-title">{copy.skillBoxNote}</span>
-      </span>
-      <span className="folder-front" aria-hidden="true" />
-      <span className="thumb-notch is-slab" aria-hidden="true" />
-      <span className="slab-head">
-        <span className="slab-pill">SKILL</span>
-        <span className="slab-count">{pad(count)}</span>
-      </span>
-      <span className="slab-title">{copy.skillBoxTitle}</span>
-      <span className="slab-note">{copy.skillBoxNote}</span>
-      <span className="slab-blueprint" aria-hidden="true">
-        <svg viewBox="0 0 160 40">
-          <g fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round">
-            <path d="M6 32h148" strokeDasharray="3 5" />
-            <rect x="14" y="10" width="34" height="14" />
-            <rect x="64" y="6" width="34" height="18" />
-            <rect x="114" y="12" width="34" height="12" />
-            <path d="M48 17h16M98 15h16" />
-            <circle cx="64" cy="33" r="1.6" />
-          </g>
-        </svg>
-      </span>
-    </button>
+    <aside className="agent-guide-card" aria-label={copy.agentGuideTitle}>
+      <span className="agent-guide-kicker">{copy.agentGuideKicker}</span>
+      <span className="agent-guide-title">{copy.agentGuideTitle}</span>
+      <ul className="agent-guide-list">
+        {steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ul>
+      <span className="agent-guide-note">{copy.agentGuideNote}</span>
+    </aside>
   );
 }
 

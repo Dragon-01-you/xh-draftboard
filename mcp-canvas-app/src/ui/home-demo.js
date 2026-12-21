@@ -1,7 +1,8 @@
 /**
- * 独立预览（没有接上宿主）时的示范主题匣与技能清单。
- * 返回体与 app_list_workspace_overview 完全对齐：
- * 5 只主题匣 + 1 只黑砚台 SKILL 匣 + 1 个新建槽 = 7 个槽位，正好把 3×2 网格顶到第 2 页。
+ * 独立预览（没有接上宿主）时的示范主题匣清单。
+ * 返回体与 app_list_workspace_overview 对齐：
+ * 5 只主题匣 + 1 张 Agent 使用指南 + 1 个新建槽 = 7 个槽位，正好把 3×2 网格顶到第 2 页。
+ * 不预置技能卡：方法只从工作区 skills/*.card.md 由 Agent 按问题取用。
  *
  * 第 2 页的标本要能读出内容，所以每张卡都自带 why / how / boundary；
  * 还在想的那几张只给画布路径与一句草稿摘要，点开就直接进第 3 页。
@@ -232,40 +233,8 @@ export const DEMO_OVERVIEW = {
       },
     ], "01 · 上下文压缩前先回流"),
   ],
-  skills: [
-    {
-      id: "skills/提问先行.skill.md",
-      name: "提问先行",
-      kind: "skill",
-      path: "skills/提问先行.skill.md",
-      summary: "先只放一张问题卡（problem）：谁卡住、卡在什么现象、做到什么程度算解决；写不清就不许往下铺卡。",
-      mtimeMs: hoursAgo(20),
-    },
-    {
-      id: "skills/截图并排比对.skill.md",
-      name: "截图并排比对",
-      kind: "skill",
-      path: "skills/截图并排比对.skill.md",
-      summary: "先写下事前预测，再去真跑一遍，把真实截图拖到预测旁边并排看：错在哪一行，自己说出来。",
-      mtimeMs: hoursAgo(34),
-    },
-    {
-      id: "skills/收口三问.skill.md",
-      name: "收口三问",
-      kind: "skill",
-      path: "skills/收口三问.skill.md",
-      summary: "解决什么、怎么做、什么情况下不管用；三栏必须本人手写，空着一栏就不许封存。",
-      mtimeMs: hoursAgo(58),
-    },
-    {
-      id: "skills/三栏笔记.layout.json",
-      name: "三栏笔记",
-      kind: "layout",
-      path: "skills/三栏笔记.layout.json",
-      summary: "布局模板：问题卡左、主线中、边界右的三栏骨架，起手后再按真实问题自己挪。",
-      mtimeMs: hoursAgo(72),
-    },
-  ],
+  // 不预置任何技能卡：方法由 Agent 按眼前问题从工作区 skills/*.card.md 取用。
+  skills: [],
 };
 
 /**
