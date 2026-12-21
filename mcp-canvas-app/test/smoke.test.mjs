@@ -5700,7 +5700,9 @@ async function main() {
         for (const word of banned42) assert.equal(text.includes(word), false, `${path.basename(file)} 命中禁用词`);
       }
       const fontSizes42 = [...css42.matchAll(/font-size:\s*([0-9.]+)\s*px/g)].map((m) => Number(m[1]));
-      assert.ok(fontSizes42.length > 100, "字号声明数量异常");
+      // T15：大量字号统一走 --text-* 五阶令牌，纯 px 声明变少，令牌声明一并计入总量。
+      const tokenFonts42 = (css42.match(/font-size:\s*var\(--text-[a-z]+\)/g) || []).length;
+      assert.ok(fontSizes42.length + tokenFonts42 > 100, "字号声明数量异常");
       assert.ok(fontSizes42.every((size) => size >= 10.5), `styles.css 存在小于 10.5px 的字号：${Math.min(...fontSizes42)}`);
       const backdrop42 = (css42.match(/(?<!-webkit-)backdrop-filter\s*:/g) || []).length;
       assert.ok(backdrop42 <= 2, `styles.css 非 -webkit- backdrop-filter 超过 2 处：${backdrop42}`);
@@ -5710,7 +5712,9 @@ async function main() {
       const guideCss42 = css42.slice(guideTailIndex42);
       assert.equal(/(?<!-webkit-)backdrop-filter\s*:/.test(guideCss42), false, "帆船导览样式不应新增磨砂声明");
       const guideFonts42 = [...guideCss42.matchAll(/font-size:\s*([0-9.]+)\s*px/g)].map((m) => Number(m[1]));
-      assert.ok(guideFonts42.length >= 20 && guideFonts42.every((size) => size >= 11), "帆船导览样式存在小于 11px 的字号");
+      // T15：导览段字号同样迁入 --text-* 令牌，令牌声明与剩余 px 合并校验下限。
+      const guideTokenFonts42 = (guideCss42.match(/font-size:\s*var\(--text-[a-z]+\)/g) || []).length;
+      assert.ok(guideFonts42.length + guideTokenFonts42 >= 20 && guideFonts42.every((size) => size >= 11), "帆船导览样式存在小于 11px 的字号");
       for (const snippet of [
         "scrollbar-width: none", "::-webkit-scrollbar", "overflow-x: hidden", "transform var(--dur-space) var(--ease-viscous)",
         "translateX(28px)", "max-width: 960px", "max-width: 560px", "var(--stc-vscale", "var(--stc-track-top",
@@ -12361,7 +12365,7 @@ async function main() {
       assert.ok(/\.zoom-far \.blueprint-node \.blueprint-graphic\s*\{[^}]*opacity:\s*0[^}]*\}/.test(css15), "远景应淡出矢量层");
       assert.ok(/\.zoom-far \.blueprint-far-title\s*\{\s*opacity:\s*1;?\s*\}/.test(css15), "远景应亮出抗缩放标题");
       assert.ok(/\.blueprint-far-title\s*\{[^}]*top:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/.test(css15), "远景标题应在卡面居中");
-      assert.ok(css15.includes("font-size: clamp(11px, calc(11.5px / var(--scale, 1)), 22px)"), "中景摘要标题应按 scale 反比稳住可读字号");
+      assert.ok(css15.includes("font-size: clamp(12px, calc(12px / var(--scale, 1)), 22px)"), "中景摘要标题应按 scale 反比稳住可读字号");
       assert.ok(/\.edge-pill\[data-zoom-tier="mid"\]\s*\{[^}]*box-shadow:\s*none[^}]*opacity:\s*0\.86/.test(css15), "中景连线胶囊应去投影并略退淡");
       assert.ok(/\.edge-pill\[data-zoom-tier="mid"\] \.edge-pill-text\s*\{\s*max-width:\s*6em;?\s*\}/.test(css15), "中景连线胶囊文字应截短简化");
       assert.ok(/\.edge-pill\[data-zoom-tier="far"\]\s*\{[^}]*opacity:\s*0[^}]*pointer-events:\s*none/.test(css15), "远景连线胶囊应淡出并让出点击");
@@ -15582,6 +15586,148 @@ async function main() {
         for (const word71 of banned71) assert.equal(text71.includes(word71), false, `T13 ${name71} 命中禁用词`);
       }
       ok("T13 静态红线：改动的源文件、构建产物零纯白字面量、零纯白 rgb 写法、零禁用词");
+    }
+
+    console.log("72) T15：外壳视觉纪律与搜索交互（Issue #47，覆盖 U-007 / U-008 / U-009 / U-010 / U-011 / U-019 / U-035 / F-007）");
+    {
+      const appDir72 = path.join(HERE, "..");
+      const uiDir72 = path.join(appDir72, "src", "ui");
+      const [css72, chrome72, app72, home72, library72, marks72, glyph72, dist72] = await Promise.all([
+        fs.readFile(path.join(appDir72, "src", "styles.css"), "utf8"),
+        fs.readFile(path.join(uiDir72, "Chrome.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir72, "App.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir72, "HomePage.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir72, "LibraryPage.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir72, "HomeMarks.jsx"), "utf8"),
+        fs.readFile(path.join(uiDir72, "ThemeGlyph.jsx"), "utf8"),
+        fs.readFile(path.join(appDir72, "dist", "app.html"), "utf8"),
+      ]);
+
+      // 72.1 五阶字阶统一放大：micro 12 / ui 13.5 / body 15 / heading 17 / display 34–48；散落 px 字号与缩放反比下限全部抬到 12px 以上。
+      for (const token72 of ["--text-display: clamp(34px, 3.2vw, 48px);", "--text-heading: 17px;", "--text-body: 15px;", "--text-ui: 13.5px;", "--text-micro: 12px;"]) {
+        assert.ok(css72.includes(token72), `T15 五阶字阶令牌缺失或未放大：${token72}`);
+      }
+      const rawFonts72 = [...css72.matchAll(/font-size:\s*([0-9]+(?:\.[0-9]+)?)px\s*;/g)].map((match) => Number(match[1]));
+      assert.ok(rawFonts72.length > 0 && rawFonts72.every((size) => size >= 18), `T15 仍有脱离五阶字阶的零散 px 字号：${[...new Set(rawFonts72.filter((size) => size < 18))].join(", ")}`);
+      const clampFloors72 = [...css72.matchAll(/font-size:\s*clamp\((\d+)px/g)].map((match) => Number(match[1]));
+      assert.ok(clampFloors72.length >= 6 && clampFloors72.every((size) => size >= 12), "T15 缩放反比字号下限仍低于 12px");
+      const tokenFontCount72 = (css72.match(/font-size:\s*var\(--text-(?:display|heading|body|ui|micro)\)/g) || []).length;
+      assert.ok(tokenFontCount72 >= 380, `T15 字号未统一走五阶令牌（仅 ${tokenFontCount72} 处）`);
+      const guideTailIndex72 = css72.lastIndexOf("Ticket 05");
+      const guideCss72 = guideTailIndex72 > 0 ? css72.slice(guideTailIndex72) : "";
+      const guideRaw72 = [...guideCss72.matchAll(/font-size:\s*([0-9]+(?:\.[0-9]+)?)px/g)].map((match) => Number(match[1]));
+      assert.ok(guideRaw72.every((size) => size >= 12), "T15 导览样式仍有低于 12px 的字号");
+
+      // 72.1b 底部社交入口：真实 GitHub 源码链接与使用说明同排，44px 触控；备用渠道线稿放大到 20px / 1.5 线宽。
+      const entryStart72 = home72.indexOf('className="home-entry-row"');
+      const entryRow72 = entryStart72 >= 0 ? home72.slice(entryStart72, home72.indexOf("</section>", entryStart72)) : "";
+      assert.ok(entryRow72.includes('className="guide-link"') && entryRow72.includes('className="home-social-link"') && entryRow72.includes('href="https://github.com/Dragon-01-you/xh-draftboard"') && entryRow72.includes("源码与更新"), "T15 玄关底部缺清晰可点的社交入口（GitHub 源码）");
+      const socialRule72 = (css72.match(/\.guide-link,\s*\.home-social-link\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(socialRule72.includes("min-height: 44px;") && socialRule72.includes("font-size: var(--text-ui);"), "T15 底部入口触控高度不足 44px 或字号未统一");
+      assert.ok(marks72.includes('width="20" height="20"') && marks72.includes("strokeWidth: 1.5"), "T15 渠道图标未放大到 20px / 1.5 线宽");
+      const channelRule72 = (css72.match(/\.channel-btn\s*\{[^}]*\}/) || [])[0] || "";
+      assert.ok(channelRule72.includes("width: 44px") && channelRule72.includes("height: 44px") && channelRule72.includes("opacity: 1"), "T15 渠道按钮热区或可见度不达标");
+      ok("T15 字号层级统一放大：micro 12 / ui 13.5 / body 15 / heading 17 / display 34–48，散落 px 字号与缩放反比下限全部抬到 12px 以上；玄关底部 GitHub 社交入口 44px 可点，渠道线稿 20px 肉眼可辨");
+
+      // 72.2 搜索原地展开：收起后只留搜索胶囊，展开时在同一右上角向左长出单层胶囊；无橙框、无内框、不跳左。
+      const topRight72 = chrome72.slice(chrome72.indexOf("export function TopRight"), chrome72.indexOf("/** 左下角"));
+      assert.ok(topRight72.includes("{!searchOpen ? (") && topRight72.includes('className="shell-pill shell-search"'), "T15 搜索展开时应收起右上搜索胶囊，让位给原位输入");
+      assert.ok(app72.includes("<TopRight") && app72.includes("searchOpen={searchOpen}"), "T15 App.jsx 未把 searchOpen 传给 TopRight");
+      const searchBarRule72 = (css72.match(/\.canvas-search-bar\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(searchBarRule72.includes("position: fixed") && searchBarRule72.includes("top: 12px;") && searchBarRule72.includes("right: 64px;") && searchBarRule72.includes("left: auto;"), "T15 画布检索条应固定在右上搜索胶囊原位，不得跳回左上");
+      assert.ok(searchBarRule72.includes("border-radius: 22px;") && searchBarRule72.includes("padding: 0;"), "T15 画布检索条应为单层 44px 胶囊，不再加厚面板");
+      const searchRowRule72 = (css72.match(/\.canvas-search-row\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(searchRowRule72.includes("height: 44px;"), "T15 画布检索行高度应与搜索胶囊一致（44px）");
+      const inputRule72 = (css72.match(/\.canvas-search-input\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(inputRule72.includes("border: 0;") && inputRule72.includes("background: transparent;"), "T15 检索输入不应在检索条内再套一层边框或底色");
+      assert.ok(/\.canvas-search-input:focus,\s*\.canvas-search-input:focus-visible\s*\{[^}]*outline:\s*none/.test(css72), "T15 检索输入聚焦应去掉默认焦点框");
+      const searchCssBlock72 = css72.slice(css72.indexOf(".canvas-search-bar {"), css72.indexOf("/* —— PDF 纸面卡"));
+      assert.equal(searchCssBlock72.includes("var(--orange)"), false, "T15 检索聚焦仍残留生硬橙框");
+      assert.equal(searchCssBlock72.includes("var(--accent"), false, "T15 检索聚焦仍引用强调色描边");
+      assert.ok(/\.canvas-search-bar:focus-within\s*\{\s*border-color:\s*var\(--ink-3\);\s*\}/.test(css72), "T15 检索条聚焦只以中性灰加深表达，不用橙色");
+      assert.ok(/\.search-input:focus-visible,\s*\.lib-search-input:focus-visible,\s*\.canvas-search-input:focus-visible/.test(css72), "T15 全局橙色焦点环仍会罩住搜索输入");
+      assert.ok(app72.includes('className="canvas-search-bar"') && app72.includes('className="canvas-search-icon"') && !app72.includes('className="panel canvas-search-bar"'), "T15 画布检索条应脱离旧 panel 套框并带搜索图标");
+      assert.ok(css72.includes(".canvas-search-bar { top: 66px; left: 8px; right: 60px;") && /\.canvas-search-bar \{\s*top: 66px;\s*right: 60px;/.test(css72), "T15 窄栏检索条仍应跟随右上角原位");
+      assert.ok(/\.search-row:focus-within\s*\{\s*border-bottom-color:\s*var\(--ink-2\);\s*\}/.test(css72) && /\.lib-search:focus-within\s*\{\s*border-bottom-color:\s*var\(--ink-2\);\s*\}/.test(css72), "T15 玄关与知识库搜索聚焦应以底线加深表达");
+      ok("T15 搜索原地展开：收起时只剩右上搜索胶囊，点击后在右上原位向左展开 44px 单层检索胶囊（右缘对齐 64px / 窄栏 60px），输入框零内框零底色，聚焦只以中性灰描边与底线加深表达，玄关 / 知识库 / 画布三处搜索均无橙色焦点方框");
+
+      // 72.3 去多余方框 + 主题匣夹子 / 配色：标题胶囊去描边、权限组改细分隔线、快捷键去小方框；主题匣槽口无描边、索引纸无框影；橙只留单点。
+      const titleCardRule72 = (css72.match(/\.shell-title-card\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(titleCardRule72.includes("border: none;") && titleCardRule72.includes("box-shadow: var(--shadow-float);"), "T15 左上标题胶囊应去描边只留层级阴影");
+      const permRule72 = (css72.match(/\.shell-perm-group\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(permRule72.includes("border: none;") && permRule72.includes("border-top: 1px solid var(--hairline);"), "T15 权限两档不应再套整圈方框，应改细分隔线");
+      const kbdRule72 = (css72.match(/\.shell-kbd\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(kbdRule72.includes("border: none;") && kbdRule72.includes("background: transparent;"), "T15 快捷键提示应去小方框");
+      const notchRule72 = (css72.match(/\.thumb-notch\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(notchRule72.includes("border: none;") && notchRule72.includes("border-radius: 0 0 9px 9px;"), "T15 主题匣拇指槽应去掉描边夹子感");
+      const slipRule72 = (css72.match(/\.folder-slip\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(slipRule72.includes("border: 0;") && slipRule72.includes("box-shadow: none;") && slipRule72.includes("background: var(--paper-muted);"), "T15 主题匣索引纸不应再套框叠影");
+      const frontRule72 = (css72.match(/\.folder-front\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(frontRule72.includes("box-shadow: 0 1px 0 var(--hairline-soft);"), "T15 主题匣前袋应去掉高光内描边与多余投影");
+      assert.ok(/\.agent-guide-kicker\s*\{[^}]*color:\s*var\(--ink-2\);\s*\}/.test(css72), "T15 指南卡眉题应由橙字让位高级灰");
+      assert.ok(/\.lib-search-slash\s*\{[^}]*color:\s*var\(--ink-3\);\s*\}/.test(css72), "T15 知识库检索斜线应由橙字让位灰色");
+      assert.ok(/\.lib-folder-no\s*\{[^}]*color:\s*var\(--ink-2\);\s*\}/.test(css72), "T15 知识库匣号应由橙字让位高级灰");
+      assert.ok(/\.lib-pill\[data-on="true"\] \.lib-pill-count\s*\{\s*color:\s*var\(--ink-2\);\s*\}/.test(css72), "T15 知识库选中胶囊计数不应再叠橙色");
+      assert.ok(/\.pager-dot\[data-on="true"\]\s*\{\s*background:\s*var\(--vermilion\);/.test(css72), "T15 当前页圆点的暖橙单点强调应保留");
+      ok("T15 减少多余方框、重看主题匣夹子与配色：左上标题去描边、权限组改细分隔线、快捷键提示去小方框；主题匣拇指槽无描边、索引纸去边框与投影、前袋去高光内描边；次级橙字让位高级灰，暖橙只留当前页圆点等单点强调");
+
+      // 72.3b 昼夜开关重设计：主开关 44px 旋钮胶囊，暗色旋钮蘸墨反转；更多菜单日 / 夜改两段迷你开关；导览按钮同款旋钮。
+      for (const [name72, src72] of [["HomePage.jsx", home72], ["LibraryPage.jsx", library72]]) {
+        const at72 = src72.indexOf('className="theme-toggle-btn"');
+        const btn72 = at72 >= 0 ? src72.slice(at72 - 160, src72.indexOf("</button>", at72)) : "";
+        assert.ok(btn72.includes('className="theme-toggle-knob"') && btn72.includes("<ThemeGlyph theme={theme} />") && btn72.includes("<span>{themeToggleText}</span>"), `T15 ${name72} 昼夜开关缺旋钮结构或动作文案`);
+      }
+      const themeRule72 = (css72.match(/\.theme-toggle-btn\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(themeRule72.includes("min-height: 44px;") && themeRule72.includes("border-radius: 999px;") && themeRule72.includes("font-size: var(--text-ui);"), "T15 昼夜开关应放大到 44px 胶囊并统一字号");
+      assert.ok(/\.theme-toggle-knob\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px;/.test(css72), "T15 昼夜开关缺 32px 旋钮");
+      assert.ok(/\.theme-toggle-btn\[data-theme="dark"\] \.theme-toggle-knob\s*\{[^}]*background:\s*var\(--ink\);[^}]*color:\s*var\(--paper\);/.test(css72), "T15 夜间旋钮应与日间明显区分");
+      const shellTheme72 = (css72.match(/\.shell-theme-state\s*\{([^}]*)\}/) || [])[1] || "";
+      assert.ok(shellTheme72.includes("border-radius: 999px;") && shellTheme72.includes("background: var(--paper-muted);"), "T15 更多菜单日 / 夜态应改为胶囊开关外观");
+      assert.ok(/\.shell-theme-state span\s*\{[^}]*min-width:\s*26px;[^}]*height:\s*26px;/.test(css72) && /\.shell-theme-state \[data-on="true"\]\s*\{[^}]*background:\s*var\(--ink\);[^}]*color:\s*var\(--paper\);/.test(css72), "T15 更多菜单日 / 夜两段选中态应有实墨底");
+      assert.ok(chrome72.includes('className="shell-theme-state" aria-hidden="true"') && !chrome72.includes('{" / "}'), "T15 更多菜单日 / 夜两段开关应去掉斜杠分隔");
+      assert.ok(/\.stc-theme-btn\s*\{[^}]*background:\s*var\(--paper-muted\);/.test(css72) && /\.stc-theme-btn\[data-theme="dark"\] \.stc-theme-glyph\s*\{[^}]*background:\s*var\(--ink\);[^}]*color:\s*var\(--paper\);/.test(css72), "T15 导览昼夜按钮应同款旋钮外观");
+      ok("T15 昼夜开关外观统一：主界面 / 知识库改为 44px 带 32px 旋钮的轻胶囊（夜间旋钮蘸墨反转），更多菜单日 / 夜改两段迷你开关，导览按钮同款旋钮与暗色反转");
+
+      // 72.4 光标三态：编辑 text / 选择 default·pointer / 平移 grab·grabbing，data-tool 由 App.jsx 透传。
+      assert.ok(app72.includes('data-tool={penToolActive ? "pen" : tool}'), "T15 flow-wrap 缺 data-tool 状态，无法区分选择 / 平移 / 画笔");
+      const cursorStart72 = css72.indexOf('.flow-wrap[data-tool="select"]');
+      const cursorEnd72 = css72.indexOf(".react-flow__handle {", cursorStart72);
+      const cursorCss72 = cursorStart72 >= 0 && cursorEnd72 > cursorStart72 ? css72.slice(cursorStart72, cursorEnd72) : "";
+      assert.ok(cursorCss72.includes('.flow-wrap[data-tool="select"] .react-flow__pane { cursor: default; }'), "T15 选择态画布空白应为 default 光标");
+      assert.ok(/\.flow-wrap\[data-tool="select"\] \.react-flow__node[\s\S]*?cursor:\s*pointer;/.test(cursorCss72), "T15 选择态节点应为 pointer 光标");
+      assert.ok(/\.flow-wrap\[data-tool="pan"\] \.react-flow__pane[\s\S]*?cursor:\s*grab;/.test(cursorCss72) && cursorCss72.includes('.flow-wrap[data-tool="pan"] .react-flow__pane.dragging { cursor: grabbing; }'), "T15 平移态应为 grab / grabbing 光标");
+      assert.ok(cursorCss72.includes('.flow-wrap[data-tool="pan"] .react-flow__node.dragging { cursor: grabbing; }'), "T15 平移拖动节点时应为 grabbing");
+      assert.ok(cursorCss72.includes(".flow-wrap input,") && cursorCss72.includes(".flow-wrap textarea,") && cursorCss72.includes('.flow-wrap [contenteditable="true"],') && cursorCss72.includes("cursor: text;"), "T15 编辑态应为 text 光标");
+      ok("T15 光标三态分流：编辑区（输入框 / 文本域 / 可编辑标题）text；选择态画布空白 default、节点与可点对象 pointer；平移态（工具坞平移或空格临时切换）画布与节点 grab、拖动中 grabbing");
+
+      // 72.5 静态红线：改动文件、构建产物与 T15 断言自身零纯白、零禁用词。
+      const pureWhiteHex72 = /#[fF]{3}(?![0-9a-fA-F])|#[fF]{6}(?![0-9a-fA-F])/;
+      const pureWhiteRgb72 = /rgba?\(\s*255\s*,\s*255\s*,\s*255/;
+      const banned72 = ["\u8d4b\u80fd", "\u6293\u624b", "\u95ed\u73af", "\u751f\u6001", "\u591a\u7ef4", "\u5e95\u5c42\u903b\u8f91"];
+      const distClean72 = dist72.replace(/--xy-(?:node-boxshadow-hover|attribution-background-color)-default:\s*[^;]+;/g, "");
+      for (const [name72, text72] of [
+        ["Chrome.jsx", chrome72],
+        ["App.jsx", app72],
+        ["HomePage.jsx", home72],
+        ["LibraryPage.jsx", library72],
+        ["HomeMarks.jsx", marks72],
+        ["ThemeGlyph.jsx", glyph72],
+        ["styles.css", css72],
+        ["dist/app.html", distClean72],
+      ]) {
+        assert.equal(pureWhiteHex72.test(text72), false, `T15 ${name72} 出现纯白字面量`);
+        assert.equal(pureWhiteRgb72.test(text72), false, `T15 ${name72} 出现纯白 rgb 写法`);
+        for (const word72 of banned72) assert.equal(text72.includes(word72), false, `T15 ${name72} 命中禁用词`);
+      }
+      const selfSrc72 = await fs.readFile(fileURLToPath(import.meta.url), "utf8");
+      const selfStart72 = selfSrc72.indexOf('console.log("72) T15');
+      const selfEnd72 = selfSrc72.indexOf("console.log(`\\n全部", selfStart72);
+      assert.ok(selfStart72 > 0 && selfEnd72 > selfStart72, "T15 smoke.test.mjs 第 72 节定位失败");
+      const self72 = selfSrc72.slice(selfStart72, selfEnd72);
+      for (const word72 of banned72) assert.equal(self72.includes(word72), false, "T15 断言自身命中禁用词");
+      assert.equal(pureWhiteHex72.test(self72), false, "T15 断言自身出现纯白字面量");
+      assert.equal(pureWhiteRgb72.test(self72), false, "T15 断言自身出现纯白 rgb 写法");
+      ok("T15 静态红线：改动源文件、构建产物与断言自身零纯白字面量、零纯白 rgb 写法、零禁用词");
     }
 
     console.log(`\n全部 ${passed} 组断言通过`);

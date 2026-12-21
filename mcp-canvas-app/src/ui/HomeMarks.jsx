@@ -72,7 +72,7 @@ export function XhMark({ size = 16 }) {
 const STROKE = {
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1,
+  strokeWidth: 1.5,
   strokeLinecap: "round",
   strokeLinejoin: "round",
 };
@@ -122,13 +122,13 @@ const CHANNELS = [
   },
 ];
 
-/** 左栏底部微通道：一条细横线下面 4 枚 1px 单色细描边按钮。 */
+/** 左栏底部微通道：一条细横线下面 4 枚 20px 单色线稿按钮（44px 触控热区）。 */
 export function ChannelRow() {
   return (
     <div className="channels">
       {CHANNELS.map((item) => (
         <button key={item.key} type="button" className="channel-btn" title={item.title} aria-label={item.title}>
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">{item.path}</svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">{item.path}</svg>
         </button>
       ))}
     </div>

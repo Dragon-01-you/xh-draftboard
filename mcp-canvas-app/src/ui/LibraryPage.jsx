@@ -417,13 +417,15 @@ export function LibraryPage({
           </button>
           <button
             type="button"
-            className="text-btn theme-toggle-btn"
+            className="theme-toggle-btn"
             data-theme={theme}
             title={themeToggleText}
             aria-label={themeToggleText}
             onClick={onToggleTheme}
           >
-            <ThemeGlyph theme={theme} />
+            <span className="theme-toggle-knob" aria-hidden="true">
+              <ThemeGlyph theme={theme} />
+            </span>
             <span>{themeToggleText}</span>
           </button>
         </div>

@@ -164,6 +164,7 @@ export function TopRight({
   onOpenExport,
   onClose,
   onOpenSearch,
+  searchOpen = false,
   moreOpen = false,
   onToggleMore,
   onCloseMore,
@@ -187,20 +188,22 @@ export function TopRight({
 
   return (
     <div className="shell-corner shell-top-right" ref={rootRef}>
-      <button
-        type="button"
-        className="shell-pill shell-search"
-        title="搜索画布（⌘/Ctrl+K 或 F）"
-        aria-label="搜索画布"
-        onClick={() => {
-          closeMore();
-          if (typeof onOpenSearch === "function") onOpenSearch();
-        }}
-      >
-        <SearchIcon />
-        <span className="shell-search-label">搜索</span>
-        <kbd className="shell-kbd">⌘K</kbd>
-      </button>
+      {!searchOpen ? (
+        <button
+          type="button"
+          className="shell-pill shell-search"
+          title="搜索画布（⌘/Ctrl+K 或 F）"
+          aria-label="搜索画布"
+          onClick={() => {
+            closeMore();
+            if (typeof onOpenSearch === "function") onOpenSearch();
+          }}
+        >
+          <SearchIcon />
+          <span className="shell-search-label">搜索</span>
+          <kbd className="shell-kbd">⌘K</kbd>
+        </button>
+      ) : null}
       <button
         type="button"
         className="shell-round"
@@ -292,7 +295,6 @@ export function TopRight({
               </span>
               <span className="shell-theme-state" aria-hidden="true">
                 <span data-on={theme === "light" ? "true" : "false"}>日</span>
-                {" / "}
                 <span data-on={theme === "dark" ? "true" : "false"}>夜</span>
               </span>
             </button>
